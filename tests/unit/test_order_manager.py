@@ -9,6 +9,7 @@ from fakes import FakeTradingAdapter, rejected, unavailable
 
 from astra_trade.storage.repositories.trading import TradingRepository
 from astra_trade.trading.domain import (
+    ExchangeOrder,
     FillSnapshot,
     OrderRequest,
     OrderSide,
@@ -322,3 +323,129 @@ async def test_reconcile_clears_error_message_when_unknown_recovers(
     recovered = await manager.reconcile_open_orders()
     assert recovered[0].status is OrderStatus.NEW
     assert recovered[0].error_message is None
+
+
+async def test_apply_exchange_order_keeps_local_fill_precision(
+    repository: TradingRepository,
+) -> None:
+    """交易所快照缺失成交数据（0 值）时不应把本地已确认的价量清零。"""
+    adapter = FakeTradingAdapter()
+    manager = OrderManager(repository, adapter, clock=lambda: 1000)
+    order = await manager.submit(market_request(volume="2"))
+    await manager.apply_fill(
+        order.local_order_id,
+        FillSnapshot(
+            exchange_trade_id="trade-1",
+            exchange_order_id=order.exchange_order_id,
+            symbol="BTC-USDT",
+            side=OrderSide.BUY,
+            position_side=PositionSide.BOTH,
+            price=Decimal("0.046540"),
+            volume=Decimal("1"),
+            created_at_ms=1001,
+        ),
+    )
+
+    degraded = ExchangeOrder(
+        exchange_order_id=order.exchange_order_id or "ex-1",
+        status=OrderStatus.FILLED,
+        volume=Decimal("2"),
+        filled_volume=Decimal("0"),
+        avg_price=Decimal("0"),
+        symbol="BTC-USDT",
+    )
+    merged = await manager.apply_exchange_order(order.local_order_id, degraded)
+
+    assert merged.status is OrderStatus.FILLED
+    assert merged.filled_volume == Decimal("1")
+    # Numeric(38,18) 往返会产生微小尾差，按 6 位小数比较。
+    assert merged.avg_price.quantize(Decimal("0.000001")) == Decimal("0.046540")
+    persisted = await repository.get_order(order.local_order_id)
+    assert persisted is not None
+    assert persisted.filled_volume == Decimal("1")
+    assert persisted.avg_price.quantize(Decimal("0.000001")) == Decimal("0.046540")
+
+
+async def test_apply_exchange_order_still_accepts_real_fills(
+    repository: TradingRepository,
+) -> None:
+    """交易所返回真实成交值时正常写入，保护逻辑不误伤。"""
+    adapter = FakeTradingAdapter()
+    manager = OrderManager(repository, adapter, clock=lambda: 1000)
+    order = await manager.submit(market_request(volume="2"))
+
+    snapshot = ExchangeOrder(
+        exchange_order_id=order.exchange_order_id or "ex-1",
+        status=OrderStatus.FILLED,
+        volume=Decimal("2"),
+        filled_volume=Decimal("2"),
+        avg_price=Decimal("0.046540"),
+        symbol="BTC-USDT",
+    )
+    merged = await manager.apply_exchange_order(order.local_order_id, snapshot)
+
+    assert merged.status is OrderStatus.FILLED
+    assert merged.filled_volume == Decimal("2")
+    assert merged.avg_price == Decimal("0.046540")
+
+
+async def test_apply_exchange_order_skips_noop_pending_snapshot(
+    repository: TradingRepository,
+) -> None:
+    """轮询重复应用同一未成交快照时不应重复追加“订单已受理”事件。"""
+    adapter = FakeTradingAdapter()
+    manager = OrderManager(repository, adapter, clock=lambda: 1000)
+    order = await manager.submit(market_request(volume="2"))
+
+    pending = ExchangeOrder(
+        exchange_order_id=order.exchange_order_id or "ex-1",
+        status=OrderStatus.NEW,
+        volume=Decimal("2"),
+        filled_volume=Decimal("0"),
+        avg_price=Decimal("0"),
+        symbol="BTC-USDT",
+    )
+    for _ in range(5):
+        merged = await manager.apply_exchange_order(order.local_order_id, pending)
+        assert merged.status is OrderStatus.NEW
+
+    async def count_events() -> tuple[int, int]:
+        events = await repository.list_events(local_order_id=order.local_order_id)
+        types = [item["event_type"] for item in events]
+        return types.count("order_accepted"), types.count("order_filled")
+
+    accepted_count, filled_count = await count_events()
+    assert accepted_count == 1
+    assert filled_count == 0
+
+    # 之后真实成交仍然必须触发 order_filled 事件。
+    await manager.apply_fill(
+        order.local_order_id,
+        FillSnapshot(
+            exchange_trade_id="trade-1",
+            exchange_order_id=order.exchange_order_id or "ex-1",
+            symbol="BTC-USDT",
+            side=OrderSide.BUY,
+            position_side=PositionSide.BOTH,
+            price=Decimal("100"),
+            volume=Decimal("2"),
+            created_at_ms=1001,
+        ),
+    )
+    accepted_count, filled_count = await count_events()
+    assert accepted_count == 1
+    assert filled_count == 1
+
+
+async def test_status_events_carry_symbol(repository: TradingRepository) -> None:
+    """订单状态事件负载应携带交易对，便于日志页筛选与展示。"""
+    adapter = FakeTradingAdapter()
+    manager = OrderManager(repository, adapter, clock=lambda: 1000)
+    order = await manager.submit(market_request())
+
+    events = await repository.list_events(local_order_id=order.local_order_id)
+    status_events = [item for item in events if item["event_type"] != "order_created"]
+    assert status_events
+    for item in status_events:
+        assert item["payload"]["symbol"] == "BTC-USDT"
+        assert item["symbol"] == "BTC-USDT"

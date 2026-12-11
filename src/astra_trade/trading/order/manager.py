@@ -240,10 +240,37 @@ class OrderManager:
     async def apply_exchange_order(
         self, local_order_id: str, exchange_order: ExchangeOrder
     ) -> OrderSnapshot:
-        """把交易所订单快照合并进本地订单。"""
+        """把交易所订单快照合并进本地订单。
+
+        快照与本地状态完全一致（状态、成交量、成交价、交易所单号均无变化）
+        时直接返回，不写库也不追加事件，避免轮询周期把未成交挂单反复
+        刷成重复的“订单已受理”日志。
+        """
         current = await self._require(local_order_id)
         target = exchange_order.status
         ensure_transition(current.status, target)
+        # 交易所快照缺失成交数据（0 值）时保留本地成交值，避免把已确认的价量清零。
+        filled_volume: Decimal | None = exchange_order.filled_volume
+        if current.filled_volume > 0 and filled_volume == 0:
+            filled_volume = None
+        avg_price: Decimal | None = exchange_order.avg_price
+        if current.avg_price > 0 and avg_price == 0:
+            avg_price = None
+        if (
+            current.status is target
+            and (filled_volume is None or filled_volume == current.filled_volume)
+            and (avg_price is None or avg_price == current.avg_price)
+            and (
+                not exchange_order.exchange_order_id
+                or exchange_order.exchange_order_id == current.exchange_order_id
+            )
+        ):
+            logger.debug(
+                "order.snapshot_unchanged",
+                local_order_id=local_order_id,
+                status=target.value,
+            )
+            return current
         clear_error = current.status is OrderStatus.UNKNOWN and target not in {
             OrderStatus.UNKNOWN,
             OrderStatus.REJECTED,
@@ -253,8 +280,8 @@ class OrderManager:
                 local_order_id,
                 status=target,
                 exchange_order_id=exchange_order.exchange_order_id or None,
-                filled_volume=exchange_order.filled_volume,
-                avg_price=exchange_order.avg_price,
+                filled_volume=filled_volume,
+                avg_price=avg_price,
                 error_message=None,
                 submitted_at_ms=current.submitted_at_ms or self._clock(),
                 now_ms=self._clock(),
@@ -264,8 +291,8 @@ class OrderManager:
                 local_order_id,
                 status=target,
                 exchange_order_id=exchange_order.exchange_order_id or None,
-                filled_volume=exchange_order.filled_volume,
-                avg_price=exchange_order.avg_price,
+                filled_volume=filled_volume,
+                avg_price=avg_price,
                 submitted_at_ms=current.submitted_at_ms or self._clock(),
                 now_ms=self._clock(),
             )
@@ -555,6 +582,7 @@ class OrderManager:
             detail: 可选的补充信息。
         """
         payload: dict[str, object] = {
+            "symbol": order.symbol,
             "status": order.status.value,
             "filled_volume": str(order.filled_volume),
             "avg_price": str(order.avg_price),

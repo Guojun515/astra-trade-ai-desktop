@@ -12,10 +12,11 @@ from collections.abc import Mapping, Sequence
 from decimal import Decimal
 from typing import Any, Final
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from astra_trade.common.money import clean_decimal
 from astra_trade.common.time import utc_now_ms
 from astra_trade.storage.models.trading import (
     TradeAccountSnapshot,
@@ -474,6 +475,24 @@ class TradingRepository:
             )
             return [_to_fill_snapshot(row) for row in rows]
 
+    async def fee_totals_by_order(self, local_order_ids: Sequence[str]) -> dict[str, Decimal]:
+        """按订单汇总成交手续费，供订单列表直接展示。"""
+        ids = [order_id for order_id in local_order_ids if order_id]
+        if not ids:
+            return {}
+        async with self._session_factory() as session:
+            rows = await session.execute(
+                select(TradeFill.local_order_id, func.sum(TradeFill.fee))
+                .where(
+                    TradeFill.exchange_id == self.exchange_id,
+                    TradeFill.account_id == self.account_id,
+                    TradeFill.local_order_id.in_(ids),
+                )
+                .group_by(TradeFill.local_order_id)
+            )
+            # SUM 会带出 Numeric 存储尾差（如 0.050000000000000003），统一清理。
+            return {order_id: clean_decimal(total or 0) for order_id, total in rows}
+
     async def list_fills_since(self, since_ms: int) -> list[FillSnapshot]:
         """列出指定时间之后的成交，供盈亏分析汇总。
 
@@ -709,11 +728,16 @@ class TradingRepository:
         limit: int = 100,
         exclude_routine: bool = False,
     ) -> list[dict[str, Any]]:
-        """按时间倒序列出交易事件，可排除高频周期快照。"""
+        """按时间倒序列出交易事件，可排除高频周期快照。
+
+        事件携带关联订单的交易对（顶层 ``symbol``），便于日志页直接筛选展示；
+        订单行缺失时回退使用负载内的 ``symbol``。
+        """
         routine_types = {"account_updated", "position_updated", "reconciled"}
         async with self._session_factory() as session:
             statement = (
-                select(TradeEvent)
+                select(TradeEvent, TradeOrder.symbol)
+                .outerjoin(TradeOrder, TradeEvent.local_order_id == TradeOrder.local_order_id)
                 .where(
                     TradeEvent.exchange_id == self.exchange_id,
                     TradeEvent.account_id == self.account_id,
@@ -724,18 +748,22 @@ class TradingRepository:
                 statement = statement.where(TradeEvent.local_order_id == local_order_id)
             if exclude_routine:
                 statement = statement.where(TradeEvent.event_type.not_in(routine_types))
-            rows = await session.scalars(statement.limit(limit))
-            return [
-                {
-                    "event_id": row.event_id,
-                    "local_order_id": row.local_order_id,
-                    "category": "trade",
-                    "event_type": row.event_type,
-                    "payload": json.loads(row.payload_json),
-                    "created_at_ms": row.created_at_ms,
-                }
-                for row in rows
-            ]
+            rows = await session.execute(statement.limit(limit))
+            events: list[dict[str, Any]] = []
+            for event, order_symbol in rows:
+                payload: dict[str, Any] = json.loads(event.payload_json)
+                events.append(
+                    {
+                        "event_id": event.event_id,
+                        "local_order_id": event.local_order_id,
+                        "category": "trade",
+                        "event_type": event.event_type,
+                        "payload": payload,
+                        "symbol": order_symbol or payload.get("symbol"),
+                        "created_at_ms": event.created_at_ms,
+                    }
+                )
+            return events
 
 
 __all__ = ["TradingRepository"]

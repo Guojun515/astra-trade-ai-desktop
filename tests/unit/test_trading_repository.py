@@ -104,6 +104,45 @@ async def test_fill_deduplication(repository: TradingRepository) -> None:
     assert fills[0].price == Decimal("100")
 
 
+async def test_fee_totals_by_order(repository: TradingRepository) -> None:
+    """按订单汇总成交手续费，无成交或空入参不报错。"""
+    first = await insert(repository, key="idem-1")
+    second = await insert(repository, key="idem-2")
+
+    def fill(trade_id: str, fee: str, created_at: int) -> FillSnapshot:
+        return FillSnapshot(
+            exchange_trade_id=trade_id,
+            exchange_order_id="999",
+            symbol="BTC-USDT",
+            side=OrderSide.BUY,
+            position_side=PositionSide.BOTH,
+            price=Decimal("100"),
+            volume=Decimal("1"),
+            fee=Decimal(fee),
+            created_at_ms=created_at,
+        )
+
+    order_obj = first
+    assert await repository.add_fill(
+        local_order_id=first.local_order_id, order=order_obj, fill=fill("trade-1", "0.1", 1000)
+    )
+    assert await repository.add_fill(
+        local_order_id=first.local_order_id, order=order_obj, fill=fill("trade-2", "0.2", 1001)
+    )
+    assert await repository.add_fill(
+        local_order_id=second.local_order_id, order=second, fill=fill("trade-3", "0.05", 1002)
+    )
+
+    totals = await repository.fee_totals_by_order(
+        [first.local_order_id, second.local_order_id, "missing-order"]
+    )
+    # 仓储用 clean_decimal 清理 Numeric 存储尾差，可直接精确比较。
+    assert totals[first.local_order_id] == Decimal("0.3")
+    assert totals[second.local_order_id] == Decimal("0.05")
+    assert "missing-order" not in totals
+    assert await repository.fee_totals_by_order([]) == {}
+
+
 async def test_list_fills_since_filters_by_time(repository: TradingRepository) -> None:
     """盈亏分析只统计区间内的成交。"""
     order = await insert(repository)
