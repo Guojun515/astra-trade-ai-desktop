@@ -114,16 +114,57 @@ def _pnl_analysis(
         day_key = datetime.fromtimestamp(fill.created_at_ms / 1000).strftime("%m-%d")
         day_row = daily.setdefault(
             day_key,
-            {"date": day_key, "realized_pnl": Decimal("0"), "fees": Decimal("0"), "fill_count": 0},
+            {
+                "date": day_key,
+                "realized_pnl": Decimal("0"),
+                "fees": Decimal("0"),
+                "fill_count": 0,
+                "win_count": 0,
+                "loss_count": 0,
+                "symbols": {},
+            },
+        )
+        day_symbol_row = day_row["symbols"].setdefault(
+            fill.symbol,
+            {
+                "symbol": fill.symbol,
+                "realized_pnl": Decimal("0"),
+                "fees": Decimal("0"),
+                "fill_count": 0,
+                "win_count": 0,
+                "loss_count": 0,
+            },
         )
         for row in (symbol_row, day_row):
             row["realized_pnl"] += fill.realized_pnl
             row["fees"] += fill.fee
             row["fill_count"] += 1
+        for row in (day_symbol_row,):
+            row["realized_pnl"] += fill.realized_pnl
+            row["fees"] += fill.fee
+            row["fill_count"] += 1
         if fill.realized_pnl > 0:
             symbol_row["win_count"] += 1
+            day_row["win_count"] += 1
+            day_symbol_row["win_count"] += 1
         elif fill.realized_pnl < 0:
             symbol_row["loss_count"] += 1
+            day_row["loss_count"] += 1
+            day_symbol_row["loss_count"] += 1
+
+    def _symbol_rows(bucket: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+        """把逐日交易对桶转为按盈亏降序的可序列化列表。"""
+        return [
+            {
+                "symbol": row["symbol"],
+                "realized_pnl": str(row["realized_pnl"]),
+                "fees": str(row["fees"]),
+                "fill_count": row["fill_count"],
+                "win_count": row["win_count"],
+                "loss_count": row["loss_count"],
+            }
+            for row in sorted(bucket.values(), key=lambda item: item["realized_pnl"], reverse=True)
+        ]
 
     # 持仓维度：无（盈亏分析只看成交）。
     return {
@@ -154,6 +195,10 @@ def _pnl_analysis(
                 "realized_pnl": str(row["realized_pnl"]),
                 "fees": str(row["fees"]),
                 "fill_count": row["fill_count"],
+                "win_count": row["win_count"],
+                "loss_count": row["loss_count"],
+                "win_rate": _win_rate(row["win_count"], row["loss_count"]),
+                "symbols": _symbol_rows(row["symbols"]),
             }
             for row in sorted(daily.values(), key=lambda item: item["date"], reverse=True)
         ],
@@ -350,7 +395,12 @@ def create_worker_app(
         account: str | None = None,
     ) -> list[dict[str, Any]]:
         """最近订单。"""
-        items = await account_runtime(account).trading_repository.list_orders(limit=limit)
+        runtime = account_runtime(account)
+        items = await runtime.trading_repository.list_orders(limit=limit)
+        # 成交手续费按订单汇总（逐笔成交表求和），无成交记录时为 0。
+        fees = await runtime.trading_repository.fee_totals_by_order(
+            [item.local_order_id for item in items]
+        )
         return [
             {
                 "local_order_id": item.local_order_id,
@@ -366,6 +416,7 @@ def create_worker_app(
                 "volume": str(item.volume),
                 "filled_volume": str(item.filled_volume),
                 "avg_price": str(item.avg_price),
+                "fee": str(fees.get(item.local_order_id, Decimal("0"))),
                 "reduce_only": item.reduce_only,
                 "strategy_id": item.strategy_id,
                 "created_at_ms": item.created_at_ms,

@@ -858,6 +858,8 @@ def test_trading_page_pnl_analysis_and_market_price() -> None:
         }
     )
     # 市价单没有委托价，价格列回退成成交均价的具体数额；历史订单按时间降序。
+    from astra_trade.desktop.widgets.pnl_charts import RatioBar
+
     assert page.history.item(0, 4).text() == "96,500.00"
     assert page.history.item(1, 4).text() == "90,000.00"
     assert page.pnl_cards["realized"].value_label.text() == "+175.50"
@@ -867,14 +869,24 @@ def test_trading_page_pnl_analysis_and_market_price() -> None:
     assert page.pnl_cards["fees"].value_label.text() == "1.20"
     assert page.pnl_cards["win_rate"].value_label.text() == "50%"
     assert page.pnl_cards["win_rate"].hint_label.text() == "胜 1 负 1"
-    # 没有持仓：浮盈卡片隐藏，未实现列留空。
+    # 没有持仓：浮盈卡片隐藏，未实现列留空；明细表为 7 列（含盈亏占比）。
     assert page.pnl_cards["unrealized"].isHidden() is True
     assert page.pnl_symbols.item(0, 0).text() == "BTC-USDT"
     assert page.pnl_symbols.item(0, 2).text() == "+175.50"
     assert page.pnl_symbols.item(0, 3).text() == "--"
     assert page.pnl_symbols.item(0, 5).text() == "50%"
+    assert page.pnl_symbols.item(0, 6).text() == "100.0%"
+    assert isinstance(page.pnl_symbols.cellWidget(0, 6), RatioBar)
     assert page.pnl_daily.item(0, 0).text() == "12-10"
-    assert page.pnl_daily.item(0, 2).text() == "+175.50"
+    assert page.pnl_daily.item(0, 2).text() == "2"
+    assert page.pnl_daily.item(0, 3).text() == "+175.50"
+    assert page.pnl_daily.item(0, 6).text() == "0% (胜0 负0)"
+    # 已实现盈亏卡内嵌迷你走势线；按交易对搜索可过滤明细。
+    assert page.realized_sparkline.parent() is page.pnl_cards["realized"]
+    page.symbol_search.setText("ETH")
+    assert page.pnl_symbols.rowCount() == 0
+    page.symbol_search.setText("BTC")
+    assert page.pnl_symbols.rowCount() == 1
     page.deleteLater()
     context.close()
     app.processEvents()
@@ -1167,19 +1179,21 @@ def test_trading_page_event_summary_and_params(monkeypatch: object) -> None:
             "risk_records": [],
         }
     )
+    # 新增「交易对」列：事件缺 symbol 时显示占位符。
+    assert page.trade_events.item(0, 2).text() == "—"
     # 详情列是人话摘要：含类型中文与关键字段，不出现 JSON 大括号。
-    summary = page.trade_events.item(0, 2).text()
+    summary = page.trade_events.item(0, 3).text()
     assert "账户更新" in summary
     assert "币种 USDT" in summary
     assert "账户权益 12,902.00" in summary
     assert "{" not in summary and "}" not in summary
-    reconcile_summary = page.trade_events.item(1, 2).text()
+    reconcile_summary = page.trade_events.item(1, 3).text()
     assert "对账完成" in reconcile_summary
     assert "订单笔数 0" in reconcile_summary
     assert "持仓笔数 0" in reconcile_summary
     assert "unknown_orders" not in reconcile_summary
     # 参数按钮存在，点击弹出键值与原始 JSON。
-    button = page.trade_events.cellWidget(0, 3)
+    button = page.trade_events.cellWidget(0, 4)
     assert isinstance(button, QPushButton)
     assert button.isEnabled()
     button.click()

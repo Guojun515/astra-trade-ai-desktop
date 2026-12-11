@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 from decimal import Decimal, InvalidOperation
+from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtWidgets import (
+    QFileDialog,
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QLineEdit,
+    QPushButton,
     QScrollArea,
     QTabWidget,
     QVBoxLayout,
@@ -41,7 +45,17 @@ from astra_trade.desktop.widgets.inline_actions import InlineAction, InlineActio
 from astra_trade.desktop.widgets.kpi_card import KpiCard
 from astra_trade.desktop.widgets.loading import LoadingButton, LoadingOverlay
 from astra_trade.desktop.widgets.panel import Panel
+from astra_trade.desktop.widgets.pnl_charts import (
+    BidirectionalBarChart,
+    MiniBar,
+    PnlAreaChart,
+    RatioBar,
+    Sparkline,
+    SymbolDonutChart,
+    pnl_color,
+)
 from astra_trade.desktop.widgets.position_row_card import PositionRowCard
+from astra_trade.desktop.widgets.segmented_control import SegmentedControl
 from astra_trade.desktop.widgets.toast import show_toast
 
 _OPEN_STATUSES = {
@@ -53,6 +67,8 @@ _OPEN_STATUSES = {
 }
 # 盈亏分析默认统计区间（天）。
 _PNL_DAYS = 30
+# 「按交易日」区间预设文案 -> 天数。
+_RANGE_DAYS = {"近7天": 7, "近30天": 30, "近90天": 90}
 
 
 def _order_price(item: dict[str, Any]) -> str:
@@ -66,19 +82,6 @@ def _order_price(item: dict[str, Any]) -> str:
         if number > 0:
             return price_text(number)
     return "--"
-
-
-def _titled(title: str, widget: QWidget, parent: QWidget | None = None) -> QWidget:
-    """小标题 + 表格的纵向容器。"""
-    box = QWidget(parent)
-    layout = QVBoxLayout(box)
-    layout.setContentsMargins(0, 0, 0, 0)
-    layout.setSpacing(6)
-    label = QLabel(title, box)
-    label.setObjectName("SectionTitle")
-    layout.addWidget(label)
-    layout.addWidget(widget, 1)
-    return box
 
 
 class TradingPage(BasePage):
@@ -100,6 +103,10 @@ class TradingPage(BasePage):
         self._positions_view: list[dict[str, Any]] = []
         self._pnl: dict[str, Any] = {}
         self._busy_count = 0
+        # 盈亏分析当前统计区间与盘口配色（cn/intl，用于盈亏语义色解析）。
+        self._pnl_days = _PNL_DAYS
+        self._pnl_scheme = context.depth_color if context.depth_color in {"cn", "intl"} else "cn"
+        context.add_depth_color_listener(self._on_depth_color_changed)
 
         self.panel = Panel("订单与持仓", "撤单与平仓需二次确认", self)
         self.tabs = QTabWidget(self)
@@ -169,6 +176,7 @@ class TradingPage(BasePage):
                 Column("价格", resize=QHeaderView.ResizeMode.Fixed, width=100),
                 Column("数量", resize=QHeaderView.ResizeMode.Fixed, width=100),
                 Column("成交", resize=QHeaderView.ResizeMode.Fixed, width=100),
+                Column("手续费", resize=QHeaderView.ResizeMode.Fixed, width=100),
                 Column("状态"),
             ],
             self,
@@ -178,11 +186,11 @@ class TradingPage(BasePage):
         self.history.setColumnHidden(0, True)
         self.history.set_empty_state("暂无历史订单", "历史订单会保留在这里")
 
-        # 盈亏分析：区间 KPI + 按交易对 / 按日汇总 ----------------------
+        # 盈亏分析：KPI + 走势图 + 按交易对 / 按交易日，纵向独立区块 ------
         self.analysis = QWidget(self.tabs)
         analysis_layout = QVBoxLayout(self.analysis)
         analysis_layout.setContentsMargins(0, 8, 0, 0)
-        analysis_layout.setSpacing(12)
+        analysis_layout.setSpacing(14)
         self.pnl_cards: dict[str, KpiCard] = {
             "realized": KpiCard("已实现盈亏", tokens, self.analysis, icon="chart"),
             "unrealized": KpiCard("未实现盈亏", tokens, self.analysis, icon="layers"),
@@ -190,45 +198,186 @@ class TradingPage(BasePage):
             "fees": KpiCard("手续费", tokens, self.analysis, icon="swap"),
             "win_rate": KpiCard("胜率", tokens, self.analysis, icon="shield"),
         }
+        # 已实现盈亏卡内嵌区间累计走势迷你线（持仓合成成交的趋势）。
+        self.realized_sparkline = Sparkline(tokens, self.pnl_cards["realized"], height=28)
+        realized_layout = self.pnl_cards["realized"].layout()
+        if realized_layout is not None:
+            realized_layout.addWidget(self.realized_sparkline)
         # 未实现盈亏来自页面刷新时的实时持仓；没有持仓时隐藏这张卡。
         self.pnl_cards["unrealized"].setVisible(False)
         kpi_row = QHBoxLayout()
         kpi_row.setContentsMargins(0, 0, 0, 0)
         kpi_row.setSpacing(12)
         for card in self.pnl_cards.values():
-            kpi_row.addWidget(card)
+            kpi_row.addWidget(card, 1)
         analysis_layout.addLayout(kpi_row)
+
+        # 「盈亏与交易走势」：左累计盈亏趋势 + 右交易对占比环图。
+        trend_card = Panel("累计盈亏趋势（30日）", "按日汇总的已实现盈亏累计曲线", self.analysis)
+        self.trend_hint = QLabel("区间内暂无成交", trend_card)
+        self.trend_hint.setObjectName("Muted")
+        trend_card.add_header_action(self.trend_hint)
+        self.trend_chart = PnlAreaChart(tokens, trend_card)
+        trend_card.add_widget(self.trend_chart, 1)
+
+        donut_card = Panel("交易对成交占比", "区间内各交易对成交笔数与盈亏", self.analysis)
+        self.symbol_pnl_list = QVBoxLayout()
+        self.symbol_pnl_list.setContentsMargins(0, 0, 0, 0)
+        self.symbol_pnl_list.setSpacing(6)
+        donut_row = QHBoxLayout()
+        donut_row.setContentsMargins(0, 0, 0, 0)
+        donut_row.setSpacing(14)
+        self.donut_chart = SymbolDonutChart(tokens, donut_card, min_height=190)
+        donut_row.addWidget(self.donut_chart, 0, Qt.AlignmentFlag.AlignVCenter)
+        symbol_pnl_wrap = QWidget(donut_card)
+        symbol_pnl_wrap.setLayout(self.symbol_pnl_list)
+        donut_row.addWidget(symbol_pnl_wrap, 1)
+        donut_card.body.addLayout(donut_row)
+        donut_card.body.addStretch(1)
+
+        charts_row = QHBoxLayout()
+        charts_row.setContentsMargins(0, 0, 0, 0)
+        charts_row.setSpacing(14)
+        charts_row.addWidget(trend_card, 3)
+        charts_row.addWidget(donut_card, 2)
+        analysis_layout.addLayout(charts_row)
+
+        # 「按交易对」独立区块：工具栏（搜索 + 导出）+ 1:2 对比条 + 明细表。
+        symbol_block = Panel(
+            "按交易对",
+            "各交易对成交数据与盈亏明细",
+            self.analysis,
+        )
+        self.symbol_search = QLineEdit(symbol_block)
+        self.symbol_search.setPlaceholderText("搜索交易对")
+        self.symbol_search.setClearButtonEnabled(True)
+        self.symbol_search.setFixedWidth(170)
+        self.symbol_search.textChanged.connect(
+            lambda _: self._render_symbol_section(self._positions_unrealized_map())
+        )
+        symbol_block.add_header_action(self.symbol_search)
+        self.export_button = QPushButton("导出数据", symbol_block)
+        self.export_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.export_button.clicked.connect(self._export_symbol_data)
+        symbol_block.add_header_action(self.export_button)
+
+        compare_card = Panel(
+            "交易对成交与胜率对比",
+            "横向条形对比各交易对成交笔数与胜率",
+            symbol_block,
+        )
+        self.symbol_compare_layout = QVBoxLayout()
+        self.symbol_compare_layout.setContentsMargins(0, 0, 0, 0)
+        self.symbol_compare_layout.setSpacing(8)
+        compare_wrap = QWidget(compare_card)
+        compare_wrap.setLayout(self.symbol_compare_layout)
+        compare_card.body.addWidget(compare_wrap)
+        compare_card.body.addStretch(1)
 
         self.pnl_symbols = DataTable(
             [
-                Column("交易对"),
-                Column("成交笔数", resize=QHeaderView.ResizeMode.Fixed, width=100),
-                Column("已实现盈亏", resize=QHeaderView.ResizeMode.Fixed, width=140),
-                Column("未实现盈亏", resize=QHeaderView.ResizeMode.Fixed, width=140),
-                Column("手续费", resize=QHeaderView.ResizeMode.Fixed, width=120),
-                Column("胜率", resize=QHeaderView.ResizeMode.Fixed, width=90),
+                Column("交易对", align=Qt.AlignmentFlag.AlignLeft),
+                Column(
+                    "成交笔数",
+                    align=Qt.AlignmentFlag.AlignRight,
+                    resize=QHeaderView.ResizeMode.Fixed,
+                    width=90,
+                ),
+                Column(
+                    "已实现盈亏 (USDT)",
+                    align=Qt.AlignmentFlag.AlignRight,
+                    resize=QHeaderView.ResizeMode.Fixed,
+                    width=150,
+                ),
+                Column(
+                    "未实现盈亏 (USDT)",
+                    align=Qt.AlignmentFlag.AlignRight,
+                    resize=QHeaderView.ResizeMode.Fixed,
+                    width=150,
+                ),
+                Column(
+                    "手续费 (USDT)",
+                    align=Qt.AlignmentFlag.AlignRight,
+                    resize=QHeaderView.ResizeMode.Fixed,
+                    width=130,
+                ),
+                Column(
+                    "胜率",
+                    align=Qt.AlignmentFlag.AlignRight,
+                    resize=QHeaderView.ResizeMode.Fixed,
+                    width=80,
+                ),
+                Column("盈亏占比", align=Qt.AlignmentFlag.AlignRight),
             ],
-            self.analysis,
+            self,
             sortable=False,
         )
         self.pnl_symbols.set_empty_state("暂无成交", "区间内没有成交记录")
+        self.symbol_rows: list[dict[str, Any]] = []
+
+        symbol_split = QHBoxLayout()
+        symbol_split.setContentsMargins(0, 0, 0, 0)
+        symbol_split.setSpacing(14)
+        symbol_split.addWidget(compare_card, 1)
+        symbol_split.addWidget(self.pnl_symbols, 2)
+        symbol_block.body.addLayout(symbol_split, 1)
+        analysis_layout.addWidget(symbol_block, 1)
+
+        # 「按交易日」独立区块：区间预设 + 双向柱图 + 每日明细表。
+        daily_block = Panel("按交易日", "按交易日期汇总与每日盈亏趋势", self.analysis)
+        self.daily_range = SegmentedControl(
+            ["近7天", "近30天", "近90天"], daily_block, current="近30天"
+        )
+        self.daily_range.changed.connect(self._on_daily_range_changed)
+        daily_block.add_header_action(self.daily_range)
+
+        distribution_card = Panel("每日盈亏分布", "盈利向上、亏损向下，柱端标注当日数值", daily_block)
+        self.daily_chart = BidirectionalBarChart(tokens, distribution_card)
+        distribution_card.add_widget(self.daily_chart, 1)
+
         self.pnl_daily = DataTable(
             [
-                Column("日期"),
-                Column("成交笔数", resize=QHeaderView.ResizeMode.Fixed, width=100),
-                Column("已实现盈亏", resize=QHeaderView.ResizeMode.Fixed, width=140),
-                Column("手续费", resize=QHeaderView.ResizeMode.Fixed, width=120),
+                Column("日期", align=Qt.AlignmentFlag.AlignLeft),
+                Column("交易对", align=Qt.AlignmentFlag.AlignLeft),
+                Column(
+                    "成交笔数",
+                    align=Qt.AlignmentFlag.AlignRight,
+                    resize=QHeaderView.ResizeMode.Fixed,
+                    width=90,
+                ),
+                Column(
+                    "已实现盈亏 (USDT)",
+                    align=Qt.AlignmentFlag.AlignRight,
+                    resize=QHeaderView.ResizeMode.Fixed,
+                    width=150,
+                ),
+                Column(
+                    "手续费 (USDT)",
+                    align=Qt.AlignmentFlag.AlignRight,
+                    resize=QHeaderView.ResizeMode.Fixed,
+                    width=130,
+                ),
+                Column(
+                    "胜率",
+                    align=Qt.AlignmentFlag.AlignRight,
+                    resize=QHeaderView.ResizeMode.Fixed,
+                    width=80,
+                ),
+                Column("交易状态"),
             ],
-            self.analysis,
+            self,
             sortable=False,
         )
         self.pnl_daily.set_empty_state("暂无成交", "区间内没有成交记录")
-        tables_row = QHBoxLayout()
-        tables_row.setContentsMargins(0, 0, 0, 0)
-        tables_row.setSpacing(14)
-        tables_row.addWidget(_titled("按交易对", self.pnl_symbols, self.analysis), 3)
-        tables_row.addWidget(_titled("按交易日", self.pnl_daily, self.analysis), 2)
-        analysis_layout.addLayout(tables_row, 1)
+
+        daily_split = QHBoxLayout()
+        daily_split.setContentsMargins(0, 0, 0, 0)
+        daily_split.setSpacing(14)
+        daily_split.addWidget(distribution_card, 1)
+        daily_split.addWidget(self.pnl_daily, 2)
+        daily_block.body.addLayout(daily_split, 1)
+        analysis_layout.addWidget(daily_block, 1)
+        analysis_layout.addStretch(1)
 
         self._tables = (
             self.orders,
@@ -275,9 +424,13 @@ class TradingPage(BasePage):
         self.symbol_filter.setEnabled(self.tabs.widget(index) is not self.analysis)
 
     def _apply_theme(self, tokens: Any) -> None:
-        """主题切换后刷新盈亏分析 KPI 图标颜色。"""
+        """主题切换后刷新盈亏分析 KPI 图标与图表颜色。"""
         for card in self.pnl_cards.values():
             card.apply_theme(tokens)
+        self.realized_sparkline.apply_theme(tokens)
+        self.trend_chart.apply_theme(tokens)
+        self.donut_chart.apply_theme(tokens)
+        self.daily_chart.apply_theme(tokens)
 
     def fetch_data(self, client: SupervisorApiClient) -> Any:
         """后台读取当前账户的订单、持仓与盈亏汇总。"""
@@ -285,7 +438,7 @@ class TradingPage(BasePage):
         return {
             "orders": client.orders(300, **account_args),
             "positions": client.positions(**account_args),
-            "pnl": client.pnl_analysis(_PNL_DAYS, **account_args),
+            "pnl": client.pnl_analysis(self._pnl_days, **account_args),
         }
 
     def apply_data(self, data: Any) -> None:
@@ -297,6 +450,11 @@ class TradingPage(BasePage):
         self._orders_raw = [item for item in orders if isinstance(item, dict)]
         self._positions_raw = [item for item in positions if isinstance(item, dict)]
         self._pnl = data.get("pnl") if isinstance(data.get("pnl"), dict) else {}
+        # 「按交易对」明细行的原始数据，供搜索过滤与导出使用。
+        symbols = self._pnl.get("symbols")
+        self.symbol_rows = [item for item in symbols if isinstance(item, dict)] if isinstance(
+            symbols, list
+        ) else []
         self._refresh_symbol_filter()
         self._render_tables()
 
@@ -326,6 +484,14 @@ class TradingPage(BasePage):
         if selected == "全部":
             return items
         return [item for item in items if item.get("symbol") == selected]
+
+    def _on_depth_color_changed(self, scheme: str) -> None:
+        """盘口配色切换：重解析盈亏语义色并重绘图表。"""
+        if scheme not in {"cn", "intl"}:
+            scheme = "cn"
+        self._pnl_scheme = scheme
+        if self._pnl:
+            self._render_analysis()
 
     def _render_tables(self) -> None:
         """按 Tab 上下文渲染数据与行内操作。"""
@@ -372,6 +538,7 @@ class TradingPage(BasePage):
                     _order_price(item),
                     decimal_text(item.get("volume")),
                     decimal_text(item.get("filled_volume")),
+                    decimal_text(item.get("fee")),
                     code_label(ORDER_STATUS, item.get("status")),
                 ]
                 for item in orders
@@ -405,7 +572,7 @@ class TradingPage(BasePage):
         self.position_cards.clear()
 
     def _render_analysis(self) -> None:
-        """渲染盈亏分析 KPI 与「按交易对 / 按日」汇总表。
+        """渲染盈亏分析 KPI、走势图表与「按交易对 / 按交易日」区块。
 
         Note:
             成交维度来自接口（与持仓无关）；未实现盈亏由页面刷新时的实时持仓
@@ -420,6 +587,7 @@ class TradingPage(BasePage):
         win_rate = float(summary.get("win_rate") or 0.0)
         fill_count = int(summary.get("fill_count") or 0)
         days = int(pnl.get("days") or _PNL_DAYS)
+        scheme = self._pnl_scheme
 
         # 实时持仓：与页面刷新同步，用于补充未实现盈亏展示。
         position_unrealized = Decimal("0")
@@ -435,11 +603,16 @@ class TradingPage(BasePage):
             symbol = str(item.get("symbol") or "")
             by_symbol[symbol] = by_symbol.get(symbol, Decimal("0")) + value
 
+        realized_color = pnl_color(self.context.theme.tokens, is_positive(realized) is not False, scheme=scheme)
         self.pnl_cards["realized"].set_value(
             signed_text(realized),
             f"{days} 日已平仓",
             is_positive(realized),
             unit="USDT",
+        )
+        self.realized_sparkline.set_series(
+            self._cumulative_series()[1],
+            realized_color,
         )
         self.pnl_cards["fills"].set_value(str(fill_count), f"{days} 日成交", unit="笔")
         self.pnl_cards["fees"].set_value(decimal_text(fees), "区间手续费", unit="USDT")
@@ -457,43 +630,345 @@ class TradingPage(BasePage):
                 unit="USDT",
             )
 
-        symbols = pnl.get("symbols") if isinstance(pnl.get("symbols"), list) else []
-        rows: list[list[Any]] = []
-        seen: set[str] = set()
-        for item in symbols:
-            if not isinstance(item, dict):
+        self._render_trend_section(pnl, scheme)
+        self._render_symbol_section(by_symbol, scheme)
+        self._render_daily_section()
+
+    def _symbol_detail_rows(self) -> list[dict[str, Any]]:
+        """合并 API 交易对行与仅持仓币种，作为明细表数据源。
+
+        Note:
+            只有持仓、区间内无成交的币种也补一行，保证浮盈列不缺行。
+        """
+        rows = list(self.symbol_rows)
+        seen = {str(item.get("symbol") or "") for item in rows}
+        for symbol, value in self._positions_unrealized_map().items():
+            if symbol and symbol not in seen:
+                rows.append({"symbol": symbol, "unrealized_only": True, "unrealized_pnl": value})
+        return rows
+
+    def _cumulative_series(self) -> tuple[list[str], list[float]]:
+        """按日升序返回 ``[(日期标签, 累计盈亏)]`` 序列。
+
+        Note:
+            接口的 ``daily`` 按日期倒序返回，这里反转为升序后累加。
+        """
+        pnl = self._pnl if isinstance(self._pnl, dict) else {}
+        daily = pnl.get("daily") if isinstance(pnl.get("daily"), list) else []
+        labels: list[str] = []
+        values: list[float] = []
+        total = 0.0
+        for item in reversed([row for row in daily if isinstance(row, dict)]):
+            try:
+                total += float(item.get("realized_pnl") or 0)
+            except (TypeError, ValueError):
                 continue
+            labels.append(str(item.get("date") or ""))
+            values.append(total)
+        return labels, values
+
+    def _render_trend_section(self, pnl: dict[str, Any], scheme: str) -> None:
+        """渲染累计盈亏趋势图与交易对占比环图。"""
+        tokens = self.context.theme.tokens
+        labels, values = self._cumulative_series()
+        self.trend_chart.set_series(labels, values)
+        self.trend_chart.set_color_scheme(scheme)
+        self.trend_chart.apply_theme(tokens)
+        current = values[-1] if values else 0.0
+        self.trend_hint.setText(f"当前累计盈亏: {current:+.4f} USDT")
+        self.trend_hint.setStyleSheet(f"color: {tokens.muted}; font-size: 12px;")
+
+        symbols = pnl.get("symbols") if isinstance(pnl.get("symbols"), list) else []
+        items = [
+            (str(item.get("symbol") or ""), int(item.get("fill_count") or 0))
+            for item in symbols
+            if isinstance(item, dict)
+        ]
+        self.donut_chart.set_items(items)
+        self.donut_chart.apply_theme(tokens)
+        self._render_symbol_pnl_list(symbols, scheme)
+
+    def _render_symbol_pnl_list(self, symbols: list[Any], scheme: str) -> None:
+        """重建环图右侧的每交易对盈亏横向条列表。"""
+        tokens = self.context.theme.tokens
+        while self.symbol_pnl_list.count():
+            entry = self.symbol_pnl_list.takeAt(0)
+            widget = entry.widget() if entry is not None else None
+            if widget is not None:
+                widget.setParent(None)
+                widget.deleteLater()
+        rows = [item for item in symbols if isinstance(item, dict)]
+        max_abs = max((abs(float(item.get("realized_pnl") or 0)) for item in rows), default=0.0)
+        if not rows:
+            hint = QLabel("区间内暂无成交", self.analysis)
+            hint.setStyleSheet(f"color: {tokens.muted}; font-size: 12px;")
+            self.symbol_pnl_list.addWidget(hint)
+            self.symbol_pnl_list.addStretch(1)
+            return
+        for item in rows:
             symbol = str(item.get("symbol") or "")
-            seen.add(symbol)
+            try:
+                value = float(item.get("realized_pnl") or 0)
+            except (TypeError, ValueError):
+                value = 0.0
+            color = pnl_color(tokens, value >= 0, scheme=scheme)
+            ratio = abs(value) / max_abs if max_abs > 0 else 0.0
+            row = QWidget(self.analysis)
+            layout = QVBoxLayout(row)
+            layout.setContentsMargins(0, 0, 0, 0)
+            layout.setSpacing(4)
+            head = QHBoxLayout()
+            head.setContentsMargins(0, 0, 0, 0)
+            label = QLabel(symbol, row)
+            label.setStyleSheet(f"color: {tokens.text}; font-size: 12px;")
+            value_label = QLabel(f"{value:+.4f} USDT", row)
+            value_label.setStyleSheet(f"color: {color}; font-size: 12px;")
+            head.addWidget(label)
+            head.addStretch(1)
+            head.addWidget(value_label)
+            layout.addLayout(head)
+            bar = MiniBar(tokens, row)
+            bar.set_ratio(ratio, color)
+            layout.addWidget(bar)
+            self.symbol_pnl_list.addWidget(row)
+        self.symbol_pnl_list.addStretch(1)
+
+    def _render_symbol_section(
+        self,
+        by_symbol: dict[str, Decimal] | None = None,
+        scheme: str | None = None,
+    ) -> None:
+        """渲染「按交易对」区块：对比条 + 明细表。"""
+        if by_symbol is None:
+            by_symbol = self._positions_unrealized_map()
+        if scheme is None:
+            scheme = self._pnl_scheme
+        tokens = self.context.theme.tokens
+        keyword = self.symbol_search.text().strip().lower()
+        symbols = [
+            item
+            for item in self._symbol_detail_rows()
+            if not keyword or keyword in str(item.get("symbol") or "").lower()
+        ]
+        # 左侧「交易对成交与胜率对比」：双色横条（成交笔数 + 胜率）。
+        while self.symbol_compare_layout.count():
+            entry = self.symbol_compare_layout.takeAt(0)
+            widget = entry.widget() if entry is not None else None
+            if widget is not None:
+                widget.setParent(None)
+                widget.deleteLater()
+        visible = symbols[:6]
+        if not visible:
+            hint = QLabel("区间内暂无成交", self.analysis)
+            hint.setStyleSheet(f"color: {tokens.muted}; font-size: 12px;")
+            self.symbol_compare_layout.addWidget(hint)
+        else:
+            max_fills = max(int(item.get("fill_count") or 0) for item in visible) or 1
+            for item in visible:
+                symbol = str(item.get("symbol") or "")
+                fills = int(item.get("fill_count") or 0)
+                rate = float(item.get("win_rate") or 0.0)
+                row = QWidget(self.analysis)
+                grid = QVBoxLayout(row)
+                grid.setContentsMargins(0, 0, 0, 0)
+                grid.setSpacing(3)
+                head = QHBoxLayout()
+                head.setContentsMargins(0, 0, 0, 0)
+                name = QLabel(symbol, row)
+                name.setStyleSheet(f"color: {tokens.text}; font-size: 12px;")
+                count_label = QLabel(
+                    f"{fills} 笔 · 胜率 {rate * 100:.0f}%",
+                    row,
+                )
+                count_label.setStyleSheet(f"color: {tokens.muted}; font-size: 11px;")
+                head.addWidget(name)
+                head.addStretch(1)
+                head.addWidget(count_label)
+                grid.addLayout(head)
+                fills_bar = MiniBar(tokens, row, height=6)
+                fills_bar.set_ratio(fills / max_fills, tokens.accent)
+                grid.addWidget(fills_bar)
+                rate_bar = MiniBar(tokens, row, height=6)
+                rate_bar.set_ratio(rate, pnl_color(tokens, True, scheme=scheme))
+                grid.addWidget(rate_bar)
+                self.symbol_compare_layout.addWidget(row)
+        self.symbol_compare_layout.addStretch(1)
+
+        # 右侧明细表：盈亏占比列使用进度块。
+        total_abs = sum(
+            abs(float(item.get("realized_pnl") or 0))
+            for item in symbols
+            if not item.get("unrealized_only")
+        )
+        rows: list[list[Any]] = []
+        for item in symbols:
+            symbol = str(item.get("symbol") or "")
+            pnl_value = float(item.get("realized_pnl") or 0)
+            share = abs(pnl_value) / total_abs if total_abs > 0 else 0.0
+            share_text = f"{share * 100:.1f}%" if not item.get("unrealized_only") else "--"
             rows.append(
                 [
                     symbol,
-                    item.get("fill_count"),
-                    signed_text(item.get("realized_pnl")),
+                    0 if item.get("unrealized_only") else int(item.get("fill_count") or 0),
+                    "0.00" if item.get("unrealized_only") else signed_text(item.get("realized_pnl")),
                     signed_text(by_symbol[symbol]) if symbol in by_symbol else "--",
-                    decimal_text(item.get("fees")),
-                    f"{float(item.get('win_rate') or 0.0) * 100:.0f}%",
+                    "--" if item.get("unrealized_only") else decimal_text(item.get("fees")),
+                    "--"
+                    if item.get("unrealized_only")
+                    else f"{float(item.get('win_rate') or 0.0) * 100:.0f}%",
+                    share_text,
                 ]
             )
-        # 有持仓但区间内没有成交的币种也补一行，保证浮盈实时可见。
-        for symbol, value in by_symbol.items():
-            if symbol in seen:
-                continue
-            rows.append([symbol, 0, "0.00", signed_text(value), "0.00", "--"])
         self.pnl_symbols.set_rows(rows)
-        daily = pnl.get("daily") if isinstance(pnl.get("daily"), list) else []
-        self.pnl_daily.set_rows(
-            [
+        for index, item in enumerate(symbols):
+            if item.get("unrealized_only"):
+                continue
+            pnl_value = float(item.get("realized_pnl") or 0)
+            share = abs(pnl_value) / total_abs if total_abs > 0 else 0.0
+            cell = RatioBar(tokens, self.pnl_symbols)
+            cell.set_ratio(
+                share,
+                positive=pnl_value >= 0,
+                color=pnl_color(tokens, pnl_value >= 0, scheme=scheme),
+                text=f"{share * 100:.1f}%",
+            )
+            self.pnl_symbols.set_cell_widget(index, 6, cell, text=f"{share * 100:.1f}%")
+
+    def _render_daily_section(self) -> None:
+        """渲染「按交易日」区块：双向柱图 + 每日明细表。"""
+        tokens = self.context.theme.tokens
+        pnl = self._pnl if isinstance(self._pnl, dict) else {}
+        daily = [item for item in pnl.get("daily", []) if isinstance(item, dict)]
+        daily = sorted(daily, key=lambda item: str(item.get("date") or ""), reverse=False)
+        self.daily_chart.set_series(
+            [str(item.get("date") or "") for item in daily],
+            [float(item.get("realized_pnl") or 0) for item in daily],
+        )
+        self.daily_chart.set_color_scheme(self._pnl_scheme)
+        self.daily_chart.apply_theme(tokens)
+        rows = []
+        for item in daily:
+            wins = int(item.get("win_count") or 0)
+            losses = int(item.get("loss_count") or 0)
+            rate = float(item.get("win_rate") or 0.0)
+            symbols = item.get("symbols") if isinstance(item.get("symbols"), list) else []
+            names = "、".join(
+                str(entry.get("symbol") or "") for entry in symbols if isinstance(entry, dict)
+            )
+            rows.append(
                 [
-                    item.get("date"),
-                    item.get("fill_count"),
+                    str(item.get("date") or ""),
+                    names or "--",
+                    int(item.get("fill_count") or 0),
                     signed_text(item.get("realized_pnl")),
                     decimal_text(item.get("fees")),
+                    f"{rate * 100:.0f}%",
+                    f"{rate * 100:.0f}% (胜{wins} 负{losses})",
                 ]
-                for item in daily
-                if isinstance(item, dict)
-            ]
+            )
+        self.pnl_daily.set_rows(rows)
+
+    def _on_daily_range_changed(self, label: str) -> None:
+        """区间预设切换：按新天数重新拉取盈亏分析。"""
+        days = _RANGE_DAYS.get(label, _PNL_DAYS)
+        if days == self._pnl_days:
+            return
+        self._pnl_days = days
+        self._begin_busy("正在加载盈亏分析…")
+        account_args = self.account_args()
+
+        def done(result: Any) -> None:
+            self._end_busy()
+            if isinstance(result, dict):
+                self._pnl = result
+                self._render_analysis()
+            else:
+                show_toast(self, "盈亏分析加载失败", self.context.theme.tokens, level="error")
+
+        def failed(message: str) -> None:
+            self._end_busy()
+            error(self, "盈亏分析加载失败", message or "请求失败")
+
+        self.context.fetch_async(
+            lambda client: client.pnl_analysis(days, **account_args),
+            done,
+            failed,
         )
+
+    def _export_symbol_data(self) -> None:
+        """把当前「按交易对」明细导出为 CSV 文件。"""
+        rows = self._symbol_detail_rows()
+        if not rows:
+            show_toast(self, "没有可导出的数据", self.context.theme.tokens, level="warning")
+            return
+        path, _ = QFileDialog.getSaveFileName(
+            self,
+            "导出交易对盈亏明细",
+            "pnl_by_symbol.csv",
+            "CSV (*.csv)",
+        )
+        if not path:
+            return
+        header = [
+            "交易对",
+            "成交笔数",
+            "已实现盈亏",
+            "未实现盈亏",
+            "手续费",
+            "胜率",
+            "盈亏占比",
+        ]
+        total_abs = sum(
+            abs(float(item.get("realized_pnl") or 0))
+            for item in rows
+            if not item.get("unrealized_only")
+        )
+        lines = [",".join(header)]
+        for item in rows:
+            only_position = bool(item.get("unrealized_only"))
+            pnl_value = float(item.get("realized_pnl") or 0)
+            share = abs(pnl_value) / total_abs if total_abs > 0 else 0.0
+            unrealized = next(
+                (
+                    signed_text(value)
+                    for symbol, value in self._positions_unrealized_map().items()
+                    if symbol == str(item.get("symbol") or "")
+                ),
+                "",
+            )
+            lines.append(
+                ",".join(
+                    [
+                        str(item.get("symbol") or ""),
+                        "0" if only_position else str(int(item.get("fill_count") or 0)),
+                        "0.00" if only_position else str(item.get("realized_pnl") or ""),
+                        unrealized,
+                        "--" if only_position else str(item.get("fees") or ""),
+                        "--"
+                        if only_position
+                        else f"{float(item.get('win_rate') or 0.0) * 100:.0f}%",
+                        "--" if only_position else f"{share * 100:.1f}%",
+                    ]
+                )
+            )
+        try:
+            Path(path).write_text("\n".join(lines), encoding="utf-8-sig")
+        except OSError as exc:
+            error(self, "导出失败", str(exc))
+            return
+        show_toast(self, "导出成功", self.context.theme.tokens, level="success")
+
+    def _positions_unrealized_map(self) -> dict[str, Decimal]:
+        """按交易对汇总当前持仓浮盈。"""
+        result: dict[str, Decimal] = {}
+        for item in self._positions_raw:
+            symbol = str(item.get("symbol") or "")
+            try:
+                value = Decimal(str(item.get("unrealized_pnl") or 0))
+            except (InvalidOperation, ValueError):
+                value = Decimal("0")
+            result[symbol] = result.get(symbol, Decimal("0")) + value
+        return result
 
     def _update_tab_titles(self, order_count: int, position_count: int) -> None:
         """更新 Tab 标题计数。"""

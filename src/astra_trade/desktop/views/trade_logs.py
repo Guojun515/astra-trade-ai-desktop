@@ -83,6 +83,7 @@ class TradeLogsPage(BasePage):
             [
                 Column("时间", resize=QHeaderView.ResizeMode.Fixed, width=155),
                 Column("类型", resize=QHeaderView.ResizeMode.Fixed, width=120),
+                Column("交易对", resize=QHeaderView.ResizeMode.Fixed, width=110),
                 Column("详情"),
                 Column("参数", resize=QHeaderView.ResizeMode.Fixed, width=68),
             ],
@@ -175,6 +176,7 @@ class TradeLogsPage(BasePage):
             [
                 time_text(item.get("created_at_ms")),
                 code_label(EVENT_TYPE, item.get("event_type")),
+                str(item.get("symbol") or "—"),
                 event_summary(item),
                 "",
             ]
@@ -184,7 +186,7 @@ class TradeLogsPage(BasePage):
         for row_index, item in enumerate(items):
             button = event_params_button(self.trade_events, self, item)
             if button is not None:
-                self.trade_events.setCellWidget(row_index, 3, button)
+                self.trade_events.setCellWidget(row_index, 4, button)
 
     def _render_risk_records(self) -> None:
         """渲染风控事件表。"""
