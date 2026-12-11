@@ -271,3 +271,54 @@ async def test_reconcile_imports_unknown_exchange_order(
     stored = await repository.find_by_idempotency_key("555")
     assert stored is not None
     assert stored.local_order_id == imported.local_order_id
+
+
+async def test_reconcile_resolves_missing_open_order_when_terminal(
+    repository: TradingRepository,
+) -> None:
+    """本地活跃单在重启期间已成交或已撤单时，对账应查询单笔订单并直接收敛为终态。"""
+    from astra_trade.trading.domain import ExchangeOrder
+
+    adapter = FakeTradingAdapter()
+    manager = OrderManager(repository, adapter, clock=lambda: 1000)
+    order = await manager.submit(market_request())
+    adapter.open_orders.clear()
+    adapter.orders[order.exchange_order_id] = ExchangeOrder(
+        exchange_order_id=order.exchange_order_id,
+        status=OrderStatus.FILLED,
+        volume=Decimal("2"),
+        filled_volume=Decimal("2"),
+        avg_price=Decimal("100"),
+        symbol="BTC-USDT",
+        side=OrderSide.BUY,
+        position_side=PositionSide.BOTH,
+        order_type=OrderType.MARKET,
+        client_order_id=order.client_order_id,
+    )
+
+    reconciled = await manager.reconcile_open_orders()
+
+    assert len(reconciled) == 1
+    assert reconciled[0].status is OrderStatus.FILLED
+    assert reconciled[0].filled_volume == Decimal("2")
+    assert reconciled[0].is_uncertain is False
+
+
+async def test_reconcile_clears_error_message_when_unknown_recovers(
+    repository: TradingRepository,
+) -> None:
+    """UNKNOWN 订单重新在交易所挂单列表确认后，应恢复为 NEW 并清除旧错误信息。"""
+    adapter = FakeTradingAdapter()
+    manager = OrderManager(repository, adapter, clock=lambda: 1000)
+    await manager.submit(market_request())
+    saved_open = list(adapter.open_orders)
+    adapter.open_orders.clear()
+
+    first = await manager.reconcile_open_orders()
+    assert first[0].status is OrderStatus.UNKNOWN
+    assert first[0].error_message == "交易所无此未完成订单"
+
+    adapter.open_orders = saved_open
+    recovered = await manager.reconcile_open_orders()
+    assert recovered[0].status is OrderStatus.NEW
+    assert recovered[0].error_message is None

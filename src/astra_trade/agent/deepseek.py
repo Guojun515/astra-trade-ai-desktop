@@ -130,7 +130,7 @@ class LlmClient(Protocol):
         messages: Sequence[Mapping[str, str]],
         *,
         temperature: float = 0.2,
-        max_tokens: int = 2048,
+        max_tokens: int = 4096,
         response_format: bool = True,
         allow_empty: bool = False,
     ) -> ModelResponse:
@@ -170,7 +170,7 @@ class DeepSeekClient:
         messages: Sequence[Mapping[str, str]],
         *,
         temperature: float = 0.2,
-        max_tokens: int = 2048,
+        max_tokens: int = 4096,
         response_format: bool = True,
         allow_empty: bool = False,
     ) -> ModelResponse:

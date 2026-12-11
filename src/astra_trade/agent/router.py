@@ -18,7 +18,7 @@ class TaskRoute:
 
     client: LlmClient
     temperature: float = 0.2
-    max_tokens: int = 2048
+    max_tokens: int = 4096
     model_id: str = ""
 
     @property
@@ -46,7 +46,7 @@ class LlmRouter:
         client: LlmClient,
         *,
         temperature: float = 0.2,
-        max_tokens: int = 2048,
+        max_tokens: int = 4096,
         model_id: str = "",
     ) -> LlmRouter:
         """所有任务共用同一个客户端。"""
@@ -82,13 +82,16 @@ class LlmRouter:
         self,
         task: str,
         messages: Sequence[Mapping[str, str]],
+        *,
+        max_tokens: int | None = None,
     ) -> ModelResponse:
         """按任务调用模型，并带上该模型的采样参数。"""
         route = self.route_for(task)
+        effective_max_tokens = route.max_tokens if max_tokens is None else max_tokens
         response = await route.client.complete(
             messages,
             temperature=route.temperature,
-            max_tokens=route.max_tokens,
+            max_tokens=effective_max_tokens,
         )
         return replace(response, model_id=route.model_id)
 

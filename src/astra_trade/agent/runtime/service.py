@@ -481,8 +481,13 @@ class AgentService:
                         None,
                         "monitoring_rejected",
                     )
-            if decision.action in {AgentAction.CLOSE_POSITION, AgentAction.EARLY_EXIT}:
-                closed_side = await self._open_position_side(decision.symbol)
+                target_symbol = decision.symbol or str(target.get("symbol") or "").strip().upper()
+                probe_decision = (
+                    decision
+                    if decision.symbol or not target_symbol
+                    else decision.model_copy(update={"symbol": target_symbol})
+                )
+                closed_side = await self._open_position_side(target_symbol)
                 early = decision.action is AgentAction.EARLY_EXIT
                 await self._backend.close_position(
                     {
@@ -494,7 +499,7 @@ class AgentService:
                 )
                 try:
                     await self._maybe_reverse_probe(
-                        decision,
+                        probe_decision,
                         closed_side=closed_side,
                         trade_mode=trade_mode,
                         execution_id=execution_id,
@@ -504,7 +509,7 @@ class AgentService:
                     # 不得把已经完成的平仓改写成失败。
                     logger.exception(
                         "agent.reverse_probe_unexpected",
-                        symbol=decision.symbol,
+                        symbol=target_symbol,
                         execution_id=execution_id,
                         error=str(exc),
                     )

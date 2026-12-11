@@ -163,11 +163,16 @@ class StrategyEngine:
         return updated
 
     async def resume(self, strategy_id: str) -> StrategyDefinition:
-        """恢复已暂停策略。"""
+        """恢复已暂停或异常的策略；网格缺少内存计划时一并从历史与挂单恢复。"""
         strategy = await self.get(strategy_id)
         if strategy.mode is StrategyMode.DIRECT:
             return await self._direct.resume(strategy)
         updated = await self._repository.update_status(strategy_id, StrategyStatus.RUNNING)
+        if strategy_id not in self._grid.plans:
+            restored = await self._grid.restore(updated)
+            if not restored:
+                return await self.get(strategy_id)
+            return updated
         await self._repository.append_execution(
             strategy_id, StrategyEventType.RESUMED, status="running"
         )

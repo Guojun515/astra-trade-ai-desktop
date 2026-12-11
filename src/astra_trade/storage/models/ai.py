@@ -51,7 +51,7 @@ class AIModel(Base):
     provider_id: Mapped[str] = mapped_column(String(64), index=True)
     model_name: Mapped[str] = mapped_column(String(128))
     display_name: Mapped[str] = mapped_column(String(128), default="")
-    max_tokens: Mapped[int] = mapped_column(Integer, default=2048)
+    max_tokens: Mapped[int] = mapped_column(Integer, default=4096)
     temperature: Mapped[Decimal] = mapped_column(DECIMAL_TYPE, default=Decimal("0.2"))
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     is_default: Mapped[bool] = mapped_column(Boolean, default=False)

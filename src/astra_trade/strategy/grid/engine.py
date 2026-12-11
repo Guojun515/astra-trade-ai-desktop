@@ -171,7 +171,11 @@ class GridStrategyEngine:
         local_order_id: str,
         fill_price: Decimal,
     ) -> list[OrderSnapshot]:
-        """处理网格成交：挂止盈单并在同价位补单。
+        """处理网格成交：开仓成交挂止盈，止盈成交后同格补开仓单。
+
+        每格同一时间只允许存在一笔挂单（等待开仓的 ``entry`` 或等待止盈的
+        ``exit``）；严禁在 ``entry`` 成交瞬间原地补挂 ``entry``，避免价格
+        跌破/突破该格后反复吃单导致持仓和挂单无限堆积。
 
         Args:
             strategy: 策略定义。
@@ -179,7 +183,7 @@ class GridStrategyEngine:
             fill_price: 成交价。
 
         Returns:
-            新提交的止盈/补单订单。
+            新提交的止盈或补单订单。
         """
         if local_order_id in self._processed_fills:
             return []
@@ -194,77 +198,91 @@ class GridStrategyEngine:
         if level is None:
             return []
         result: list[OrderSnapshot] = []
-        if ref.purpose == "entry":
-            exit_level = _exit_level(
-                level.price,
-                level.take_profit_price,
-                ref.level_index,
-                level.volume,
-                level.position_side,
-                level.side,
-            )
-            exit_key = (
-                f"{self._key(strategy.strategy_id, 'exit', ref.level_index)}_{local_order_id}"
-            )
-            exit_order = await self._trading.place(
-                strategy,
-                plan,
-                exit_level,
-                purpose="exit",
-                idempotency_key=exit_key,
-            )
-            result.append(exit_order)
-            if not exit_order.status.is_terminal:
-                orders[exit_order.local_order_id] = GridOrderRef(
-                    local_order_id=exit_order.local_order_id,
-                    level_index=ref.level_index,
-                    purpose="exit",
-                    side="sell" if ref.side == "buy" else "buy",
-                    price=level.take_profit_price,
-                    volume=level.volume,
+        try:
+            if ref.purpose == "entry":
+                exit_level = _exit_level(
+                    level.price,
+                    level.take_profit_price,
+                    ref.level_index,
+                    level.volume,
+                    level.position_side,
+                    level.side,
                 )
-            orders.pop(local_order_id, None)
-
-            risk_config = await self._risk.config_for(strategy.symbol)
-            if (
-                strategy.status is StrategyStatus.RUNNING
-                and not risk_config.global_stop
-                and risk_config.stop_loss_enabled
-            ):
-                entry_key = (
-                    f"{self._key(strategy.strategy_id, 'entry', ref.level_index)}_{local_order_id}"
+                exit_key = (
+                    f"{self._key(strategy.strategy_id, 'exit', ref.level_index)}_{local_order_id}"
                 )
-                entry_order = await self._trading.place(
+                exit_order = await self._trading.place(
                     strategy,
                     plan,
-                    level,
-                    purpose="entry",
-                    idempotency_key=entry_key,
+                    exit_level,
+                    purpose="exit",
+                    idempotency_key=exit_key,
                 )
-                result.append(entry_order)
-                if not entry_order.status.is_terminal:
-                    orders[entry_order.local_order_id] = GridOrderRef(
-                        local_order_id=entry_order.local_order_id,
+                result.append(exit_order)
+                if not exit_order.status.is_terminal:
+                    orders[exit_order.local_order_id] = GridOrderRef(
+                        local_order_id=exit_order.local_order_id,
                         level_index=ref.level_index,
-                        purpose="entry",
-                        side=ref.side,
-                        price=level.price,
+                        purpose="exit",
+                        side="sell" if ref.side == "buy" else "buy",
+                        price=level.take_profit_price,
                         volume=level.volume,
                     )
+                orders.pop(local_order_id, None)
                 await self._repository.append_execution(
                     strategy.strategy_id,
-                    StrategyEventType.REPLENISHED,
-                    status="submitted",
+                    StrategyEventType.FILLED,
+                    status="entry_filled",
                     message=f"level={ref.level_index} fill={fill_price}",
                 )
-        else:
-            orders.pop(local_order_id, None)
-            await self._repository.append_execution(
-                strategy.strategy_id,
-                StrategyEventType.FILLED,
-                status="exit_filled",
-                message=f"level={ref.level_index} fill={fill_price}",
-            )
+            else:
+                orders.pop(local_order_id, None)
+                await self._repository.append_execution(
+                    strategy.strategy_id,
+                    StrategyEventType.FILLED,
+                    status="exit_filled",
+                    message=f"level={ref.level_index} fill={fill_price}",
+                )
+                risk_config = await self._risk.config_for(strategy.symbol)
+                has_level_order = any(
+                    item.level_index == ref.level_index for item in orders.values()
+                )
+                if (
+                    strategy.status is StrategyStatus.RUNNING
+                    and not risk_config.global_stop
+                    and risk_config.stop_loss_enabled
+                    and not has_level_order
+                ):
+                    entry_key = (
+                        f"{self._key(strategy.strategy_id, 'entry', ref.level_index)}"
+                        f"_{local_order_id}"
+                    )
+                    entry_order = await self._trading.place(
+                        strategy,
+                        plan,
+                        level,
+                        purpose="entry",
+                        idempotency_key=entry_key,
+                    )
+                    result.append(entry_order)
+                    if not entry_order.status.is_terminal:
+                        orders[entry_order.local_order_id] = GridOrderRef(
+                            local_order_id=entry_order.local_order_id,
+                            level_index=ref.level_index,
+                            purpose="entry",
+                            side=level.side,
+                            price=level.price,
+                            volume=level.volume,
+                        )
+                    await self._repository.append_execution(
+                        strategy.strategy_id,
+                        StrategyEventType.REPLENISHED,
+                        status="submitted",
+                        message=f"level={ref.level_index} fill={fill_price}",
+                    )
+        except Exception:
+            self._processed_fills.discard(local_order_id)
+            raise
         return result
 
     async def check_overall_stop(self, strategy: StrategyDefinition, *, price: Decimal) -> bool:

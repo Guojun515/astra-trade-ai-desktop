@@ -23,7 +23,7 @@ from astra_trade.agent.config import (
     TASK_TOOL_CALL,
 )
 from astra_trade.agent.contracts import AgentContext, AgentDecision, format_decision_error
-from astra_trade.agent.deepseek import LlmClient, LlmError, ModelResponse
+from astra_trade.agent.deepseek import LlmClient, LlmError, LlmInvalidResponse, ModelResponse
 from astra_trade.agent.prompts import REVERSE_PROBE_PROMPT, SYSTEM_PROMPT, context_prompt
 from astra_trade.agent.router import LlmRouter
 from astra_trade.agent.tools.registry import ToolError, ToolRegistry
@@ -32,6 +32,48 @@ logger = structlog.get_logger(__name__)
 
 # 换用策略决策模型补一次调用时的提示语。
 FINAL_DECISION_HINT = "请基于以上信息直接输出最终决策 JSON，不要再请求工具。"
+
+# 推理模型在低 max_tokens 下可能把预算全部消耗在 reasoning_content 或截断 JSON；
+# 自动补救重试时把输出上限提高到至少 4096（上限 8192）。
+_RETRY_MAX_TOKENS_FLOOR = 4096
+_RETRY_MAX_TOKENS_CAP = 8192
+
+
+def _bumped_max_tokens(current: int) -> int:
+    """计算截断或空正文重试时的输出上限。"""
+    return min(max(current * 2, _RETRY_MAX_TOKENS_FLOOR), _RETRY_MAX_TOKENS_CAP)
+
+
+def _is_truncated_response(response: ModelResponse, max_tokens: int) -> bool:
+    """判断模型响应是否因长度上限被截断。"""
+    choices = response.raw.get("choices") if isinstance(response.raw, Mapping) else None
+    if (
+        isinstance(choices, list)
+        and choices
+        and isinstance(choices[0], Mapping)
+        and str(choices[0].get("finish_reason") or "").lower() == "length"
+    ):
+        return True
+    if max_tokens > 0 and response.completion_tokens >= max_tokens:
+        return True
+    stripped = response.content.lstrip()
+    return stripped.startswith("{") and not stripped.rstrip().endswith("}")
+
+
+def _fill_strategy_symbol(
+    payload: dict[str, Any], strategies: Sequence[Mapping[str, object]]
+) -> dict[str, Any]:
+    """当决策指定了 strategy_id 但漏填 symbol 时，从上下文策略列表中自动回填。"""
+    strategy_id = str(payload.get("strategy_id") or "").strip()
+    if not strategy_id or str(payload.get("symbol") or "").strip():
+        return payload
+    for item in strategies:
+        if str(item.get("strategy_id") or "").strip() == strategy_id:
+            symbol = str(item.get("symbol") or "").strip()
+            if symbol:
+                return {**payload, "symbol": symbol}
+            break
+    return payload
 
 
 class WorkflowError(RuntimeError):
@@ -143,24 +185,11 @@ class AgentWorkflow:
             task_models[task] = response.model
             payloads = parse_json_objects(response.content)
             if not payloads:
-                # 偶发模型只输出自然语言时补发一轮纠偏提示，要求严格返回单条 JSON。
-                repair_messages = [
-                    *messages,
-                    {"role": "assistant", "content": response.content},
-                    {
-                        "role": "user",
-                        "content": (
-                            "你的上一条回复未包含合法 JSON 对象。"
-                            "请严格只输出一个合法 JSON 对象（工具调用或最终决策），不要输出多余解释。"
-                        ),
-                    },
-                ]
-                response = await self._complete(task, repair_messages)
+                response, payloads = await self._repair_json_response(task, messages, response)
                 prompt_tokens += response.prompt_tokens
                 completion_tokens += response.completion_tokens
                 latency_ms += response.latency_ms
                 task_models[task] = response.model
-                payloads = parse_json_objects(response.content)
             if not payloads:
                 raise WorkflowError("模型输出不包含 JSON 对象")
             # 只处理从首个对象开始的连续工具段：若首对象即为决策，则保留给
@@ -209,21 +238,28 @@ class AgentWorkflow:
             # 非工具输出即候选决策：最终决策必须由策略决策模型产出。
             payload = payloads[0]
             if self._router.client_for(TASK_STRATEGY_DECISION) is not self._router.client_for(task):
-                response = await self._complete(
-                    TASK_STRATEGY_DECISION,
-                    [*messages, {"role": "user", "content": FINAL_DECISION_HINT}],
-                )
+                decision_messages = [*messages, {"role": "user", "content": FINAL_DECISION_HINT}]
+                response = await self._complete(TASK_STRATEGY_DECISION, decision_messages)
                 prompt_tokens += response.prompt_tokens
                 completion_tokens += response.completion_tokens
                 latency_ms += response.latency_ms
                 task_models[TASK_STRATEGY_DECISION] = response.model
                 payloads = parse_json_objects(response.content)
+                if not payloads:
+                    response, payloads = await self._repair_json_response(
+                        TASK_STRATEGY_DECISION, decision_messages, response
+                    )
+                    prompt_tokens += response.prompt_tokens
+                    completion_tokens += response.completion_tokens
+                    latency_ms += response.latency_ms
+                    task_models[TASK_STRATEGY_DECISION] = response.model
                 if any(isinstance(p.get("tool"), str) for p in payloads):
                     raise WorkflowError("策略决策模型仍请求工具调用，未输出决策")
                 if not payloads:
                     raise WorkflowError("模型输出不包含 JSON 对象")
                 payload = payloads[0]
 
+            payload = _fill_strategy_symbol(payload, context.strategies)
             try:
                 decision = AgentDecision.model_validate(payload)
             except ValidationError as exc:
@@ -242,15 +278,86 @@ class AgentWorkflow:
 
         raise WorkflowError(f"工具循环轮次超过上限 {self._max_tool_calls}")
 
+    async def _repair_json_response(
+        self,
+        task: str,
+        messages: Sequence[Mapping[str, str]],
+        response: ModelResponse,
+    ) -> tuple[ModelResponse, list[dict[str, Any]]]:
+        """当模型输出缺少完整 JSON（纯文本或长度截断）时补发一轮纠偏请求。"""
+        route = self._router.route_for(task)
+        truncated = _is_truncated_response(response, route.max_tokens)
+        if truncated:
+            hint = (
+                "你的上一条 JSON 输出因长度上限被截断，结构不完整。"
+                "请大幅精简 analysis 和 reason（各控制在 80 字以内），"
+                "严格只输出一个完整、合法的 JSON 对象，不要输出多余解释。"
+            )
+            retry_max_tokens: int | None = _bumped_max_tokens(route.max_tokens)
+            repair_messages = [*messages, {"role": "user", "content": hint}]
+        else:
+            hint = (
+                "你的上一条回复未包含合法 JSON 对象。"
+                "请严格只输出一个合法 JSON 对象（工具调用或最终决策），不要输出多余解释。"
+            )
+            retry_max_tokens = None
+            repair_messages = [
+                *messages,
+                {"role": "assistant", "content": response.content},
+                {"role": "user", "content": hint},
+            ]
+        retried = await self._complete(task, repair_messages, max_tokens=retry_max_tokens)
+        return retried, parse_json_objects(retried.content)
+
     async def _complete(
         self,
         task: str,
         messages: Sequence[Mapping[str, str]],
+        *,
+        max_tokens: int | None = None,
     ) -> ModelResponse:
         """按任务调用模型，并把模型异常转换为工作流异常。"""
         route = self._router.route_for(task)
+        effective_max_tokens = route.max_tokens if max_tokens is None else max_tokens
         try:
-            response = await self._router.complete(task, messages)
+            response = await self._router.complete(
+                task,
+                messages,
+                max_tokens=max_tokens,
+            )
+        except LlmInvalidResponse as exc:
+            await self._audit_call(
+                {
+                    "execution_id": self._execution_id,
+                    "model_id": route.model_id,
+                    "model": route.model_name,
+                    "task": task,
+                    "status": "error",
+                    "error": str(exc),
+                    "request": {
+                        "messages": list(messages),
+                        "temperature": route.temperature,
+                        "max_tokens": effective_max_tokens,
+                    },
+                }
+            )
+            # 推理模型在较低 max_tokens 下可能把预算全部消耗在思考过程而返回空正文；
+            # 仅自动放大输出上限并补试一次，避免单次截断直接中断决策。
+            if (
+                max_tokens is None
+                and "缺少 content" in str(exc)
+                and effective_max_tokens < _RETRY_MAX_TOKENS_CAP
+            ):
+                bumped = _bumped_max_tokens(effective_max_tokens)
+                logger.warning(
+                    "agent.empty_content_retry",
+                    task=task,
+                    model=route.model_name,
+                    previous_max_tokens=effective_max_tokens,
+                    retry_max_tokens=bumped,
+                )
+                return await self._complete(task, messages, max_tokens=bumped)
+            raise WorkflowError(str(exc)) from exc
         except LlmError as exc:
             await self._audit_call(
                 {
@@ -263,7 +370,7 @@ class AgentWorkflow:
                     "request": {
                         "messages": list(messages),
                         "temperature": route.temperature,
-                        "max_tokens": route.max_tokens,
+                        "max_tokens": effective_max_tokens,
                     },
                 }
             )
@@ -278,7 +385,7 @@ class AgentWorkflow:
                 "request": {
                     "messages": list(messages),
                     "temperature": route.temperature,
-                    "max_tokens": route.max_tokens,
+                    "max_tokens": effective_max_tokens,
                 },
                 "response": response.content,
                 "prompt_tokens": response.prompt_tokens,

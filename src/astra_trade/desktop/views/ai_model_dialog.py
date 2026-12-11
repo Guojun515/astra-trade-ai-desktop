@@ -65,7 +65,7 @@ class AIModelDialog(QDialog):
         self.display_name.setPlaceholderText("留空则使用模型名称")
         self.max_tokens = QSpinBox(self)
         self.max_tokens.setRange(16, 1_000_000)
-        self.max_tokens.setValue(int(self._model.get("max_tokens", 2048)))
+        self.max_tokens.setValue(int(self._model.get("max_tokens", 4096)))
         self.temperature = QDoubleSpinBox(self)
         self.temperature.setRange(0, 2)
         self.temperature.setSingleStep(0.1)

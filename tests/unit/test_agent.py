@@ -1874,3 +1874,156 @@ async def test_list_tool_calls_filters_by_execution_ids(
     matched = await repository.list_tool_calls(execution_ids=["agx-1", "agx-3"])
     assert {row["execution_id"] for row in matched} == {"agx-1", "agx-3"}
     assert await repository.list_tool_calls(execution_ids=[]) == []
+
+
+def test_decision_schema_allows_strategy_action_without_symbol() -> None:
+    """按 strategy_id 管理已有策略时允许省略 symbol，仍要求提供 strategy_id。"""
+    decision = AgentDecision.model_validate(
+        {
+            "action": "stop_strategy",
+            "strategy_id": "str_1",
+            "reason": "清理异常策略",
+            "confidence": 0.9,
+        }
+    )
+    assert decision.action is AgentAction.STOP_STRATEGY
+    assert decision.strategy_id == "str_1"
+    assert decision.symbol == ""
+
+    with pytest.raises(ValidationError):
+        AgentDecision.model_validate({"action": "stop_strategy", "reason": "缺少策略 ID"})
+
+
+async def test_workflow_backfills_symbol_from_context_strategy() -> None:
+    """工作流自动从上下文策略表回填缺失的 symbol。"""
+    backend = FakeBackend()
+    registry = build_tool_registry(backend)
+    llm = FakeLlm(
+        [
+            json.dumps(
+                {
+                    "action": "stop_strategy",
+                    "strategy_id": "str_err_1",
+                    "reason": "清理异常策略",
+                    "confidence": 0.9,
+                }
+            )
+        ]
+    )
+    context = AgentContext(
+        symbols=["LINK-USDT"],
+        strategies=[{"strategy_id": "str_err_1", "symbol": "LINK-USDT", "status": "error"}],
+    )
+
+    result = await AgentWorkflow(llm, registry).run(context)
+
+    assert result.decision.action is AgentAction.STOP_STRATEGY
+    assert result.decision.strategy_id == "str_err_1"
+    assert result.decision.symbol == "LINK-USDT"
+
+
+async def test_workflow_retries_truncated_strategy_decision_with_larger_max_tokens() -> None:
+    """策略决策阶段因 max_tokens 截断 JSON 时，自动提高上限并纠偏重试。"""
+    from astra_trade.agent.config import TASK_STRATEGY_DECISION, TASK_TOOL_CALL
+
+    class RecordingLlm:
+        def __init__(self, model: str, responses: Sequence[ModelResponse]) -> None:
+            self.model = model
+            self._responses = list(responses)
+            self.max_tokens_seen: list[int] = []
+
+        async def complete(
+            self,
+            messages: Sequence[Mapping[str, str]],
+            *,
+            temperature: float = 0.2,
+            max_tokens: int = 4096,
+        ) -> ModelResponse:
+            self.max_tokens_seen.append(max_tokens)
+            return self._responses.pop(0)
+
+    tool_llm = RecordingLlm(
+        "tool-model",
+        [
+            ModelResponse(
+                content='{"tool": "get_market_data", "arguments": {"symbol": "DOGE-USDT"}}',
+                model="tool-model",
+                prompt_tokens=10,
+                completion_tokens=10,
+            ),
+            ModelResponse(
+                content='{"action": "hold", "symbol": "DOGE-USDT", "reason": "ok"}',
+                model="tool-model",
+                prompt_tokens=10,
+                completion_tokens=10,
+            ),
+        ],
+    )
+    decision_llm = RecordingLlm(
+        "decision-model",
+        [
+            ModelResponse(
+                content='{"action":"early_exit","symbol":"DOGE-USDT","strategy_id":"str_1","analysis":"截断中',
+                model="decision-model",
+                prompt_tokens=100,
+                completion_tokens=2048,
+                raw={"choices": [{"finish_reason": "length"}]},
+            ),
+            ModelResponse(
+                content='{"action":"early_exit","symbol":"DOGE-USDT","strategy_id":"str_1","reason":"精简后完整","confidence":0.8}',
+                model="decision-model",
+                prompt_tokens=100,
+                completion_tokens=60,
+            ),
+        ],
+    )
+    router = LlmRouter(
+        {
+            TASK_TOOL_CALL: TaskRoute(client=tool_llm, max_tokens=2048),
+            TASK_STRATEGY_DECISION: TaskRoute(client=decision_llm, max_tokens=2048),
+        },
+        default=TaskRoute(client=tool_llm, max_tokens=2048),
+    )
+    registry = build_tool_registry(FakeBackend())
+
+    result = await AgentWorkflow(router, registry).run(AgentContext(symbols=["DOGE-USDT"]))
+
+    assert result.decision.action is AgentAction.EARLY_EXIT
+    assert result.decision.strategy_id == "str_1"
+    assert decision_llm.max_tokens_seen == [2048, 4096]
+
+
+async def test_workflow_retries_once_on_empty_content_error() -> None:
+    """推理模型低 max_tokens 触发空正文时，自动放大上限补试一次。"""
+
+    class EmptyThenOkLlm:
+        model = "deepseek-v4.1-flash"
+
+        def __init__(self) -> None:
+            self.max_tokens_seen: list[int] = []
+
+        async def complete(
+            self,
+            messages: Sequence[Mapping[str, str]],
+            *,
+            temperature: float = 0.2,
+            max_tokens: int = 4096,
+        ) -> ModelResponse:
+            self.max_tokens_seen.append(max_tokens)
+            if len(self.max_tokens_seen) == 1:
+                raise LlmInvalidResponse("DeepSeek 响应缺少 content")
+            return ModelResponse(
+                content='{"action": "hold", "symbol": "DOGE-USDT", "reason": "重试成功", "confidence": 0.7}',
+                model=self.model,
+                prompt_tokens=10,
+                completion_tokens=30,
+            )
+
+    llm = EmptyThenOkLlm()
+    router = LlmRouter.single(llm, max_tokens=2048)
+    registry = build_tool_registry(FakeBackend())
+
+    result = await AgentWorkflow(router, registry).run(AgentContext(symbols=["DOGE-USDT"]))
+
+    assert result.decision.action is AgentAction.HOLD
+    assert llm.max_tokens_seen == [2048, 4096]

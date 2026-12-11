@@ -316,3 +316,54 @@ async def test_get_fills_falls_back_to_order_summary() -> None:
     assert fills[0].volume == Decimal("2")
     assert fills[0].fee == Decimal("-0.1")
     assert fills[0].created_at_ms == 1001
+
+
+async def test_get_open_orders_paginates_all_pages() -> None:
+    """挂单超过单页上限 100 时继续按游标翻页并去重。"""
+    adapter, client = make_adapter()
+
+    def make_htx_open(idx: int) -> HtxOrder:
+        return HtxOrder.from_api(
+            {
+                "id": str(10_000 - idx),
+                "order_id": f"ord-{idx}",
+                "client_order_id": f"c-{idx}",
+                "contract_code": "DOGE-USDT",
+                "side": "buy",
+                "position_side": "long",
+                "type": "limit",
+                "state": "new",
+                "margin_mode": "cross",
+                "price": "0.046",
+                "volume": "1",
+                "trade_volume": "0",
+                "trade_avg_price": "0",
+                "trade_turnover": "0",
+                "fee": "0",
+                "profit": "0",
+                "reduce_only": False,
+                "time_in_force": "gtc",
+                "created_time": 1000,
+                "updated_time": 1001,
+            }
+        )
+
+    page1 = [make_htx_open(i) for i in range(100)]
+    page2 = [make_htx_open(99), make_htx_open(100), make_htx_open(101)]
+    client.get_open_orders = AsyncMock(side_effect=[page1, page2])
+
+    orders = await adapter.get_open_orders(symbol="DOGE-USDT")
+
+    assert len(orders) == 102
+    assert orders[0].exchange_order_id == "ord-0"
+    assert orders[-1].exchange_order_id == "ord-101"
+    assert client.get_open_orders.await_count == 2
+    first_call = client.get_open_orders.await_args_list[0].kwargs
+    second_call = client.get_open_orders.await_args_list[1].kwargs
+    assert first_call == {"contract_code": "DOGE-USDT", "limit": 100}
+    assert second_call == {
+        "contract_code": "DOGE-USDT",
+        "offset": 9901,
+        "limit": 100,
+        "direct": "next",
+    }

@@ -57,7 +57,7 @@ class AIModelConfig:
     provider_id: str
     model_name: str
     display_name: str = ""
-    max_tokens: int = 2048
+    max_tokens: int = 4096
     temperature: Decimal = Decimal("0.2")
     enabled: bool = True
     is_default: bool = False

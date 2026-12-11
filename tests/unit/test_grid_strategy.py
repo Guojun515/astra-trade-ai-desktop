@@ -255,34 +255,100 @@ async def test_grid_start_places_orders_and_protection(
 async def test_grid_fill_replenishes_and_sets_take_profit(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    """验证成交后挂止盈单并在同格补单。"""
+    """验证开仓成交只挂止盈，止盈成交后才在同格补开仓单。"""
     strategies, engine, port = await build_grid(session_factory)
     strategy = await strategies.create(grid_strategy())
     await engine.start(strategy)
     entry_order = engine.orders(strategy.strategy_id)[0]
 
-    new_orders = await engine.on_filled(
-        await strategies.get(strategy.strategy_id),
+    running = await strategies.get(strategy.strategy_id)
+    assert running is not None
+    exit_orders = await engine.on_filled(
+        running,
         local_order_id=entry_order.local_order_id,
         fill_price=Decimal("90"),
     )
 
-    assert len(new_orders) == 2
+    assert len(exit_orders) == 1
+    assert len(engine.orders(strategy.strategy_id)) == 4
+    purposes = [item[0].purpose for item in port.placed]
+    assert purposes.count("exit") == 1
+    assert purposes.count("entry") == 4
+
+    # 同一笔开仓成交重复回报必须幂等。
+    assert (
+        await engine.on_filled(
+            running,
+            local_order_id=entry_order.local_order_id,
+            fill_price=Decimal("90"),
+        )
+        == []
+    )
+    assert len(port.placed) == 5
+
+    # 止盈成交后才在原格补挂新的开仓单，每格始终最多 1 笔挂单。
+    replenished = await engine.on_filled(
+        running,
+        local_order_id=exit_orders[0].local_order_id,
+        fill_price=Decimal("95"),
+    )
+    assert len(replenished) == 1
+    assert len(engine.orders(strategy.strategy_id)) == 4
     purposes = [item[0].purpose for item in port.placed]
     assert purposes.count("exit") == 1
     assert purposes.count("entry") == 5
     keys = [item[1] for item in port.placed]
     assert len(keys) == len(set(keys))
 
-    assert (
-        await engine.on_filled(
-            await strategies.get(strategy.strategy_id),
-            local_order_id=entry_order.local_order_id,
-            fill_price=Decimal("90"),
-        )
-        == []
+
+async def test_grid_exit_fill_skips_replenish_while_same_level_has_open_orders(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """同格仍有其他未完成挂单（如历史遗留多笔止盈）时不重复补开仓单。"""
+    strategies, engine, port = await build_grid(session_factory)
+    strategy = await strategies.create(grid_strategy())
+    await engine.start(strategy)
+    running = await strategies.get(strategy.strategy_id)
+    assert running is not None
+    # 模拟同一格同时存在两笔止盈挂单。
+    engine._orders[strategy.strategy_id]["legacy_exit_1"] = GridOrderRef(
+        local_order_id="legacy_exit_1",
+        level_index=0,
+        purpose="exit",
+        side="sell",
+        price=Decimal("95"),
+        volume=Decimal("1"),
     )
-    assert len(port.placed) == 6
+    engine._orders[strategy.strategy_id]["legacy_exit_2"] = GridOrderRef(
+        local_order_id="legacy_exit_2",
+        level_index=0,
+        purpose="exit",
+        side="sell",
+        price=Decimal("95"),
+        volume=Decimal("1"),
+    )
+    # 先移掉该格初始 entry，只保留两笔 exit。
+    initial_entry = next(
+        item.local_order_id
+        for item in engine.orders(strategy.strategy_id)
+        if item.level_index == 0 and item.purpose == "entry"
+    )
+    engine._orders[strategy.strategy_id].pop(initial_entry)
+    before = len(port.placed)
+
+    first = await engine.on_filled(
+        running, local_order_id="legacy_exit_1", fill_price=Decimal("95")
+    )
+    assert first == []
+    assert len(port.placed) == before
+
+    # 该格最后一笔止盈也成交后，才恢复补开仓单。
+    second = await engine.on_filled(
+        running, local_order_id="legacy_exit_2", fill_price=Decimal("95")
+    )
+    assert len(second) == 1
+    assert port.placed[-1][0].purpose == "entry"
+    assert port.placed[-1][0].level_index == 0
 
 
 async def test_grid_restore_recovers_sparse_level_and_generation(

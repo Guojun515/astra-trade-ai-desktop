@@ -116,6 +116,24 @@ def _order_type(value: str) -> OrderType:
         return OrderType.LIMIT
 
 
+# HTX /v5/trade/order/opens 默认仅返回 10 条，单页上限为 100；
+# 对账必须翻页拉全量，避免超过 10 笔挂单时把其余挂单误判为未知状态。
+_OPEN_ORDERS_PAGE_LIMIT = 100
+_OPEN_ORDERS_MAX_PAGES = 20
+
+
+def _next_open_order_cursor(order: HtxOrder) -> int | None:
+    """从 HTX 订单记录提取下一页 ``from`` 游标。"""
+    raw_cursor = order.raw.get("id") or order.order_id
+    if raw_cursor is None:
+        return None
+    try:
+        cursor = int(str(raw_cursor).strip())
+    except ValueError:
+        return None
+    return cursor if cursor > 0 else None
+
+
 class HtxPerpAdapter:
     """HTX USDT 本位永续合约适配器。"""
 
@@ -214,9 +232,39 @@ class HtxPerpAdapter:
         return self._to_exchange_order(order)
 
     async def get_open_orders(self, *, symbol: str | None = None) -> list[ExchangeOrder]:
-        """查询未完成订单。"""
-        orders = await self._client.get_open_orders(contract_code=symbol)
-        return [self._to_exchange_order(order) for order in orders]
+        """分页拉取全部未完成订单。"""
+        collected: list[ExchangeOrder] = []
+        seen: set[str] = set()
+        cursor: int | None = None
+        for _ in range(_OPEN_ORDERS_MAX_PAGES):
+            if cursor is None:
+                page = await self._client.get_open_orders(
+                    contract_code=symbol,
+                    limit=_OPEN_ORDERS_PAGE_LIMIT,
+                )
+            else:
+                page = await self._client.get_open_orders(
+                    contract_code=symbol,
+                    offset=cursor,
+                    limit=_OPEN_ORDERS_PAGE_LIMIT,
+                    direct="next",
+                )
+            added = 0
+            for order in page:
+                key = order.order_id or order.client_order_id
+                if key and key in seen:
+                    continue
+                if key:
+                    seen.add(key)
+                collected.append(self._to_exchange_order(order))
+                added += 1
+            if len(page) < _OPEN_ORDERS_PAGE_LIMIT or added == 0:
+                break
+            next_cursor = _next_open_order_cursor(page[-1])
+            if next_cursor is None or next_cursor == cursor:
+                break
+            cursor = next_cursor
+        return collected
 
     async def get_fills(self, *, symbol: str, order_id: str) -> list[FillSnapshot]:
         """读取某订单的成交明细。

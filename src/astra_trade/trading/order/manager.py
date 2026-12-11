@@ -244,14 +244,31 @@ class OrderManager:
         current = await self._require(local_order_id)
         target = exchange_order.status
         ensure_transition(current.status, target)
-        updated = await self._repository.update_order(
-            local_order_id,
-            status=target,
-            exchange_order_id=exchange_order.exchange_order_id or None,
-            filled_volume=exchange_order.filled_volume,
-            avg_price=exchange_order.avg_price,
-            submitted_at_ms=current.submitted_at_ms or self._clock(),
-            now_ms=self._clock(),
+        clear_error = current.status is OrderStatus.UNKNOWN and target not in {
+            OrderStatus.UNKNOWN,
+            OrderStatus.REJECTED,
+        }
+        updated = (
+            await self._repository.update_order(
+                local_order_id,
+                status=target,
+                exchange_order_id=exchange_order.exchange_order_id or None,
+                filled_volume=exchange_order.filled_volume,
+                avg_price=exchange_order.avg_price,
+                error_message=None,
+                submitted_at_ms=current.submitted_at_ms or self._clock(),
+                now_ms=self._clock(),
+            )
+            if clear_error
+            else await self._repository.update_order(
+                local_order_id,
+                status=target,
+                exchange_order_id=exchange_order.exchange_order_id or None,
+                filled_volume=exchange_order.filled_volume,
+                avg_price=exchange_order.avg_price,
+                submitted_at_ms=current.submitted_at_ms or self._clock(),
+                now_ms=self._clock(),
+            )
         )
         await self._append_status_event(updated, _event_for_status(target))
         return updated
@@ -369,16 +386,28 @@ class OrderManager:
         by_exchange_id = {
             order.exchange_order_id: order for order in exchange_orders if order.exchange_order_id
         }
+        by_client_id = {
+            order.client_order_id: order for order in exchange_orders if order.client_order_id
+        }
         updated: list[OrderSnapshot] = []
         matched: set[str] = set()
         for local in local_open:
             remote = by_exchange_id.get(local.exchange_order_id)
+            if remote is None and local.client_order_id:
+                remote = by_client_id.get(local.client_order_id)
             if remote is None:
-                # 交易所已无此订单，但本地仍认为存活：状态不明确，禁止再次提交。
+                # 不在未完成列表里时，先查单笔订单确认是否已在离线期间成交或撤销。
+                resolved = await self._verify_missing_open_order(local)
+                if resolved is not None:
+                    updated.append(resolved)
+                    continue
+                # 无法确认已终结：状态不明确，禁止再次提交。
                 if local.status is not OrderStatus.UNKNOWN:
                     updated.append(
                         await self._mark_unknown(local.local_order_id, "交易所无此未完成订单")
                     )
+                else:
+                    updated.append(local)
                 continue
             matched.add(remote.exchange_order_id)
             updated.append(await self.apply_exchange_order(local.local_order_id, remote))
@@ -391,6 +420,36 @@ class OrderManager:
             if imported is not None:
                 updated.append(imported)
         return updated
+
+    async def _verify_missing_open_order(self, local: OrderSnapshot) -> OrderSnapshot | None:
+        """核实未出现在挂单列表中的本地订单是否已进入终态。
+
+        Args:
+            local: 本地仍记录为未完成的订单快照。
+
+        Returns:
+            若交易所明确返回终态（已成交/已撤销/已拒绝），合并并返回最新快照；
+            查询失败或交易所仍报非终态（与未完成列表矛盾）时返回 ``None``。
+        """
+        if not local.exchange_order_id and not local.client_order_id:
+            return None
+        try:
+            detail = await self._adapter.get_order(
+                symbol=local.symbol,
+                order_id=local.exchange_order_id or None,
+                client_order_id=local.client_order_id or None,
+            )
+        except Exception as exc:
+            logger.warning(
+                "order.reconcile_verify_failed",
+                local_order_id=local.local_order_id,
+                exchange_order_id=local.exchange_order_id,
+                error=str(exc),
+            )
+            return None
+        if not detail.status.is_terminal:
+            return None
+        return await self.apply_exchange_order(local.local_order_id, detail)
 
     async def _import_exchange_order(self, remote: ExchangeOrder) -> OrderSnapshot | None:
         """把本地缺失的交易所订单恢复为本地订单。"""

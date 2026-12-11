@@ -123,6 +123,16 @@ class AgentDecision(BaseModel):
         """按动作校验必填参数，避免不完整决策进入执行层。"""
         if self.action is AgentAction.HOLD:
             return self
+        strategy_actions = {
+            AgentAction.UPDATE_STRATEGY,
+            AgentAction.CLOSE_POSITION,
+            AgentAction.STOP_STRATEGY,
+            AgentAction.EARLY_EXIT,
+        }
+        if self.action in strategy_actions:
+            if not self.strategy_id:
+                raise ValueError(f"{self.action.value} 需要 strategy_id")
+            return self
         if not self.symbol:
             raise ValueError("交易类动作必须提供 symbol")
         if self.action is AgentAction.OPEN_DIRECT:
@@ -149,17 +159,6 @@ class AgentDecision(BaseModel):
                 and self.lower_price >= self.upper_price
             ):
                 raise ValueError("网格下限必须小于上限")
-        if (
-            self.action
-            in {
-                AgentAction.UPDATE_STRATEGY,
-                AgentAction.CLOSE_POSITION,
-                AgentAction.STOP_STRATEGY,
-                AgentAction.EARLY_EXIT,
-            }
-            and not self.strategy_id
-        ):
-            raise ValueError(f"{self.action.value} 需要 strategy_id")
         return self
 
 
