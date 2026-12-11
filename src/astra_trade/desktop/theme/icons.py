@@ -355,7 +355,59 @@ def _chevron(p: QPainter, s: float, c: QColor) -> None:
     p.drawPath(path)
 
 
+def _chat(p: QPainter, s: float, c: QColor) -> None:
+    unit = s / 18
+    path = QPainterPath()
+    path.addRoundedRect(QRectF(2.6 * unit, 3.0 * unit, 12.8 * unit, 9.6 * unit), 2.4, 2.4)
+    p.drawPath(path)
+    tail = QPainterPath()
+    tail.moveTo(5.6 * unit, 12.6 * unit)
+    tail.lineTo(4.2 * unit, 15.4 * unit)
+    tail.lineTo(8.2 * unit, 12.6 * unit)
+    p.drawPath(tail)
+    p.drawLine(QPointF(5.8 * unit, 6.8 * unit), QPointF(12.2 * unit, 6.8 * unit))
+    p.drawLine(QPointF(5.8 * unit, 9.4 * unit), QPointF(10.0 * unit, 9.4 * unit))
+
+
+def _log(p: QPainter, s: float, c: QColor) -> None:
+    unit = s / 18
+    p.drawRoundedRect(QRectF(3.4 * unit, 2.6 * unit, 11.2 * unit, 12.8 * unit), 1.8, 1.8)
+    for y in (6.0, 9.0, 12.0):
+        p.drawLine(QPointF(6.0 * unit, y * unit), QPointF(12.0 * unit, y * unit))
+
+
+def _audit(p: QPainter, s: float, c: QColor) -> None:
+    unit = s / 18
+    p.drawRoundedRect(QRectF(2.8 * unit, 3.2 * unit, 12.4 * unit, 11.6 * unit), 2.0, 2.0)
+    p.drawLine(QPointF(6.0 * unit, 11.6 * unit), QPointF(6.0 * unit, 8.8 * unit))
+    p.drawLine(QPointF(9.0 * unit, 11.6 * unit), QPointF(9.0 * unit, 6.4 * unit))
+    p.drawLine(QPointF(12.0 * unit, 11.6 * unit), QPointF(12.0 * unit, 7.6 * unit))
+
+
+def _bot(p: QPainter, s: float, c: QColor) -> None:
+    unit = s / 18
+    p.drawLine(QPointF(9.0 * unit, 2.4 * unit), QPointF(9.0 * unit, 4.8 * unit))
+    p.drawRoundedRect(QRectF(3.2 * unit, 4.8 * unit, 11.6 * unit, 9.6 * unit), 2.4, 2.4)
+    p.setBrush(c)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.drawEllipse(QPointF(6.8 * unit, 9.2 * unit), 1.1 * unit, 1.1 * unit)
+    p.drawEllipse(QPointF(11.2 * unit, 9.2 * unit), 1.1 * unit, 1.1 * unit)
+
+
+def _collapse(p: QPainter, s: float, c: QColor) -> None:
+    unit = s / 18
+    p.drawRoundedRect(QRectF(2.6 * unit, 3.0 * unit, 12.8 * unit, 12.0 * unit), 2.0, 2.0)
+    p.drawLine(QPointF(6.8 * unit, 3.0 * unit), QPointF(6.8 * unit, 15.0 * unit))
+    p.drawLine(QPointF(12.4 * unit, 7.0 * unit), QPointF(10.0 * unit, 9.0 * unit))
+    p.drawLine(QPointF(12.4 * unit, 11.0 * unit), QPointF(10.0 * unit, 9.0 * unit))
+
+
 _ICONS: dict[str, Painter] = {
+    "chat": _chat,
+    "log": _log,
+    "audit": _audit,
+    "bot": _bot,
+    "collapse": _collapse,
     "dashboard": _dashboard,
     "chart": _chart,
     "layers": _layers,

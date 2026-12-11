@@ -1,0 +1,442 @@
+"""模型日志与审计页面：模型调用明细、工具调用与 Token 用量。"""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from PySide6.QtCore import QSize, Qt
+from PySide6.QtWidgets import (
+    QApplication,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QPlainTextEdit,
+    QPushButton,
+    QSplitter,
+    QStackedWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from astra_trade.desktop.services.api_client import SupervisorApiClient
+from astra_trade.desktop.theme.icons import make_icon
+from astra_trade.desktop.viewmodels.context import DesktopContext
+from astra_trade.desktop.viewmodels.formatting import time_text
+from astra_trade.desktop.views.base import BasePage
+from astra_trade.desktop.widgets.combo import ComboBox
+from astra_trade.desktop.widgets.data_table import Column, DataTable
+from astra_trade.desktop.widgets.loading import LoadingButton
+from astra_trade.desktop.widgets.panel import Panel
+from astra_trade.desktop.widgets.segmented_control import SegmentedControl
+from astra_trade.desktop.widgets.status_badge import StatusBadge
+from astra_trade.desktop.widgets.toast import show_toast
+from astra_trade.desktop.widgets.underline_tabs import UnderlineTabs
+
+_TAB_NAMES = ("模型调用", "工具调用", "Token 用量")
+
+
+def _format_int(value: Any) -> str:
+    """把整数格式化为带千分位的文本。"""
+    try:
+        return f"{int(value or 0):,}"
+    except (TypeError, ValueError):
+        return "0"
+
+
+def _pretty_json(value: Any) -> str:
+    """安全格式化 JSON 对象用于只读检视面板。"""
+    if value is None or value == "":
+        return "{}"
+    if isinstance(value, str):
+        try:
+            parsed = json.loads(value)
+            return json.dumps(parsed, ensure_ascii=False, indent=2, default=str)
+        except ValueError:
+            return value
+    return json.dumps(value, ensure_ascii=False, indent=2, default=str)
+
+
+class AiLogsPage(BasePage):
+    """全局 AI 审计与统计：模型调用、工具调用、Token 用量。"""
+
+    account_scoped = False
+
+    def __init__(self, context: DesktopContext, parent: QWidget | None = None) -> None:
+        """创建模型日志与审计页面。"""
+        super().__init__(
+            "模型日志与审计",
+            "集中查看大模型逐次调用详情、MCP 工具调用与 Token 用量。",
+            context,
+            parent,
+        )
+        tokens = context.theme.tokens
+        self._calls_raw: list[dict[str, Any]] = []
+        self._calls_view: list[dict[str, Any]] = []
+        self._tools_raw: list[dict[str, Any]] = []
+        self._models_raw: list[dict[str, Any]] = []
+        self._token_stats: dict[str, Any] = {}
+        self._token_model_rows: list[dict[str, Any]] = []
+        self._selected_call: dict[str, Any] | None = None
+
+        refresh = LoadingButton("刷新", self, color=tokens.muted)
+        refresh.setCursor(Qt.CursorShape.PointingHandCursor)
+        refresh.setIcon(make_icon("refresh", tokens.muted, size=15))
+        refresh.setIconSize(QSize(15, 15))
+        refresh.clicked.connect(self._refresh_with_loading)
+        self.register_refresh_button(refresh)
+        self.add_header_action(refresh)
+
+        self.tabs = UnderlineTabs(list(_TAB_NAMES), self)
+        self.tabs.changed.connect(self._switch_tab)
+        self.content.addWidget(self.tabs)
+
+        self.stack = QStackedWidget(self)
+        self.content.addWidget(self.stack, 1)
+
+        self._build_calls_tab()
+        self._build_tools_tab()
+        self._build_tokens_tab()
+
+    def _build_calls_tab(self) -> None:
+        """构建「模型调用」页签：上表下详情（Request / Response 左右对照）。"""
+        panel = Panel("模型调用日志", "逐次大模型请求耗时、Token 与完整入参/返回检视", self)
+        self.call_model_filter = ComboBox(panel)
+        self.call_model_filter.setFixedWidth(180)
+        self.call_model_filter.addItem("全部模型", "")
+        self.call_model_filter.currentIndexChanged.connect(lambda _: self._render_calls())
+        self.call_status_filter = ComboBox(panel)
+        self.call_status_filter.setFixedWidth(110)
+        self.call_status_filter.addItem("全部状态", "")
+        self.call_status_filter.addItem("成功", "ok")
+        self.call_status_filter.addItem("失败", "error")
+        self.call_status_filter.currentIndexChanged.connect(lambda _: self._render_calls())
+        panel.add_header_action(self.call_model_filter)
+        panel.add_header_action(self.call_status_filter)
+
+        splitter = QSplitter(Qt.Orientation.Vertical, panel)
+        self.calls_table = DataTable(
+            [
+                Column("时间", resize=QHeaderView.ResizeMode.Fixed, width=150),
+                Column("账户", resize=QHeaderView.ResizeMode.Fixed, width=130),
+                Column("任务", resize=QHeaderView.ResizeMode.Fixed, width=110),
+                Column("模型", resize=QHeaderView.ResizeMode.Fixed, width=170),
+                Column("状态", resize=QHeaderView.ResizeMode.Fixed, width=76),
+                Column("输入 / 输出 Token", resize=QHeaderView.ResizeMode.Fixed, width=140),
+                Column("耗时", resize=QHeaderView.ResizeMode.Fixed, width=90),
+            ],
+            splitter,
+            sortable=False,
+            compact=True,
+        )
+        self.calls_table.set_empty_state("暂无模型调用记录", "Agent 调用大模型后会自动记录")
+        self.calls_table.cellClicked.connect(self._on_call_row_clicked)
+        splitter.addWidget(self.calls_table)
+
+        inspector = QWidget(splitter)
+        inspector_layout = QVBoxLayout(inspector)
+        inspector_layout.setContentsMargins(0, 8, 0, 0)
+        inspector_layout.setSpacing(8)
+        top_bar = QHBoxLayout()
+        top_bar.setContentsMargins(0, 0, 0, 0)
+        self.call_detail_title = QLabel("调用详情 · 点击上方记录查看入参与返回", inspector)
+        self.call_detail_title.setObjectName("SectionTitle")
+        top_bar.addWidget(self.call_detail_title, 1)
+        copy_btn = QPushButton("复制 JSON", inspector)
+        copy_btn.setObjectName("Ghost")
+        copy_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        copy_btn.clicked.connect(self._copy_call_json)
+        top_bar.addWidget(copy_btn)
+        inspector_layout.addLayout(top_bar)
+
+        detail_row = QHBoxLayout()
+        detail_row.setContentsMargins(0, 0, 0, 0)
+        detail_row.setSpacing(12)
+
+        req_box = QVBoxLayout()
+        req_box.setSpacing(4)
+        req_lbl = QLabel("请求入参 (Request)", inspector)
+        req_lbl.setObjectName("FieldLabel")
+        self.call_request_view = QPlainTextEdit(inspector)
+        self.call_request_view.setObjectName("MessageDetail")
+        self.call_request_view.setReadOnly(True)
+        self.call_request_view.setPlaceholderText("选择一条调用记录查看请求入参…")
+        req_box.addWidget(req_lbl)
+        req_box.addWidget(self.call_request_view, 1)
+
+        resp_box = QVBoxLayout()
+        resp_box.setSpacing(4)
+        resp_lbl = QLabel("模型返回 (Response / Error)", inspector)
+        resp_lbl.setObjectName("FieldLabel")
+        self.call_response_view = QPlainTextEdit(inspector)
+        self.call_response_view.setObjectName("MessageDetail")
+        self.call_response_view.setReadOnly(True)
+        self.call_response_view.setPlaceholderText("选择一条调用记录查看模型返回或错误信息…")
+        resp_box.addWidget(resp_lbl)
+        resp_box.addWidget(self.call_response_view, 1)
+
+        detail_row.addLayout(req_box, 1)
+        detail_row.addLayout(resp_box, 1)
+        inspector_layout.addLayout(detail_row, 1)
+        splitter.addWidget(inspector)
+        splitter.setStretchFactor(0, 3)
+        splitter.setStretchFactor(1, 2)
+
+        panel.add_widget(splitter, 1)
+        self.stack.addWidget(panel)
+
+    def _build_tools_tab(self) -> None:
+        """构建「工具调用」页签。"""
+        panel = Panel("MCP 工具调用", "Agent 调用内置交易工具与外部 MCP 服务的执行明细", self)
+        self.tools_table = DataTable(
+            [
+                Column("时间", resize=QHeaderView.ResizeMode.Fixed, width=150),
+                Column("来源", resize=QHeaderView.ResizeMode.Fixed, width=100),
+                Column("工具", resize=QHeaderView.ResizeMode.Fixed, width=180),
+                Column("状态", resize=QHeaderView.ResizeMode.Fixed, width=76),
+                Column("参数"),
+                Column("错误", resize=QHeaderView.ResizeMode.Fixed, width=220),
+            ],
+            panel,
+            sortable=False,
+            compact=True,
+        )
+        self.tools_table.set_empty_state("暂无工具调用记录", "Agent 调用工具后会记录在这里")
+        panel.add_widget(self.tools_table, 1)
+        self.stack.addWidget(panel)
+
+    def _build_tokens_tab(self) -> None:
+        """构建「Token 用量」页签。"""
+        panel = Panel("Token 消耗统计", "按模型、按日、按月汇总；点击模型行可跳转查看调用明细", self)
+        self.token_summary_label = QLabel("累计 0 Tokens · 输入 0 · 输出 0", panel)
+        self.token_summary_label.setObjectName("Muted")
+        self.token_mode = SegmentedControl(["总计 / 模型", "每天", "每月"], panel)
+        self.token_mode.changed.connect(lambda _: self._render_token_stats())
+        panel.add_header_action(self.token_summary_label)
+        panel.add_header_action(self.token_mode)
+
+        self.token_table = DataTable(
+            [
+                Column("模型 / 日期"),
+                Column("输入 Tokens", resize=QHeaderView.ResizeMode.Fixed, width=140),
+                Column("输出 Tokens", resize=QHeaderView.ResizeMode.Fixed, width=140),
+                Column("总 Tokens", resize=QHeaderView.ResizeMode.Fixed, width=140),
+                Column("调用次数", resize=QHeaderView.ResizeMode.Fixed, width=100),
+            ],
+            panel,
+            sortable=False,
+            compact=True,
+        )
+        self.token_table.set_empty_state("暂无 Token 消耗记录", "大模型调用后会自动累计统计")
+        self.token_table.cellClicked.connect(self._on_token_row_clicked)
+        panel.add_widget(self.token_table, 1)
+        self.stack.addWidget(panel)
+
+    def select_tab(self, name: str) -> None:
+        """程序化切换到指定页签。"""
+        self.tabs.set_current(name, emit=True)
+
+    def _switch_tab(self, name: str) -> None:
+        """按页签名称切换主栈索引。"""
+        if name in _TAB_NAMES:
+            self.stack.setCurrentIndex(_TAB_NAMES.index(name))
+
+    def fetch_data(self, client: SupervisorApiClient) -> dict[str, Any]:
+        """后台并发拉取全局模型调用日志、工具调用与 Token 汇总。"""
+        return {
+            "calls": client.ai_logs(limit=200),
+            "tools": client.agent_tool_calls(),
+            "models": client.ai_models(),
+            "token_stats": client.ai_token_stats(),
+        }
+
+    def apply_data(self, data: Any) -> None:
+        """刷新三个页签的数据与筛选选项。"""
+        if not isinstance(data, dict):
+            return
+        self._calls_raw = list(data.get("calls") or [])
+        self._tools_raw = list(data.get("tools") or [])
+        self._models_raw = list(data.get("models") or [])
+        stats = data.get("token_stats")
+        self._token_stats = stats if isinstance(stats, dict) else {}
+
+        self._sync_filters()
+        self._render_calls()
+        self._render_tools()
+        self._render_token_stats()
+
+    def _sync_filters(self) -> None:
+        """同步模型筛选下拉。"""
+        cur_model = str(self.call_model_filter.currentData() or "")
+        model_options: list[tuple[str, str]] = []
+        seen_ids: set[str] = set()
+        for item in self._models_raw:
+            if not isinstance(item, dict):
+                continue
+            mid = str(item.get("model_id") or "")
+            label = str(item.get("label") or item.get("model_name") or mid)
+            if mid and mid not in seen_ids:
+                seen_ids.add(mid)
+                model_options.append((mid, label))
+        for item in self._calls_raw:
+            if not isinstance(item, dict):
+                continue
+            mid = str(item.get("model_id") or item.get("model") or "")
+            label = str(item.get("model") or mid)
+            if mid and mid not in seen_ids:
+                seen_ids.add(mid)
+                model_options.append((mid, label))
+        self.call_model_filter.blockSignals(True)
+        self.call_model_filter.clear()
+        self.call_model_filter.addItem("全部模型", "")
+        for mid, label in model_options:
+            self.call_model_filter.addItem(label, mid)
+        self.call_model_filter.setCurrentIndex(max(self.call_model_filter.findData(cur_model), 0))
+        self.call_model_filter.blockSignals(False)
+
+    def _render_calls(self) -> None:
+        """渲染模型调用日志表，并自动刷新首条详情。"""
+        model_id = str(self.call_model_filter.currentData() or "")
+        status = str(self.call_status_filter.currentData() or "")
+        filtered: list[dict[str, Any]] = []
+        for item in self._calls_raw:
+            if not isinstance(item, dict):
+                continue
+            item_mid = str(item.get("model_id") or item.get("model") or "")
+            if model_id and item_mid != model_id and str(item.get("model") or "") != model_id:
+                continue
+            item_ok = item.get("status") == "ok"
+            if status == "ok" and not item_ok:
+                continue
+            if status == "error" and item_ok:
+                continue
+            filtered.append(item)
+
+        self._calls_view = filtered
+        rows = [
+            [
+                time_text(item.get("created_at_ms")),
+                item.get("account_label") or "--",
+                item.get("task") or "--",
+                item.get("model") or "--",
+                "",
+                f"{_format_int(item.get('prompt_tokens'))} / "
+                f"{_format_int(item.get('completion_tokens'))}",
+                f"{int(item.get('latency_ms') or 0):,} ms",
+            ]
+            for item in filtered
+        ]
+        self.calls_table.set_rows(rows)
+        for idx, item in enumerate(filtered):
+            ok = item.get("status") == "ok"
+            badge = StatusBadge("成功" if ok else "失败", "success" if ok else "danger", self)
+            self.calls_table.setCellWidget(idx, 4, badge)
+        if filtered:
+            self._show_call_detail(filtered[0])
+        else:
+            self._selected_call = None
+            self.call_detail_title.setText("调用详情 · 暂无匹配记录")
+            self.call_request_view.setPlainText("")
+            self.call_response_view.setPlainText("")
+
+    def _on_call_row_clicked(self, row: int, _column: int) -> None:
+        """点击模型调用行时展示完整请求与返回。"""
+        if 0 <= row < len(self._calls_view):
+            self._show_call_detail(self._calls_view[row])
+
+    def _show_call_detail(self, item: dict[str, Any]) -> None:
+        """把选中调用的 Request 与 Response 渲染到下方左右分栏。"""
+        self._selected_call = item
+        call_id = item.get("call_id") or "--"
+        model_name = item.get("model") or "--"
+        self.call_detail_title.setText(f"调用详情 · {call_id} ({model_name})")
+        self.call_request_view.setPlainText(_pretty_json(item.get("request")))
+        response_payload = (
+            {"error": item.get("error"), "response": item.get("response")}
+            if item.get("error")
+            else item.get("response")
+        )
+        self.call_response_view.setPlainText(_pretty_json(response_payload))
+
+    def _copy_call_json(self) -> None:
+        """复制当前选中调用的完整 JSON 到剪贴板。"""
+        if not self._selected_call:
+            return
+        clipboard = QApplication.clipboard()
+        if clipboard is not None:
+            clipboard.setText(_pretty_json(self._selected_call))
+            show_toast(self, "已复制调用详情 JSON", self.context.theme.tokens, level="success")
+
+    def _render_tools(self) -> None:
+        """渲染 MCP 工具调用表。"""
+        rows = [
+            [
+                time_text(item.get("created_at_ms")),
+                item.get("source") or "内置工具",
+                item.get("tool_name") or item.get("tool") or "--",
+                "",
+                str(item.get("arguments") or item.get("params") or "--"),
+                str(item.get("error") or ""),
+            ]
+            for item in self._tools_raw
+            if isinstance(item, dict)
+        ]
+        self.tools_table.set_rows(rows)
+        for idx, item in enumerate(r for r in self._tools_raw if isinstance(r, dict)):
+            ok = item.get("status") in {"ok", "success", True} or not item.get("error")
+            badge = StatusBadge("成功" if ok else "失败", "success" if ok else "danger", self)
+            self.tools_table.setCellWidget(idx, 3, badge)
+
+    def _render_token_stats(self) -> None:
+        """渲染 Token 消耗统计表。"""
+        total = self._token_stats.get("total")
+        total = total if isinstance(total, dict) else {}
+        self.token_summary_label.setText(
+            f"累计 {_format_int(total.get('total_tokens'))} Tokens · "
+            f"输入 {_format_int(total.get('prompt_tokens'))} · "
+            f"输出 {_format_int(total.get('completion_tokens'))}"
+        )
+        mode = self.token_mode.current
+        if mode == "每天":
+            items = list(self._token_stats.get("daily") or [])
+            key_field = "date"
+            self._token_model_rows = []
+        elif mode == "每月":
+            items = list(self._token_stats.get("monthly") or [])
+            key_field = "month"
+            self._token_model_rows = []
+        else:
+            items = list(self._token_stats.get("by_model") or [])
+            key_field = "model"
+            self._token_model_rows = [item for item in items if isinstance(item, dict)]
+
+        rows = [
+            [
+                str(item.get("label") or item.get(key_field) or "--"),
+                _format_int(item.get("prompt_tokens")),
+                _format_int(item.get("completion_tokens")),
+                _format_int(item.get("total_tokens")),
+                _format_int(item.get("calls")),
+            ]
+            for item in items
+            if isinstance(item, dict)
+        ]
+        self.token_table.set_rows(rows)
+
+    def _on_token_row_clicked(self, row: int, _column: int) -> None:
+        """在「总计 / 模型」模式下点击某模型行，联动跳转「模型调用」并自动筛选。"""
+        if self.token_mode.current != "总计 / 模型":
+            return
+        if not 0 <= row < len(self._token_model_rows):
+            return
+        item = self._token_model_rows[row]
+        target = str(item.get("model_id") or item.get("model") or "")
+        if not target:
+            return
+        idx = self.call_model_filter.findData(target)
+        if idx >= 0:
+            self.call_model_filter.setCurrentIndex(idx)
+        self.select_tab("模型调用")
+
+
+__all__ = ["AiLogsPage"]

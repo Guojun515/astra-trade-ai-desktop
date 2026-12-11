@@ -143,6 +143,25 @@ class AgentWorkflow:
             task_models[task] = response.model
             payloads = parse_json_objects(response.content)
             if not payloads:
+                # 偶发模型只输出自然语言时补发一轮纠偏提示，要求严格返回单条 JSON。
+                repair_messages = [
+                    *messages,
+                    {"role": "assistant", "content": response.content},
+                    {
+                        "role": "user",
+                        "content": (
+                            "你的上一条回复未包含合法 JSON 对象。"
+                            "请严格只输出一个合法 JSON 对象（工具调用或最终决策），不要输出多余解释。"
+                        ),
+                    },
+                ]
+                response = await self._complete(task, repair_messages)
+                prompt_tokens += response.prompt_tokens
+                completion_tokens += response.completion_tokens
+                latency_ms += response.latency_ms
+                task_models[task] = response.model
+                payloads = parse_json_objects(response.content)
+            if not payloads:
                 raise WorkflowError("模型输出不包含 JSON 对象")
             # 只处理从首个对象开始的连续工具段：若首对象即为决策，则保留给
             # 决策分支，避免把模型已给出的决策连同后续工具一起误处理。

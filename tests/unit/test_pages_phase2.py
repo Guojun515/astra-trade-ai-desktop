@@ -653,7 +653,7 @@ def test_trading_page_tab_counts_and_context_actions() -> None:
     assert page.tabs.tabText(1) == "当前持仓 (1)"
     assert page.tabs.tabText(2) == "历史订单"
     assert page.tabs.tabText(3) == "盈亏分析"
-    assert page.tabs.tabText(4) == "交易事件"
+    assert page.tabs.count() == 4
     # 限价单直接展示委托价，不再出现「市价」字样。
     assert page.orders.item(0, 5).text() == "47,000.00"
     # 当前委托方向列与历史订单口径一致：buy 非只平 → 开多。
@@ -1028,16 +1028,16 @@ def test_agent_result_text_shows_decision_only() -> None:
 
 
 def test_trading_page_event_summary_and_params(monkeypatch: object) -> None:
-    """交易事件详情列为人话摘要；「参数」弹窗含键值与原始 JSON。"""
+    """交易与风控日志页交易事件详情列为人话摘要；「参数」弹窗含键值与原始 JSON。"""
     from PySide6.QtWidgets import QPushButton
 
     import astra_trade.desktop.widgets.event_params as event_params_module
     from astra_trade.desktop.viewmodels.context import DesktopContext
-    from astra_trade.desktop.views.trading import TradingPage
+    from astra_trade.desktop.views.trade_logs import TradeLogsPage
 
     app = _app()
     context = DesktopContext()
-    page = TradingPage(context)
+    page = TradeLogsPage(context)
     shown: list[dict[str, object]] = []
 
     def _fake_info(parent: object, title: str, message: str, **kwargs: object) -> None:
@@ -1048,9 +1048,7 @@ def test_trading_page_event_summary_and_params(monkeypatch: object) -> None:
     )
     page.apply_data(
         {
-            "orders": [],
-            "positions": [],
-            "events": [
+            "trade_events": [
                 {
                     "created_at_ms": 1765200000000,
                     "event_type": "account_updated",
@@ -1066,21 +1064,22 @@ def test_trading_page_event_summary_and_params(monkeypatch: object) -> None:
                     "payload": {"orders": 0, "positions": 0, "unknown_orders": []},
                 },
             ],
+            "risk_records": [],
         }
     )
     # 详情列是人话摘要：含类型中文与关键字段，不出现 JSON 大括号。
-    summary = page.events.item(0, 2).text()
+    summary = page.trade_events.item(0, 2).text()
     assert "账户更新" in summary
     assert "币种 USDT" in summary
     assert "账户权益 12,902.00" in summary
     assert "{" not in summary and "}" not in summary
-    reconcile_summary = page.events.item(1, 2).text()
+    reconcile_summary = page.trade_events.item(1, 2).text()
     assert "对账完成" in reconcile_summary
     assert "订单笔数 0" in reconcile_summary
     assert "持仓笔数 0" in reconcile_summary
     assert "unknown_orders" not in reconcile_summary
     # 参数按钮存在，点击弹出键值与原始 JSON。
-    button = page.events.cellWidget(0, 3)
+    button = page.trade_events.cellWidget(0, 3)
     assert isinstance(button, QPushButton)
     assert button.isEnabled()
     button.click()

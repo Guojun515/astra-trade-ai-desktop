@@ -199,6 +199,11 @@ QPushButton#TagChip:hover {{
     border-color: {tokens.accent};
     background-color: {tokens.elevated};
 }}
+QPushButton#TagChip:disabled {{
+    background-color: {tokens.surface_alt};
+    color: {tokens.muted};
+    border: 1px solid {tokens.border};
+}}
 QPushButton#TagChip[tone="warning"] {{
     background-color: {tokens.warning_soft};
     color: {tokens.warning};
@@ -352,15 +357,16 @@ QLabel#MiniChip {{
     background-color: {tokens.surface_alt};
     color: {tokens.muted};
     border: 1px solid {tokens.border};
-    border-radius: 9px;
-    padding: 1px 8px;
+    border-radius: 8px;
+    padding: 2px 8px;
+    min-height: 14px;
     font-size: 10px;
     font-weight: 600;
 }}
 QLabel#MiniChip[tone="accent"] {{
     background-color: {tokens.accent_soft};
     color: {tokens.accent};
-    border-color: {tokens.accent};
+    border: 1px solid transparent;
 }}
 QLabel#StructuredValue {{
     font-size: 12px;
@@ -557,6 +563,20 @@ QLineEdit, QSpinBox, QDoubleSpinBox {{
     selection-background-color: {tokens.accent};
     selection-color: {tokens.on_accent};
 }}
+QComboBox#CompactFilter {{
+    padding: 2px 26px 2px 10px;
+    min-height: 22px;
+    font-size: 12px;
+}}
+QPushButton#Primary[compact="true"] {{
+    padding: 4px 12px;
+    min-height: 20px;
+}}
+QPushButton#Ghost[compact="true"] {{
+    padding: 3px 10px;
+    min-height: 18px;
+}}
+QComboBox#CompactFilter::drop-down {{ width: 24px; }}
 QComboBox {{
     combobox-popup: 0;
     padding-right: 30px;
@@ -701,6 +721,11 @@ QTextEdit, QPlainTextEdit {{
     selection-background-color: {tokens.accent};
     selection-color: {tokens.on_accent};
 }}
+QTextEdit:disabled, QPlainTextEdit:disabled {{
+    color: {tokens.muted};
+    background-color: {tokens.surface_alt};
+    border-color: {tokens.border};
+}}
 
 /* ---------------------------------------------------------------- 表格 */
 QTableWidget, QTableView {{
@@ -757,13 +782,22 @@ QLabel#StatusBadge {{
     background-color: {tokens.surface_alt};
     color: {tokens.muted};
     border: 1px solid {tokens.border};
-    border-radius: 10px;
+    border-radius: 9px;
     padding: 2px 8px;
+    min-height: 16px;
     font-size: 11px;
     font-weight: 600;
 }}
-QLabel#StatusBadge[tone="success"] {{ color: {tokens.down}; }}
-QLabel#StatusBadge[tone="warning"] {{ color: {tokens.warning}; }}
+QLabel#StatusBadge[tone="success"] {{
+    background-color: {tokens.surface_alt};
+    color: {tokens.down};
+    border: 1px solid {tokens.down};
+}}
+QLabel#StatusBadge[tone="warning"] {{
+    background-color: {tokens.warning_soft};
+    color: {tokens.warning};
+    border: 1px solid {tokens.warning};
+}}
 QLabel#StatusBadge[tone="danger"] {{
     background-color: {tokens.danger_soft};
     color: {tokens.danger};
@@ -772,7 +806,7 @@ QLabel#StatusBadge[tone="danger"] {{
 QLabel#StatusBadge[tone="info"] {{
     background-color: {tokens.accent_soft};
     color: {tokens.accent};
-    border-color: {tokens.accent};
+    border: 1px solid transparent;
 }}
 QLabel#StatusBadge[tone="neutral"] {{ color: {tokens.muted}; }}
 QWidget#SegmentedControl {{
@@ -1001,6 +1035,209 @@ QMenu::separator {{
     margin: 4px 8px;
 }}
 QSplitter::handle {{ background-color: {tokens.border}; }}
+
+/* ---------------------------------------------------------------- V2.0 重构增强 */
+QFrame#UnderlineTabs {{
+    background-color: transparent;
+    border-bottom: 1px solid {tokens.border};
+}}
+QPushButton#UnderlineTab {{
+    background-color: transparent;
+    border: none;
+    border-bottom: 2px solid transparent;
+    border-radius: 0px;
+    padding: 8px 4px 10px 4px;
+    color: {tokens.muted};
+    font-size: 13px;
+    font-weight: 500;
+}}
+QPushButton#UnderlineTab:hover {{
+    color: {tokens.text};
+}}
+QPushButton#UnderlineTab:checked {{
+    color: {tokens.accent};
+    font-weight: 600;
+    border-bottom: 2px solid {tokens.accent};
+}}
+QPushButton#NavButton:checked {{
+    border-left: 3px solid {tokens.accent};
+}}
+QLabel#BreadcrumbMuted {{
+    color: {tokens.muted};
+    font-size: 13px;
+    font-weight: 500;
+}}
+QLabel#BreadcrumbCurrent {{
+    color: {tokens.text};
+    font-size: 13px;
+    font-weight: 700;
+}}
+QLabel#EnvBadge {{
+    border-radius: 6px;
+    padding: 0 9px;
+    min-height: 24px;
+    max-height: 26px;
+    font-size: 12px;
+    font-weight: 600;
+}}
+QLabel#EnvBadge[env="live"] {{
+    background-color: {tokens.warning_soft};
+    color: {tokens.warning};
+    border: 1px solid {tokens.warning};
+}}
+QLabel#EnvBadge[env="demo"] {{
+    background-color: {tokens.accent_soft};
+    color: {tokens.accent};
+    border: 1px solid {tokens.accent};
+}}
+QFrame#ChatBubbleUser {{
+    background-color: {tokens.accent};
+    border-radius: 12px;
+    padding: 10px 14px;
+}}
+QFrame#ChatBubbleUser QLabel {{
+    color: {tokens.on_accent};
+}}
+QFrame#ChatBubbleAi {{
+    background-color: {tokens.surface};
+    border: 1px solid {tokens.border};
+    border-radius: 12px;
+    padding: 10px 14px;
+}}
+QFrame#ChatAvatar {{
+    background-color: {tokens.accent_soft};
+    border: 1px solid {tokens.border};
+    border-radius: 14px;
+}}
+QFrame#ChatComposer {{
+    background-color: {tokens.surface};
+    border: 1px solid {tokens.border_strong};
+    border-radius: 14px;
+}}
+QFrame#ChatComposer[disabled="true"] {{
+    background-color: {tokens.surface_alt};
+    border: 1px dashed {tokens.border_strong};
+}}
+QPlainTextEdit#ChatInput, QPlainTextEdit#ChatInput:disabled {{
+    background: transparent;
+    border: none;
+    padding: 2px 4px;
+    font-family: "Microsoft YaHei UI", "Segoe UI", "PingFang SC", sans-serif;
+    font-size: 13px;
+    color: {tokens.muted};
+}}
+QFrame#ChatToolDetail {{
+    background-color: {tokens.surface_alt};
+    border: 1px solid {tokens.border};
+    border-radius: 8px;
+}}
+QFrame#ChatSuggestCard {{
+    background-color: {tokens.accent_soft};
+    border: 1px solid {tokens.border_strong};
+    border-radius: 10px;
+}}
+QPushButton#ToolPill {{
+    background-color: {tokens.elevated};
+    color: {tokens.muted};
+    border: 1px solid {tokens.border};
+    border-radius: 8px;
+    padding: 6px 10px;
+    font-size: 12px;
+    text-align: left;
+}}
+QPushButton#ToolPill QLabel {{
+    color: {tokens.muted};
+    font-size: 12px;
+    background: transparent;
+}}
+QPushButton#ToolPill:hover {{
+    border-color: {tokens.accent};
+    background-color: {tokens.accent_soft};
+    color: {tokens.text};
+}}
+QPushButton#ToolPill:hover QLabel {{ color: {tokens.text}; }}
+QPushButton#AutoStatusPill {{
+    background-color: {tokens.surface_alt};
+    color: {tokens.text};
+    border: 1px solid {tokens.border};
+    border-radius: 8px;
+    padding: 0 10px;
+    font-size: 12px;
+    font-weight: 500;
+}}
+QPushButton#AutoStatusPill:hover {{
+    border-color: {tokens.accent};
+    background-color: {tokens.elevated};
+}}
+QLabel#MetaPill, QLabel#MetaPillMono {{
+    background-color: {tokens.surface_alt};
+    color: {tokens.muted};
+    border: 1px solid {tokens.border};
+    border-radius: 7px;
+    padding: 2px 8px;
+    min-height: 16px;
+    font-size: 11px;
+    font-weight: 500;
+}}
+QLabel#MetaPillMono {{
+    font-family: "JetBrains Mono", "Cascadia Mono", "Consolas", monospace;
+}}
+QLabel#SymbolPill {{
+    background-color: {tokens.elevated};
+    color: {tokens.text};
+    border: 1px solid {tokens.border};
+    border-radius: 7px;
+    padding: 2px 8px;
+    min-height: 16px;
+    font-size: 11px;
+    font-weight: 600;
+    font-family: "JetBrains Mono", "Cascadia Mono", "Consolas", monospace;
+}}
+QLabel#DecisionBody {{
+    color: {tokens.text};
+    font-size: 13px;
+    padding: 2px 2px;
+    background: transparent;
+}}
+QFrame#DecisionFooter {{
+    background: transparent;
+    border: none;
+    border-top: 1px solid {tokens.row_line};
+}}
+QFrame#AutoCommandBar {{
+    background-color: {tokens.surface};
+    border: none;
+    border-top: 1px solid {tokens.border};
+}}
+QPushButton#AutoQuickChip {{
+    background-color: {tokens.surface_alt};
+    color: {tokens.muted};
+    border: 1px solid {tokens.border};
+    border-radius: 10px;
+    padding: 2px 10px;
+    min-height: 18px;
+    font-size: 11px;
+    font-weight: 500;
+}}
+QPushButton#AutoQuickChip:hover {{
+    border-color: {tokens.accent};
+    color: {tokens.accent};
+    background-color: {tokens.accent_soft};
+}}
+QPushButton#SidebarSectionToggle {{
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    color: {tokens.muted};
+    font-size: 12px;
+    font-weight: 600;
+    padding: 2px 6px;
+    text-align: left;
+}}
+QPushButton#SidebarSectionToggle:hover {{
+    background-color: {tokens.elevated};
+    color: {tokens.text};
+}}
 """
 
 

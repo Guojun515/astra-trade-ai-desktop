@@ -83,6 +83,9 @@ class ExchangeDialog(QDialog):
         self.exchange_no = QLineEdit(self)
         self.exchange_no.setReadOnly(True)
         self.exchange_no.setPlaceholderText("保存后自动生成")
+        # 编号由系统生成且不放入弹窗布局，必须隐藏并禁用焦点，避免浮在左上角遮挡标题。
+        self.exchange_no.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.exchange_no.hide()
         self.exchange_name = QLineEdit(self)
         self.exchange_name.setPlaceholderText("留空自动生成，例如 HTX htx-1")
         self.rest_host = QLineEdit(self)

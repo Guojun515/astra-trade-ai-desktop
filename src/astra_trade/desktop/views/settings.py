@@ -1,4 +1,4 @@
-"""系统设置页面：常规设置、内存与缓存、运行环境目录与进程状态。"""
+"""系统设置页面：常规偏好与运行维护双页签布局。"""
 
 from __future__ import annotations
 
@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QPushButton,
     QSizePolicy,
+    QStackedWidget,
     QTableWidgetItem,
     QVBoxLayout,
     QWidget,
@@ -37,6 +38,7 @@ from astra_trade.desktop.widgets.inline_actions import InlineAction, InlineActio
 from astra_trade.desktop.widgets.panel import Panel
 from astra_trade.desktop.widgets.status_badge import StatusBadge
 from astra_trade.desktop.widgets.toast import show_toast
+from astra_trade.desktop.widgets.underline_tabs import UnderlineTabs
 from astra_trade.supervisor import autostart
 
 _OK_STATES = {"healthy", "ok", "running", "ready"}
@@ -115,37 +117,49 @@ class SettingsPage(BasePage):
         """创建页面。"""
         super().__init__(
             "系统设置",
-            "全局配置：主题、开机自启、数据目录与后台进程运行状态。",
+            "全局配置：常规偏好、运行环境目录、内存缓存与后台进程管理。",
             context,
             parent,
         )
         self._syncing = False
 
-        # 左卡：常规设置 ----------------------------------------------------
-        self.settings_panel = Panel("常规设置", "主题、开机自启与关闭行为", self)
+        # 页内一级下划线页签：常规偏好 / 运行维护 -------------------------
+        self.tabs = UnderlineTabs(["常规偏好", "运行维护"], self)
+        self.tab_stack = QStackedWidget(self)
+        self.tabs.changed.connect(self._on_tab_changed)
+        self.content.addWidget(self.tabs)
+        self.content.addWidget(self.tab_stack, 1)
+
+        # Tab 1: 常规偏好 --------------------------------------------------
+        general_tab = QWidget(self.tab_stack)
+        general_layout = QVBoxLayout(general_tab)
+        general_layout.setContentsMargins(0, 8, 0, 0)
+        general_layout.setSpacing(14)
+
+        self.settings_panel = Panel("常规偏好", "主题、盘口配色、开机自启与关闭行为", general_tab)
         form = QFormLayout()
-        self.theme = ComboBox(self)
+        self.theme = ComboBox(self.settings_panel)
         self.theme.addItem("浅色", "light")
         self.theme.addItem("深色", "dark")
         current = self.theme.findData(context.theme.theme.value)
         self.theme.setCurrentIndex(max(current, 0))
         self.theme.currentIndexChanged.connect(self.change_theme)
-        self.depth_color = ComboBox(self)
+        self.depth_color = ComboBox(self.settings_panel)
         self.depth_color.addItem("A股习惯（买红卖绿）", "cn")
         self.depth_color.addItem("交易所习惯（卖红买绿）", "intl")
         depth_index = self.depth_color.findData(context.depth_color)
         self.depth_color.setCurrentIndex(max(depth_index, 0))
         self.depth_color.currentIndexChanged.connect(self.change_depth_color)
-        self.autostart = QCheckBox("Windows 开机自动启动后台", self)
+        self.autostart = QCheckBox("Windows 开机自动启动后台", self.settings_panel)
         try:
             self.autostart.setChecked(autostart.is_autostart_enabled())
         except Exception:
             self.autostart.setEnabled(False)
         self.autostart.clicked.connect(self.toggle_autostart)
-        self.close_prompt = QCheckBox("关闭窗口时提醒", self)
+        self.close_prompt = QCheckBox("关闭窗口时提醒", self.settings_panel)
         self.close_prompt.setChecked(context.close_prompt)
         self.close_prompt.clicked.connect(self.save_close_settings)
-        self.close_action = ComboBox(self)
+        self.close_action = ComboBox(self.settings_panel)
         self.close_action.addItems(["最小化到托盘", "退出"])
         self.close_action.setCurrentText(
             "退出" if context.close_action == "exit" else "最小化到托盘"
@@ -167,22 +181,29 @@ class SettingsPage(BasePage):
         style_form(form)
         form.setVerticalSpacing(_FORM_SPACING)
         self.settings_panel.add_layout(form)
+        general_layout.addWidget(self.settings_panel)
+        general_layout.addStretch(1)
 
-        # 右卡：运行环境与目录 ----------------------------------------------
-        self.env_panel = Panel("运行环境与目录", "版本、数据库与本地目录", self)
+        # Tab 2: 运行维护 --------------------------------------------------
+        ops_tab = QWidget(self.tab_stack)
+        ops_layout = QVBoxLayout(ops_tab)
+        ops_layout.setContentsMargins(0, 8, 0, 0)
+        ops_layout.setSpacing(14)
+
+        self.env_panel = Panel("运行环境与目录", "版本、数据库与本地目录", ops_tab)
         env = QFormLayout()
-        self.version = QLabel("--", self)
-        self.database = QLabel("--", self)
+        self.version = QLabel("--", self.env_panel)
+        self.database = QLabel("--", self.env_panel)
         self.database.setWordWrap(True)
         self.database.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        self.data_dir = QLabel("--", self)
-        self.logs_dir = QLabel("--", self)
+        self.data_dir = QLabel("--", self.env_panel)
+        self.logs_dir = QLabel("--", self.env_panel)
         for label in (self.data_dir, self.logs_dir):
             label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        self.open_data_dir = QPushButton("打开目录", self)
+        self.open_data_dir = QPushButton("打开目录", self.env_panel)
         self.open_data_dir.setCursor(Qt.CursorShape.PointingHandCursor)
         self.open_data_dir.clicked.connect(lambda: self._open_dir(self.data_dir))
-        self.open_logs_dir = QPushButton("打开目录", self)
+        self.open_logs_dir = QPushButton("打开目录", self.env_panel)
         self.open_logs_dir.setCursor(Qt.CursorShape.PointingHandCursor)
         self.open_logs_dir.clicked.connect(lambda: self._open_dir(self.logs_dir))
         for label in (self.version, self.database, self.data_dir, self.logs_dir):
@@ -205,16 +226,9 @@ class SettingsPage(BasePage):
         env.setVerticalSpacing(_FORM_SPACING)
         self.env_panel.add_layout(env)
 
-        top = QHBoxLayout()
-        top.setContentsMargins(0, 0, 0, 0)
-        top.setSpacing(14)
-        top.addWidget(self.settings_panel, 1)
-        top.addWidget(self.env_panel, 1)
-        self.content.addLayout(top)
-
-        # 内存与缓存 --------------------------------------------------------
+        # 内存与缓存
         self._last_cleanup = "尚未执行"
-        self.memory_panel = Panel("内存与缓存", "各进程常驻内存与行情缓存清理", self)
+        self.memory_panel = Panel("内存与缓存", "各进程常驻内存与行情缓存清理", ops_tab)
         tiles = QHBoxLayout()
         tiles.setContentsMargins(0, 0, 0, 0)
         tiles.setSpacing(10)
@@ -229,13 +243,13 @@ class SettingsPage(BasePage):
             self.memory_values[key] = value
         self.memory_panel.add_layout(tiles)
 
-        self.memory_summary = QLabel("合计 -- · 上次清理：尚未执行", self)
+        self.memory_summary = QLabel("合计 -- · 上次清理：尚未执行", self.memory_panel)
         self.memory_summary.setObjectName("Muted")
         memory_row = QHBoxLayout()
         memory_row.setContentsMargins(0, 0, 0, 0)
         memory_row.setSpacing(10)
         memory_row.addWidget(self.memory_summary, 1)
-        self.cleanup_button = QPushButton("清理内存", self)
+        self.cleanup_button = QPushButton("清理内存", self.memory_panel)
         self.cleanup_button.setObjectName("Primary")
         self.cleanup_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.cleanup_button.clicked.connect(self.cleanup_memory)
@@ -245,14 +259,14 @@ class SettingsPage(BasePage):
         history_row = QHBoxLayout()
         history_row.setContentsMargins(0, 0, 0, 0)
         history_row.setSpacing(10)
-        history_hint = QLabel("K 线历史保留", self)
+        history_hint = QLabel("K 线历史保留", self.memory_panel)
         history_hint.setObjectName("FieldLabel")
-        self.keep_days = ComboBox(self)
+        self.keep_days = ComboBox(self.memory_panel)
         for days in _KEEP_DAYS_CHOICES:
             self.keep_days.addItem(f"保留 {days} 天", days)
         self.keep_days.setCurrentIndex(max(self.keep_days.findData(_DEFAULT_KEEP_DAYS), 0))
         _row_control(self.keep_days)
-        self.prune_button = QPushButton("清理 K 线历史", self)
+        self.prune_button = QPushButton("清理 K 线历史", self.memory_panel)
         self.prune_button.setObjectName("Ghost")
         self.prune_button.setProperty("tone", "danger")
         self.prune_button.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -266,18 +280,24 @@ class SettingsPage(BasePage):
         note = QLabel(
             "清理内存只释放已退订的行情快照与过期缓存，不清当前画面数据；"
             "清理 K 线历史会删除数据库中的旧 K 线，删除后无法恢复。",
-            self,
+            self.memory_panel,
         )
         note.setObjectName("FieldHint")
         note.setWordWrap(True)
         self.memory_panel.add_widget(note)
-        self.content.addWidget(self.memory_panel)
 
-        # 进程状态 ----------------------------------------------------------
+        top_ops = QHBoxLayout()
+        top_ops.setContentsMargins(0, 0, 0, 0)
+        top_ops.setSpacing(14)
+        top_ops.addWidget(self.env_panel, 1)
+        top_ops.addWidget(self.memory_panel, 1)
+        ops_layout.addLayout(top_ops)
+
+        # 进程状态
         self.process_panel = Panel(
             "进程状态",
             "Supervisor / Agent / Worker 运行信息（Supervisor 需重启程序）",
-            self,
+            ops_tab,
         )
         self.processes = DataTable(
             [
@@ -288,11 +308,22 @@ class SettingsPage(BasePage):
                 Column("错误"),
                 Column("操作", resize=QHeaderView.ResizeMode.Fixed, width=168),
             ],
-            self,
+            self.process_panel,
             sortable=False,
         )
         self.process_panel.add_widget(self.processes, 1)
-        self.content.addWidget(self.process_panel, 1)
+        ops_layout.addWidget(self.process_panel, 1)
+
+        self.tab_stack.addWidget(general_tab)
+        self.tab_stack.addWidget(ops_tab)
+
+    def _on_tab_changed(self, name: str) -> None:
+        """切换常规偏好与运行维护页签。"""
+        self.tab_stack.setCurrentIndex(0 if name == "常规偏好" else 1)
+
+    def select_tab(self, name: str) -> None:
+        """对外暴露的页签切换入口，供顶栏进程状态灯点击联动。"""
+        self.tabs.set_current(name, emit=True)
 
     def change_theme(self, index: int) -> None:
         """切换并应用主题。"""
@@ -401,7 +432,7 @@ class SettingsPage(BasePage):
         else:
             message = "已清理内存，未发现明显残留"
         show_toast(self, message, self.context.theme.tokens, level="success")
-        self.refresh()
+        self.refresh(force=True)
 
     def _on_cleanup_failed(self, message: str) -> None:
         """内存清理失败时恢复按钮并提示原因。"""
@@ -438,7 +469,7 @@ class SettingsPage(BasePage):
             self.context.theme.tokens,
             level="success",
         )
-        self.refresh()
+        self.refresh(force=True)
 
     def _on_prune_failed(self, message: str) -> None:
         """K 线裁剪失败时恢复按钮并提示原因。"""
@@ -564,7 +595,7 @@ class SettingsPage(BasePage):
             return
         message = str(getattr(result, "message", "") or f"{name} 已{label}")
         show_toast(self, message, self.context.theme.tokens, level="success")
-        self.refresh()
+        self.refresh(force=True)
 
     def _open_dir(self, label: QLabel) -> None:
         """在系统文件管理器中打开目录。"""

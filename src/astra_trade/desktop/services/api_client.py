@@ -400,13 +400,48 @@ class SupervisorApiClient:
         payload = self._get_json("/api/agent/status")
         return payload if isinstance(payload, dict) else {}
 
-    def agent_decisions(self) -> list[dict[str, Any]]:
-        """AI 决策记录。"""
-        return _as_list(self._get_json("/api/agent/decisions"))
+    def agent_decisions(
+        self,
+        *,
+        limit: int | None = None,
+        before_ms: int | None = None,
+        before_id: int | None = None,
+        since_ms: int | None = None,
+        symbol: str | None = None,
+        action: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """AI 决策记录（支持游标分页与筛选）。"""
+        params: dict[str, Any] = {}
+        if limit is not None:
+            params["limit"] = limit
+        if before_ms is not None:
+            params["before_ms"] = before_ms
+        if before_id is not None:
+            params["before_id"] = before_id
+        if since_ms is not None:
+            params["since_ms"] = since_ms
+        if symbol:
+            params["symbol"] = symbol
+        if action:
+            params["action"] = action
+        return _as_list(self._get_json("/api/agent/decisions", params=params or None))
 
-    def agent_tool_calls(self) -> list[dict[str, Any]]:
-        """工具调用记录。"""
-        return _as_list(self._get_json("/api/agent/tool-calls"))
+    def agent_tool_calls(
+        self,
+        *,
+        limit: int | None = None,
+        execution_ids: Sequence[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        """工具调用记录（支持按运行 ID 批量筛选）。"""
+        params: dict[str, Any] = {}
+        if limit is not None:
+            params["limit"] = limit
+        if execution_ids is not None:
+            cleaned = [str(item).strip() for item in execution_ids if str(item).strip()]
+            if not cleaned:
+                return []
+            params["execution_ids"] = ",".join(cleaned)
+        return _as_list(self._get_json("/api/agent/tool-calls", params=params or None))
 
     def run_agent(self) -> dict[str, Any]:
         """手动触发 Agent。
@@ -538,6 +573,17 @@ class SupervisorApiClient:
         """Token 总计、模型、日、月统计。"""
         payload = self._get_json("/api/ai/token-stats")
         return payload if isinstance(payload, dict) else {}
+
+    def ai_logs(
+        self,
+        model_id: str | None = None,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        """查询全局或按模型筛选的逐次调用日志。"""
+        params: dict[str, Any] = {"limit": limit}
+        if model_id:
+            params["model_id"] = model_id
+        return _as_list(self._get_json("/api/ai/logs", **params))
 
     def ai_model_logs(self, model_id: str, limit: int = 100) -> list[dict[str, Any]]:
         """模型逐次调用日志。"""

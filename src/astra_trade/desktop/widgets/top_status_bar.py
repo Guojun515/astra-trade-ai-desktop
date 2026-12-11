@@ -27,6 +27,7 @@ class TopStatusBar(QFrame):
     global_stop_clicked = Signal()
     notifications_clicked = Signal()
     account_switched = Signal(int)
+    status_clicked = Signal(str)
 
     def __init__(self, tokens: ThemeTokens, parent: QWidget | None = None) -> None:
         """创建顶部栏。"""
@@ -41,9 +42,15 @@ class TopStatusBar(QFrame):
         layout.setContentsMargins(22, 10, 22, 10)
         layout.setSpacing(10)
 
-        workspace = QLabel("交易工作台", self)
-        workspace.setObjectName("SectionTitle")
-        layout.addWidget(workspace)
+        self._crumb_section = QLabel("总览", self)
+        self._crumb_section.setObjectName("BreadcrumbMuted")
+        self._crumb_sep = QLabel("/", self)
+        self._crumb_sep.setObjectName("BreadcrumbMuted")
+        self._crumb_page = QLabel("仪表盘", self)
+        self._crumb_page.setObjectName("BreadcrumbCurrent")
+        layout.addWidget(self._crumb_section)
+        layout.addWidget(self._crumb_sep)
+        layout.addWidget(self._crumb_page)
         layout.addWidget(self._divider(20))
 
         # 状态灯说明随悬停提示展示；前三个是后台进程，HTX 是交易所连接状态。
@@ -59,9 +66,23 @@ class TopStatusBar(QFrame):
         self.htx_dot = StatusDot(
             "HTX", tokens, self, description="交易所连接状态：已配置 HTX 凭证即可连接"
         )
-        for dot in (self.supervisor_dot, self.agent_dot, self.worker_dot, self.htx_dot):
+        for key, dot in (
+            ("supervisor", self.supervisor_dot),
+            ("agent", self.agent_dot),
+            ("worker", self.worker_dot),
+            ("htx", self.htx_dot),
+        ):
+            dot.setCursor(Qt.CursorShape.PointingHandCursor)
+            dot.mousePressEvent = self._make_dot_click(key)  # type: ignore[method-assign]
             layout.addWidget(dot)
         layout.addStretch(1)
+
+        self.env_badge = QLabel("", self)
+        self.env_badge.setObjectName("EnvBadge")
+        self.env_badge.setFixedHeight(24)
+        self.env_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.env_badge.hide()
+        layout.addWidget(self.env_badge, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self.scope_label = QLabel("", self)
         self.scope_label.setObjectName("Muted")
@@ -95,6 +116,32 @@ class TopStatusBar(QFrame):
         self.stop_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.stop_button.clicked.connect(self.global_stop_clicked.emit)
         layout.addWidget(self.stop_button)
+
+    def _make_dot_click(self, key: str) -> Any:
+        """为状态胶囊生成点击处理函数，点击后跳转对应运维或配置页。"""
+
+        def _handler(event: Any) -> None:
+            if event.button() == Qt.MouseButton.LeftButton:
+                self.status_clicked.emit(key)
+                event.accept()
+
+        return _handler
+
+    def set_breadcrumb(self, section: str, title: str) -> None:
+        """更新顶部栏左侧面包屑。"""
+        self._crumb_section.setText(section)
+        self._crumb_page.setText(title)
+
+    def set_environment(self, demo: bool | None) -> None:
+        """更新账户旁的「实盘 / 模拟盘」显性徽章。"""
+        if demo is None:
+            self.env_badge.hide()
+            return
+        self.env_badge.setText("模拟盘" if demo else "实盘")
+        self.env_badge.setProperty("env", "demo" if demo else "live")
+        self.env_badge.style().unpolish(self.env_badge)
+        self.env_badge.style().polish(self.env_badge)
+        self.env_badge.show()
 
     def _divider(self, height: int) -> QFrame:
         """竖分割线。"""

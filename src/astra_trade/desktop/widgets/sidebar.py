@@ -53,19 +53,23 @@ class Sidebar(QFrame):
     collapsed_changed = Signal(bool)
 
     GROUPS: ClassVar[tuple[tuple[str, tuple[str, ...]], ...]] = (
-        ("总览", ("dashboard",)),
-        ("交易", ("market", "strategy", "trading")),
-        ("风控", ("risk",)),
-        ("配置", ("exchange", "ai", "settings")),
+        ("总览", ("dashboard", "market")),
+        ("交易", ("ai_agent", "strategy", "trading")),
+        ("审计", ("trade_logs", "ai_logs")),
+        ("配置", ("risk", "exchange", "llm", "agent_config", "settings")),
     )
     ICONS: ClassVar[dict[str, str]] = {
         "dashboard": "dashboard",
         "market": "chart",
+        "ai_agent": "chat",
         "strategy": "layers",
         "trading": "swap",
+        "trade_logs": "log",
+        "ai_logs": "audit",
         "risk": "shield",
         "exchange": "bank",
-        "ai": "spark",
+        "llm": "spark",
+        "agent_config": "bot",
         "settings": "sliders",
     }
 
@@ -165,6 +169,11 @@ class Sidebar(QFrame):
         text_box.addWidget(tag)
         row.addWidget(text)
         row.addStretch(1)
+        collapse_hint = QLabel(brand)
+        self._collapse_hint = collapse_hint
+        collapse_hint.setPixmap(make_icon("collapse", self._tokens.muted, size=15).pixmap(15, 15))
+        collapse_hint.setFixedSize(16, 16)
+        row.addWidget(collapse_hint)
         return brand
 
     def _divider(self) -> QFrame:
@@ -180,7 +189,7 @@ class Sidebar(QFrame):
         button.setObjectName("NavButton")
         button.setCheckable(True)
         button.setCursor(Qt.CursorShape.PointingHandCursor)
-        button.setFixedHeight(38)
+        button.setFixedHeight(34)
         button.setIconSize(QSize(18, 18))
         icon_name = self.ICONS.get(page_id)
         if icon_name is not None:
@@ -257,6 +266,7 @@ class Sidebar(QFrame):
         margins = (8, 18, 8, 14) if collapsed else (14, 18, 14, 14)
         self._layout.setContentsMargins(*margins)
         self._brand_text.setVisible(not collapsed)
+        self._collapse_hint.setVisible(not collapsed)
         # 收起后品牌区只剩 Logo，收紧内边距让它水平居中。
         if collapsed:
             self._brand_row.setContentsMargins(7, 0, 7, 0)
@@ -303,7 +313,15 @@ class Sidebar(QFrame):
                         selected_color=tokens.accent,
                     )
                 )
+        self._collapse_hint.setPixmap(make_icon("collapse", tokens.muted, size=15).pixmap(15, 15))
         self.set_backend_status(self._backend_status, self._backend_text)
+
+    def section_of(self, page_id: str) -> str:
+        """返回页面所属的侧边栏分组名称。"""
+        for section, page_ids in self.GROUPS:
+            if page_id in page_ids:
+                return section
+        return "其他" 
 
 
 __all__ = ["Sidebar"]

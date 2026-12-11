@@ -151,6 +151,7 @@ class DashboardPage(BasePage):
         )
         self.event_filter.changed.connect(self._on_event_filter)
         events_panel.add_header_action(self.event_filter)
+        events_panel.add_header_action(self._view_all_button("trade_logs"))
         events_panel.add_widget(self.events, 1)
 
         grid = QGridLayout()

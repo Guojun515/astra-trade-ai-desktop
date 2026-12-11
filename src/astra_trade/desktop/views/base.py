@@ -48,6 +48,7 @@ class BasePage(QWidget):
         self.context = context
         self.title = title
         self._loading = False
+        self._refresh_seq: int = 0
         # 页头「刷新」等加载按钮：数据回来后统一恢复常态。
         self._refresh_buttons: list[LoadingButton] = []
         self._base_description = description
@@ -74,7 +75,7 @@ class BasePage(QWidget):
         self.actions_layout = QHBoxLayout()
         self.actions_layout.setContentsMargins(0, 0, 0, 0)
         self.actions_layout.setSpacing(8)
-        self.actions_layout.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop)
+        self.actions_layout.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         header.addLayout(self.actions_layout)
         self.page_layout.addLayout(header)
 
@@ -115,7 +116,7 @@ class BasePage(QWidget):
         self.actions_layout.addWidget(
             widget,
             0,
-            Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignRight,
+            Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight,
         )
         # 子类在构造后才添加页头操作，空态下需要同步隐藏。
         if self._blocked:
@@ -205,23 +206,42 @@ class BasePage(QWidget):
             return
         for button in self._refresh_buttons:
             button.set_loading(True)
-        self.refresh()
+        self.refresh(force=True)
 
     def _stop_refresh_loading(self) -> None:
         """恢复所有刷新按钮的常态。"""
         for button in self._refresh_buttons:
             button.set_loading(False)
 
-    def refresh(self) -> None:
-        """异步刷新页面；未配置账户时显示空态且不取数。"""
+    def refresh(self, *, force: bool = False) -> None:
+        """异步刷新页面；未配置账户时显示空态且不取数。
+
+        Args:
+            force: 为 ``True`` 时忽略在途状态，递增请求序号并发起新请求，
+                早先在途请求的过期响应将被自动丢弃。
+        """
         if self._apply_availability():
+            self._refresh_seq += 1
             self._loading = False
             self.error_label.hide()
             return
-        if self._loading:
+        if self._loading and not force:
             return
         self._loading = True
-        self.context.fetch_async(self.fetch_data, self._on_data, self._on_error)
+        self._refresh_seq += 1
+        seq = self._refresh_seq
+
+        def _handle_data(data: Any) -> None:
+            if seq != self._refresh_seq:
+                return
+            self._on_data(data)
+
+        def _handle_error(message: str) -> None:
+            if seq != self._refresh_seq:
+                return
+            self._on_error(message)
+
+        self.context.fetch_async(self.fetch_data, _handle_data, _handle_error)
 
     def fetch_data(self, client: SupervisorApiClient) -> Any:
         """在后台线程读取页面数据；子类覆盖。"""

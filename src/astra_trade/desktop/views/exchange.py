@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSpinBox,
+    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -56,6 +57,7 @@ from astra_trade.desktop.widgets.status_badge import StatusBadge
 from astra_trade.desktop.widgets.structured_row_card import RowColumn, StructuredRowCard
 from astra_trade.desktop.widgets.tag_input import TagInput
 from astra_trade.desktop.widgets.toast import show_toast
+from astra_trade.desktop.widgets.underline_tabs import UnderlineTabs
 
 # 页面每 10 秒自动刷新一次，有未保存修改时必须给出明确提示。
 _UNSAVED_HINT = "有未保存的修改：自动刷新不会覆盖配置卡，点「保存配置」生效，或切换交易所放弃。"
@@ -167,12 +169,13 @@ class ExchangePage(BasePage):
 
     account_scoped = False
     account_switch_requested = Signal(int)
+    accounts_changed = Signal()
 
     def __init__(self, context: DesktopContext, parent: QWidget | None = None) -> None:
         """创建页面。"""
         super().__init__(
-            "交易所管理",
-            "全局配置：左侧选择交易所对接；右侧配置默认收起，展开后可直接编辑。"
+            "交易所配置",
+            "全局配置：左侧选择交易所对接；右侧通过页签切换下属账户与连接配置。"
             "模拟交易所的账户可充入本地虚拟资金。",
             context,
             parent,
@@ -187,6 +190,7 @@ class ExchangePage(BasePage):
         self._applying = False
         # 最近一次保存时刻；早于它发起的响应可能带着旧配置，直接丢弃表单回填。
         self._saved_at_ms = 0
+        self._busy_count = 0
         self._rows: dict[int, MasterListItem] = {}
         tokens = context.theme.tokens
 
@@ -482,13 +486,32 @@ class ExchangePage(BasePage):
         self._account_list_layout.addStretch(1)
         self.accounts_scroll.setWidget(accounts_content)
         self.accounts_panel.add_widget(self.accounts_scroll, 1)
-        self.overlay = LoadingOverlay(self.accounts_panel, text="正在刷新…", color=tokens.accent)
+
+        self.right_tabs = UnderlineTabs(["下属账户", "连接配置"], self)
+        self.right_stack = QStackedWidget(self)
+        self.right_stack.addWidget(self.accounts_panel)
+
+        config_scroll = QScrollArea(self.right_stack)
+        config_scroll.setWidgetResizable(True)
+        config_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        config_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        config_container = QWidget(config_scroll)
+        config_container.setObjectName("AccountListContent")
+        config_layout = QVBoxLayout(config_container)
+        config_layout.setContentsMargins(0, 0, 0, 0)
+        config_layout.setSpacing(0)
+        config_layout.addWidget(self.config_card)
+        config_layout.addStretch(1)
+        config_scroll.setWidget(config_container)
+        self.right_stack.addWidget(config_scroll)
+        self.right_tabs.changed.connect(self._on_right_tab_changed)
+        self.overlay = LoadingOverlay(self.right_stack, text="正在刷新…", color=tokens.accent)
 
         right = QVBoxLayout()
         right.setContentsMargins(0, 0, 0, 0)
-        right.setSpacing(14)
-        right.addWidget(self.config_card)
-        right.addWidget(self.accounts_panel, 1)
+        right.setSpacing(10)
+        right.addWidget(self.right_tabs)
+        right.addWidget(self.right_stack, 1)
 
         body = QHBoxLayout()
         body.setContentsMargins(0, 0, 0, 0)
@@ -778,6 +801,7 @@ class ExchangePage(BasePage):
             entry = self._account_rows.takeAt(0)
             widget = entry.widget() if entry is not None else None
             if widget is not None:
+                widget.hide()
                 widget.setParent(None)
                 widget.deleteLater()
         self._account_cards.clear()
@@ -875,12 +899,56 @@ class ExchangePage(BasePage):
             return
         self._save_exchange(dialog.payload())
 
+    def _on_right_tab_changed(self, name: str) -> None:
+        """切换下属账户与连接配置页签；切到连接配置时自动展开配置卡。"""
+        if name == "连接配置":
+            self.right_stack.setCurrentIndex(1)
+            self.config_card.set_expanded(True, animated=False)
+        else:
+            self.right_stack.setCurrentIndex(0)
+
     def edit_exchange(self) -> None:
-        """展开配置卡进入编辑态。"""
+        """切换到连接配置页签并展开配置卡进入编辑态。"""
         if self._selected_exchange() is None:
             return
+        self.right_tabs.set_current("连接配置", emit=True)
         self.config_card.set_expanded(True)
         self.exchange_name.setFocus()
+
+    def _upsert_account_local(self, account: dict[str, Any]) -> None:
+        """写操作成功后立即把返回账户合并进本地列表并重绘，不等待异步刷新。"""
+        account_id = int(account.get("account_id") or 0)
+        if account_id <= 0:
+            return
+        exchange_id = int(account.get("exchange_id") or 0)
+        is_default = bool(account.get("is_default"))
+        updated: list[dict[str, Any]] = []
+        replaced = False
+        for item in self._accounts:
+            item_id = int(item.get("account_id") or 0)
+            if item_id == account_id:
+                updated.append(account)
+                replaced = True
+                continue
+            if is_default and int(item.get("exchange_id") or 0) == exchange_id:
+                updated.append({**item, "is_default": False})
+            else:
+                updated.append(item)
+        if not replaced:
+            updated.append(account)
+        self._accounts = updated
+        self._render_accounts()
+
+    def _begin_busy(self, text: str) -> None:
+        """显示耗时操作遮罩，使用引用计数避免自动刷新提前关闭。"""
+        self._busy_count += 1
+        self.overlay.show_overlay(text)
+
+    def _end_busy(self) -> None:
+        """结束一次耗时操作，计数归零且无刷新按钮加载时隐藏遮罩。"""
+        self._busy_count = max(0, self._busy_count - 1)
+        if self._busy_count == 0 and not self.refresh_button.is_loading():
+            self.overlay.hide_overlay()
 
     def add_account(self) -> None:
         """为当前交易所新增账户。"""
@@ -896,12 +964,26 @@ class ExchangePage(BasePage):
         )
         if dialog.exec() != dialog.DialogCode.Accepted:
             return
-        result = self.context.call("save_exchange_account", dialog.payload())
-        if not isinstance(result, dict):
-            error(self, "保存失败", self.context.last_error_exc or self.context.last_error)
-            return
-        show_toast(self, "账户已保存", self.context.theme.tokens, level="success")
-        self.refresh()
+        payload = dialog.payload()
+        self._begin_busy("正在保存账户并重载运行环境…")
+
+        def done(result: Any) -> None:
+            self._end_busy()
+            if not isinstance(result, dict):
+                error(self, "保存失败", "后台未返回有效账户数据")
+                return
+            self._upsert_account_local(result)
+            show_toast(self, "账户已保存", self.context.theme.tokens, level="success")
+            self.accounts_changed.emit()
+            self.refresh(force=True)
+
+        def failed(message: str) -> None:
+            self._end_busy()
+            error(self, "保存失败", message or "请求失败")
+
+        self.context.fetch_async(
+            lambda client: client.save_exchange_account(payload), done, failed
+        )
 
     def edit_account(self, account: dict[str, Any]) -> None:
         """编辑指定账户。"""
@@ -912,12 +994,26 @@ class ExchangePage(BasePage):
         )
         if dialog.exec() != dialog.DialogCode.Accepted:
             return
-        result = self.context.call("save_exchange_account", dialog.payload())
-        if not isinstance(result, dict):
-            error(self, "保存失败", self.context.last_error_exc or self.context.last_error)
-            return
-        show_toast(self, "账户已更新", self.context.theme.tokens, level="success")
-        self.refresh()
+        payload = dialog.payload()
+        self._begin_busy("正在更新账户并重载运行环境…")
+
+        def done(result: Any) -> None:
+            self._end_busy()
+            if not isinstance(result, dict):
+                error(self, "保存失败", "后台未返回有效账户数据")
+                return
+            self._upsert_account_local(result)
+            show_toast(self, "账户已更新", self.context.theme.tokens, level="success")
+            self.accounts_changed.emit()
+            self.refresh(force=True)
+
+        def failed(message: str) -> None:
+            self._end_busy()
+            error(self, "保存失败", message or "请求失败")
+
+        self.context.fetch_async(
+            lambda client: client.save_exchange_account(payload), done, failed
+        )
 
     def edit_leverage(self, account: dict[str, Any]) -> None:
         """编辑账户的合约杠杆；改杠杆是唯一的人工入口。"""
@@ -970,7 +1066,7 @@ class ExchangePage(BasePage):
             return client.save_exchange_leverages(account_id, items)
 
         def success(result: Any) -> None:
-            self.overlay.hide_overlay()
+            self._end_busy()
             if not isinstance(result, dict):
                 error(self, "操作失败", "后台未返回有效结果")
                 return
@@ -979,24 +1075,37 @@ class ExchangePage(BasePage):
             else:
                 text, level = "杠杆配置已保存（尚未下发交易所）", "success"
             show_toast(self, text, self.context.theme.tokens, level=level)
-            self.refresh()
+            self.refresh(force=True)
 
         def failure(message: str) -> None:
-            self.overlay.hide_overlay()
+            self._end_busy()
             error(self, "同步失败" if sync else "保存失败", message)
 
-        self.overlay.show_overlay("正在下发杠杆…" if sync else "正在保存杠杆…")
+        self._begin_busy("正在下发杠杆到交易所…" if sync else "正在保存杠杆配置…")
         self.context.fetch_async(fetch, success, failure)
 
     def set_default_account(self, account: dict[str, Any]) -> None:
         """设置交易所内默认账户。"""
         account_id = int(account.get("account_id") or 0)
-        result = self.context.call("set_default_exchange_account", account_id)
-        if not isinstance(result, dict):
-            error(self, "设置失败", self.context.last_error_exc or self.context.last_error)
-            return
-        show_toast(self, "默认账户已更新", self.context.theme.tokens, level="success")
-        self.refresh()
+        self._begin_busy("正在设置默认账户…")
+
+        def done(result: Any) -> None:
+            self._end_busy()
+            if not isinstance(result, dict):
+                error(self, "设置失败", "后台未返回有效账户数据")
+                return
+            self._upsert_account_local(result)
+            show_toast(self, "默认账户已更新", self.context.theme.tokens, level="success")
+            self.accounts_changed.emit()
+            self.refresh(force=True)
+
+        def failed(message: str) -> None:
+            self._end_busy()
+            error(self, "设置失败", message or "请求失败")
+
+        self.context.fetch_async(
+            lambda client: client.set_default_exchange_account(account_id), done, failed
+        )
 
     def deposit_funds(self, account: dict[str, Any]) -> None:
         """给模拟交易所的账户充入虚拟资金。"""
@@ -1006,18 +1115,31 @@ class ExchangePage(BasePage):
         if dialog.exec() != dialog.DialogCode.Accepted:
             return
         amount = dialog.value()
-        result = self.context.call("deposit_demo_funds", account_id, amount)
-        if not isinstance(result, dict):
-            error(self, "充值失败", self.context.last_error_exc or self.context.last_error)
-            return
-        show_toast(
-            self,
-            f"已充入 {decimal_text(amount)} USDT，"
-            f"当前模拟资金 {decimal_text(result.get('demo_balance'))} USDT",
-            self.context.theme.tokens,
-            level="success",
+        self._begin_busy("正在充入模拟资金…")
+
+        def done(result: Any) -> None:
+            self._end_busy()
+            if not isinstance(result, dict):
+                error(self, "充值失败", "后台未返回有效账户数据")
+                return
+            self._upsert_account_local(result)
+            show_toast(
+                self,
+                f"已充入 {decimal_text(amount)} USDT，"
+                f"当前模拟资金 {decimal_text(result.get('demo_balance'))} USDT",
+                self.context.theme.tokens,
+                level="success",
+            )
+            self.accounts_changed.emit()
+            self.refresh(force=True)
+
+        def failed(message: str) -> None:
+            self._end_busy()
+            error(self, "充值失败", message or "请求失败")
+
+        self.context.fetch_async(
+            lambda client: client.deposit_demo_funds(account_id, amount), done, failed
         )
-        self.refresh()
 
     def delete_account(self, account: dict[str, Any]) -> None:
         """删除账户。"""
@@ -1030,12 +1152,28 @@ class ExchangePage(BasePage):
             danger=True,
         ):
             return
-        result = self.context.call("delete_exchange_account", account_id)
-        if not isinstance(result, dict):
-            error(self, "删除失败", self.context.last_error_exc or self.context.last_error)
-            return
-        show_toast(self, "账户已删除", self.context.theme.tokens, level="success")
-        self.refresh()
+        self._begin_busy(f"正在删除账户 {name}…")
+
+        def done(result: Any) -> None:
+            self._end_busy()
+            if not isinstance(result, dict):
+                error(self, "删除失败", "后台未返回有效结果")
+                return
+            self._accounts = [
+                entry for entry in self._accounts if int(entry.get("account_id") or 0) != account_id
+            ]
+            self._render_accounts()
+            show_toast(self, "账户已删除", self.context.theme.tokens, level="success")
+            self.accounts_changed.emit()
+            self.refresh(force=True)
+
+        def failed(message: str) -> None:
+            self._end_busy()
+            error(self, "删除失败", message or "请求失败")
+
+        self.context.fetch_async(
+            lambda client: client.delete_exchange_account(account_id), done, failed
+        )
 
     def delete_current(self) -> None:
         """删除当前交易所对接及其全部账户。"""
@@ -1051,14 +1189,26 @@ class ExchangePage(BasePage):
             danger=True,
         ):
             return
-        result = self.context.call("delete_exchange", exchange_id)
-        if not isinstance(result, dict):
-            error(self, "删除失败", self.context.last_error_exc or self.context.last_error)
-            return
-        self._selected = 0
-        self._dirty = False
-        show_toast(self, "交易所已删除", self.context.theme.tokens, level="success")
-        self.refresh()
+        self._begin_busy(f"正在删除交易所 {title}…")
+
+        def done(result: Any) -> None:
+            self._end_busy()
+            if not isinstance(result, dict):
+                error(self, "删除失败", "后台未返回有效结果")
+                return
+            self._selected = 0
+            self._dirty = False
+            show_toast(self, "交易所已删除", self.context.theme.tokens, level="success")
+            self.accounts_changed.emit()
+            self.refresh(force=True)
+
+        def failed(message: str) -> None:
+            self._end_busy()
+            error(self, "删除失败", message or "请求失败")
+
+        self.context.fetch_async(
+            lambda client: client.delete_exchange(exchange_id), done, failed
+        )
 
     def _default_account_for_selected(self) -> dict[str, Any] | None:
         """当前交易所的默认账户；无默认时回退到第一个账户。"""
@@ -1075,9 +1225,11 @@ class ExchangePage(BasePage):
         account = self._default_account_for_selected()
         account_id = int((account or {}).get("account_id") or 0) or None
         self.test_button.set_loading(True, "测试中...")
+        self._begin_busy("正在测试交易所连接…")
 
         def done(result: Any) -> None:
             self.test_button.set_loading(False)
+            self._end_busy()
             data = result if isinstance(result, dict) else {}
             if data.get("ok"):
                 self._notify_test_result(_test_result_text(data), ok=True)
@@ -1086,6 +1238,7 @@ class ExchangePage(BasePage):
 
         def failed(message: str) -> None:
             self.test_button.set_loading(False)
+            self._end_busy()
             self._notify_test_result(message or "测试失败", ok=False)
 
         self.context.fetch_async(
@@ -1150,22 +1303,32 @@ class ExchangePage(BasePage):
         self._save_exchange(payload)
 
     def _save_exchange(self, payload: dict[str, Any]) -> None:
-        """在后台保存交易所，按钮显示加载态。"""
+        """在后台保存交易所，按钮与遮罩同时显示加载态。"""
         self.save_button.set_loading(True, "保存中...")
+        self._begin_busy("正在保存交易所配置…")
 
-        def done(_result: Any) -> None:
+        def done(result: Any) -> None:
             self.save_button.set_loading(False)
+            self._end_busy()
             self._dirty = False
             self._saved_at_ms = utc_now_ms()
+            if (
+                not payload.get("exchange_id")
+                and isinstance(result, dict)
+                and int(result.get("exchange_id") or 0) > 0
+            ):
+                self._selected = int(result["exchange_id"])
             if int(payload.get("exchange_id") or 0) == self.context.exchange_id:
                 self.context.symbols = normalize_symbols(payload.get("symbols") or [])
             self.config_hint.setText("已保存，正在刷新…")
             show_toast(self, "交易所配置已保存", self.context.theme.tokens, level="success")
             self._collapse_config()
-            self.refresh()
+            self.accounts_changed.emit()
+            self.refresh(force=True)
 
         def failed(message: str) -> None:
             self.save_button.set_loading(False)
+            self._end_busy()
             error(self, "保存失败", message)
 
         self.context.fetch_async(lambda client: client.save_exchange(payload), done, failed)
@@ -1174,12 +1337,13 @@ class ExchangePage(BasePage):
         """刷新按钮与账户区遮罩同时进入加载态。"""
         self.refresh_button.set_loading(True)
         self.overlay.show_overlay("正在刷新交易所配置…")
-        self.refresh()
+        self.refresh(force=True)
 
     def _finish_refresh_loading(self) -> None:
-        """结束刷新加载态。"""
+        """结束刷新加载态；若仍有其它耗时操作在途则保留遮罩。"""
         self.refresh_button.set_loading(False)
-        self.overlay.hide_overlay()
+        if self._busy_count == 0:
+            self.overlay.hide_overlay()
 
     def _on_data(self, data: Any) -> None:
         """数据回来后结束加载态。"""

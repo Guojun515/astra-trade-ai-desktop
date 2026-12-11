@@ -146,7 +146,7 @@ class StrategyPage(BasePage):
                 error(self, "创建失败", "后台未返回有效的策略数据")
                 return
             show_toast(self, "策略已创建", self.context.theme.tokens, level="success")
-            self.refresh()
+            self.refresh(force=True)
 
         self._run_busy(
             "正在创建策略，请稍候…",
@@ -192,7 +192,7 @@ class StrategyPage(BasePage):
                 error(self, "编辑失败", "后台未返回有效的策略数据")
                 return
             show_toast(self, "策略已更新", self.context.theme.tokens, level="success")
-            self.refresh()
+            self.refresh(force=True)
 
         self._run_busy(
             "正在保存策略参数，请稍候…",
@@ -252,7 +252,7 @@ class StrategyPage(BasePage):
                 error(self, "操作失败", "后台未返回有效的策略数据")
                 return
             show_toast(self, f"操作完成: {action}", self.context.theme.tokens, level="success")
-            self.refresh()
+            self.refresh(force=True)
 
         self._run_busy(
             messages.get(action, "正在处理策略操作…"),

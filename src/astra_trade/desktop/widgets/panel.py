@@ -89,6 +89,10 @@ class Panel(QFrame):
         """把布局加入内容区。"""
         self.body.addLayout(layout, stretch)
 
+    def add_stretch(self, stretch: int = 0) -> None:
+        """在内容区底部追加伸缩占位。"""
+        self.body.addStretch(stretch)
+
     def set_subtitle(self, text: str) -> None:
         """更新副标题。"""
         self.subtitle_label.setText(text)

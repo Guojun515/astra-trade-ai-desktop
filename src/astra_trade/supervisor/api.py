@@ -942,14 +942,38 @@ def create_app(
         return await _forward(agent, "GET", "/api/status")
 
     @app.get("/api/agent/decisions", dependencies=[Depends(require_token)])
-    async def agent_decisions() -> Any:
-        """AI 决策记录。"""
-        return await _forward(agent, "GET", "/api/decisions")
+    async def agent_decisions(
+        limit: int = Query(default=100, ge=1, le=500),
+        before_ms: int | None = Query(default=None),
+        before_id: int | None = Query(default=None),
+        since_ms: int | None = Query(default=None),
+        symbol: str | None = Query(default=None),
+        action: str | None = Query(default=None),
+    ) -> Any:
+        """AI 决策记录（支持游标分页与筛选）。"""
+        params: dict[str, Any] = {"limit": limit}
+        if before_ms is not None:
+            params["before_ms"] = before_ms
+        if before_id is not None:
+            params["before_id"] = before_id
+        if since_ms is not None:
+            params["since_ms"] = since_ms
+        if symbol:
+            params["symbol"] = symbol
+        if action:
+            params["action"] = action
+        return await _forward(agent, "GET", "/api/decisions", params=params)
 
     @app.get("/api/agent/tool-calls", dependencies=[Depends(require_token)])
-    async def agent_tool_calls() -> Any:
-        """工具调用记录。"""
-        return await _forward(agent, "GET", "/api/tool-calls")
+    async def agent_tool_calls(
+        limit: int = Query(default=200, ge=1, le=1000),
+        execution_ids: str | None = Query(default=None),
+    ) -> Any:
+        """工具调用记录（支持按运行 ID 批量筛选）。"""
+        params: dict[str, Any] = {"limit": limit}
+        if execution_ids is not None:
+            params["execution_ids"] = execution_ids
+        return await _forward(agent, "GET", "/api/tool-calls", params=params)
 
     @app.post("/api/agent/run", dependencies=[Depends(require_token)])
     async def agent_run() -> Any:
@@ -1287,6 +1311,14 @@ def create_app(
     async def ai_token_stats() -> dict[str, Any]:
         """Token 总计、模型、日、月聚合。"""
         return await _agent_repository().token_summary()
+
+    @app.get("/api/ai/logs", dependencies=[Depends(require_token)])
+    async def ai_logs(
+        model_id: str | None = Query(default=None),
+        limit: int = Query(default=100, ge=1, le=1000),
+    ) -> list[dict[str, Any]]:
+        """查看全局或指定模型的逐次调用日志，包含完整入参与结果。"""
+        return await _agent_repository().list_model_calls(model_id=model_id, limit=limit)
 
     @app.get("/api/ai/models/{model_id}/logs", dependencies=[Depends(require_token)])
     async def ai_model_logs(

@@ -19,7 +19,6 @@ from PySide6.QtWidgets import (
 from astra_trade.desktop.services.api_client import SupervisorApiClient
 from astra_trade.desktop.theme.icons import make_icon
 from astra_trade.desktop.viewmodels.context import DesktopContext
-from astra_trade.desktop.viewmodels.event_format import event_summary
 from astra_trade.desktop.viewmodels.formatting import (
     decimal_text,
     is_positive,
@@ -28,7 +27,6 @@ from astra_trade.desktop.viewmodels.formatting import (
     time_text,
 )
 from astra_trade.desktop.viewmodels.labels import (
-    EVENT_TYPE,
     ORDER_STATUS,
     ORDER_TYPE,
     code_label,
@@ -39,10 +37,9 @@ from astra_trade.desktop.widgets.combo import ComboBox
 from astra_trade.desktop.widgets.confirm_dialog import confirm, error
 from astra_trade.desktop.widgets.data_table import Column, DataTable
 from astra_trade.desktop.widgets.empty_state import EmptyStateWidget
-from astra_trade.desktop.widgets.event_params import event_params_button
 from astra_trade.desktop.widgets.inline_actions import InlineAction, InlineActionsCell
 from astra_trade.desktop.widgets.kpi_card import KpiCard
-from astra_trade.desktop.widgets.loading import LoadingButton
+from astra_trade.desktop.widgets.loading import LoadingButton, LoadingOverlay
 from astra_trade.desktop.widgets.panel import Panel
 from astra_trade.desktop.widgets.position_row_card import PositionRowCard
 from astra_trade.desktop.widgets.toast import show_toast
@@ -85,7 +82,7 @@ def _titled(title: str, widget: QWidget, parent: QWidget | None = None) -> QWidg
 
 
 class TradingPage(BasePage):
-    """当前委托、持仓、历史订单与交易事件。"""
+    """当前委托、持仓、历史订单与盈亏分析。"""
 
     requires_account = True
 
@@ -93,16 +90,16 @@ class TradingPage(BasePage):
         """创建页面。"""
         super().__init__(
             "交易管理",
-            "当前委托、持仓与历史记录；仅支持撤单和平仓。",
+            "当前委托、持仓、历史订单与盈亏分析；交易事件已迁至审计中心。",
             context,
             parent,
         )
         tokens = context.theme.tokens
         self._orders_raw: list[dict[str, Any]] = []
         self._positions_raw: list[dict[str, Any]] = []
-        self._events_raw: list[dict[str, Any]] = []
         self._positions_view: list[dict[str, Any]] = []
         self._pnl: dict[str, Any] = {}
+        self._busy_count = 0
 
         self.panel = Panel("订单与持仓", "撤单与平仓需二次确认", self)
         self.tabs = QTabWidget(self)
@@ -233,25 +230,11 @@ class TradingPage(BasePage):
         tables_row.addWidget(_titled("按交易日", self.pnl_daily, self.analysis), 2)
         analysis_layout.addLayout(tables_row, 1)
 
-        self.events = DataTable(
-            [
-                Column("时间", resize=QHeaderView.ResizeMode.Fixed, width=150),
-                Column("类型", resize=QHeaderView.ResizeMode.Fixed, width=120),
-                Column("详情"),
-                Column("参数", resize=QHeaderView.ResizeMode.Fixed, width=64),
-            ],
-            self,
-            # 事件按后端时间序返回；开启排序会让行内参数按钮与行错位。
-            sortable=False,
-        )
-        self.events.set_empty_state("暂无交易事件", "成交、撤单与风控事件会显示在这里")
-
         self._tables = (
             self.orders,
             self.positions_tab,
             self.history,
             self.analysis,
-            self.events,
         )
         for table in self._tables:
             self.tabs.addTab(table, "")
@@ -283,6 +266,7 @@ class TradingPage(BasePage):
         self.tabs.currentChanged.connect(self._on_tab_changed)
 
         self.panel.add_widget(self.tabs, 1)
+        self.overlay = LoadingOverlay(self.panel, text="正在处理…", color=tokens.accent)
         self.content.addWidget(self.panel, 1)
         context.theme.add_listener(self._apply_theme)
 
@@ -296,12 +280,11 @@ class TradingPage(BasePage):
             card.apply_theme(tokens)
 
     def fetch_data(self, client: SupervisorApiClient) -> Any:
-        """后台读取当前账户的订单、持仓、事件与盈亏汇总。"""
+        """后台读取当前账户的订单、持仓与盈亏汇总。"""
         account_args = self.account_args()
         return {
             "orders": client.orders(300, **account_args),
             "positions": client.positions(**account_args),
-            "events": client.trade_events(200, **account_args),
             "pnl": client.pnl_analysis(_PNL_DAYS, **account_args),
         }
 
@@ -311,10 +294,8 @@ class TradingPage(BasePage):
             return
         orders = data.get("orders") if isinstance(data.get("orders"), list) else []
         positions = data.get("positions") if isinstance(data.get("positions"), list) else []
-        events = data.get("events") if isinstance(data.get("events"), list) else []
         self._orders_raw = [item for item in orders if isinstance(item, dict)]
         self._positions_raw = [item for item in positions if isinstance(item, dict)]
-        self._events_raw = [item for item in events if isinstance(item, dict)]
         self._pnl = data.get("pnl") if isinstance(data.get("pnl"), dict) else {}
         self._refresh_symbol_filter()
         self._render_tables()
@@ -325,7 +306,7 @@ class TradingPage(BasePage):
         symbols = sorted(
             {
                 str(item.get("symbol"))
-                for item in (*self._orders_raw, *self._positions_raw, *self._events_raw)
+                for item in (*self._orders_raw, *self._positions_raw)
                 if item.get("symbol")
             }
         )
@@ -353,7 +334,6 @@ class TradingPage(BasePage):
         orders = sorted(orders, key=lambda item: int(item.get("created_at_ms") or 0), reverse=True)
         open_orders = [item for item in orders if item.get("status") in _OPEN_STATUSES]
         positions = self._filtered(self._positions_raw)
-        events = self._filtered(self._events_raw)
 
         order_rows = [
             [
@@ -397,18 +377,6 @@ class TradingPage(BasePage):
                 for item in orders
             ]
         )
-        event_rows = [
-            [
-                time_text(item.get("created_at_ms")),
-                code_label(EVENT_TYPE, item.get("event_type")),
-                event_summary(item),
-                "",
-            ]
-            for item in events
-        ]
-        self.events.set_rows(event_rows)
-        for index, item in enumerate(events):
-            self.events.set_cell_widget(index, 3, event_params_button(self.events, self, item))
         self._render_analysis()
         self._update_tab_titles(len(open_orders), len(positions))
 
@@ -533,7 +501,6 @@ class TradingPage(BasePage):
         self.tabs.setTabText(1, f"当前持仓 ({position_count})")
         self.tabs.setTabText(2, "历史订单")
         self.tabs.setTabText(3, "盈亏分析")
-        self.tabs.setTabText(4, "交易事件")
 
     def _on_order_action(self, key: str) -> None:
         """处理当前委托行内撤单。"""
@@ -547,16 +514,41 @@ class TradingPage(BasePage):
         if len(parts) == 4 and parts[0] == "close":
             self._close_position(parts[1], parts[2], parts[3])
 
+    def _begin_busy(self, text: str) -> None:
+        """显示耗时操作遮罩，支持并发计数。"""
+        self._busy_count += 1
+        self.overlay.show_overlay(text)
+
+    def _end_busy(self) -> None:
+        """结束一次耗时操作，计数归零后隐藏遮罩。"""
+        self._busy_count = max(0, self._busy_count - 1)
+        if self._busy_count == 0:
+            self.overlay.hide_overlay()
+
     def _cancel_order(self, local_order_id: str) -> None:
         """撤销指定订单。"""
         if not confirm(self, "确认撤单", "确定要撤销该订单吗？", danger=True):
             return
-        result = self.context.call("cancel_order", local_order_id, **self.account_args())
-        if not isinstance(result, dict):
-            error(self, "撤单失败", self.context.last_error_exc or self.context.last_error)
-            return
-        show_toast(self, "撤单请求已提交", self.context.theme.tokens, level="success")
-        self.refresh()
+        account_args = self.account_args()
+        self._begin_busy("正在提交撤单请求…")
+
+        def done(result: Any) -> None:
+            self._end_busy()
+            if not isinstance(result, dict):
+                error(self, "撤单失败", "后台未返回有效订单状态")
+                return
+            show_toast(self, "撤单请求已提交", self.context.theme.tokens, level="success")
+            self.refresh(force=True)
+
+        def failed(message: str) -> None:
+            self._end_busy()
+            error(self, "撤单失败", message or "请求失败")
+
+        self.context.fetch_async(
+            lambda client: client.cancel_order(local_order_id, **account_args),
+            done,
+            failed,
+        )
 
     def _close_position(self, symbol: str, side: str, volume: str) -> None:
         """平掉指定持仓。"""
@@ -568,16 +560,27 @@ class TradingPage(BasePage):
             danger=True,
         ):
             return
-        result = self.context.call(
-            "close_position",
-            {"symbol": symbol, "position_side": side, "volume": volume},
-            **self.account_args(),
+        account_args = self.account_args()
+        payload = {"symbol": symbol, "position_side": side, "volume": volume}
+        self._begin_busy("正在提交平仓请求…")
+
+        def done(result: Any) -> None:
+            self._end_busy()
+            if not isinstance(result, dict):
+                error(self, "平仓失败", "后台未返回有效持仓状态")
+                return
+            show_toast(self, "平仓请求已提交", self.context.theme.tokens, level="success")
+            self.refresh(force=True)
+
+        def failed(message: str) -> None:
+            self._end_busy()
+            error(self, "平仓失败", message or "请求失败")
+
+        self.context.fetch_async(
+            lambda client: client.close_position(payload, **account_args),
+            done,
+            failed,
         )
-        if not isinstance(result, dict):
-            error(self, "平仓失败", self.context.last_error_exc or self.context.last_error)
-            return
-        show_toast(self, "平仓请求已提交", self.context.theme.tokens, level="success")
-        self.refresh()
 
     def cancel_selected(self) -> None:
         """兼容旧接口：撤销当前选中委托。"""

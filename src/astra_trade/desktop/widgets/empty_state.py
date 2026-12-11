@@ -76,7 +76,7 @@ class EmptyStateWidget(QWidget):
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(20, 16, 20, 16)
-        layout.setSpacing(6)
+        layout.setSpacing(10)
         layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addStretch(1)
 
@@ -92,8 +92,14 @@ class EmptyStateWidget(QWidget):
         self.description_label.setObjectName("EmptyStateDescription")
         self.description_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.description_label.setWordWrap(True)
+        self.description_label.setMaximumWidth(460)
+        self.description_label.setSizePolicy(
+            QSizePolicy.Policy.Preferred,
+            QSizePolicy.Policy.Minimum,
+        )
         self.description_label.setVisible(bool(description))
-        layout.addWidget(self.description_label)
+        layout.addWidget(self.description_label, 0, Qt.AlignmentFlag.AlignHCenter)
+        layout.addSpacing(4)
 
         self.action_button = QPushButton("", self)
         self.action_button.setObjectName("Primary")

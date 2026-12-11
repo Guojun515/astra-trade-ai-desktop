@@ -568,6 +568,27 @@ async def test_workflow_reports_readable_schema_error() -> None:
     assert "For further information" not in message
 
 
+async def test_workflow_retries_once_when_output_lacks_json() -> None:
+    """模型首次未输出 JSON 时自动追问一轮格式纠偏；仍失败再抛 WorkflowError。"""
+    registry = build_tool_registry(FakeBackend())  # type: ignore[arg-type]
+    llm = FakeLlm(
+        [
+            "当前市场观望为主，暂不操作。",
+            json.dumps({"action": "hold", "reason": "震荡观望"}),
+        ]
+    )
+
+    result = await AgentWorkflow(llm, registry).run(AgentContext(symbols=["BTC-USDT"]))
+
+    assert result.decision.action is AgentAction.HOLD
+    assert len(llm.calls) == 2
+
+    failing_llm = FakeLlm(["无 JSON 文本", "仍然无 JSON 文本"])
+    with pytest.raises(WorkflowError, match="模型输出不包含 JSON 对象"):
+        await AgentWorkflow(failing_llm, registry).run(AgentContext(symbols=["BTC-USDT"]))
+    assert len(failing_llm.calls) == 2
+
+
 async def test_agent_service_creates_strategy_and_records(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
@@ -1679,3 +1700,177 @@ async def test_model_call_logs_match_by_model_id_only(
     assert len(calls) == 1
     assert calls[0]["model"] == "deepseek-v4.1-flash"
     assert calls[0]["prompt_tokens"] == 10
+
+
+async def test_agent_runtime_allows_manual_run_when_auto_schedule_disabled(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """自动调度关闭但模型可用时，后台不启动周期循环，手动 run_once 仍可执行。"""
+    import astra_trade.agent.runtime.api as runtime_api
+    from astra_trade.agent.config import AgentRuntimeConfig
+    from astra_trade.agent.runtime.api import AgentRuntime
+    from astra_trade.common.security.secrets import SecretBox, generate_fernet_key
+    from astra_trade.storage.repositories.ai import AIProviderRepository
+
+    class _RemoteBackendStub(FakeBackend):
+        """适配 AgentRuntime 构造参数的工具后端替身。"""
+
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__()
+
+        async def get_account_scope(self) -> dict[str, Any]:
+            return {}
+
+    llm = FakeLlm(
+        [
+            json.dumps({"action": "hold", "reason": "观望", "confidence": 0.6}),
+            json.dumps({"action": "hold", "reason": "观望", "confidence": 0.6}),
+        ]
+    )
+
+    async def _noop_publish(*_args: Any, **_kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr(runtime_api, "get_sessionmaker", lambda: session_factory)
+    monkeypatch.setattr(runtime_api, "create_llm_client", lambda *_args, **_kwargs: llm)
+    monkeypatch.setattr(runtime_api, "RemoteToolBackend", _RemoteBackendStub)
+    monkeypatch.setattr(AgentRuntime, "_publish_event", _noop_publish)
+
+    runtime = AgentRuntime()
+    runtime.provider_repository = AIProviderRepository(
+        session_factory, secret_box=SecretBox(generate_fernet_key())
+    )
+    provider = await runtime.provider_repository.save(
+        name="DeepSeek",
+        provider_type="openai_compatible",
+        base_url="https://api.deepseek.com",
+        api_key="sk-test-1234",
+    )
+    await runtime.model_repository.save(
+        provider_id=provider.provider_id,
+        model_name="deepseek-chat",
+        is_default=True,
+    )
+    await runtime.agent_config_repository.save(
+        AgentRuntimeConfig(enabled=False, symbols=["BTC-USDT"])
+    )
+
+    await runtime.start()
+    assert runtime.enabled is False
+    assert runtime._task is None
+    assert runtime.service is not None
+    assert runtime.configuration_error == ""
+
+    result = await runtime.run_once()
+    assert result.status == "observed"
+    assert result.error == ""
+    assert result.decision is not None
+    assert runtime.last_result is result
+
+    await runtime.agent_config_repository.save(
+        AgentRuntimeConfig(enabled=True, interval_seconds=300.0, symbols=["BTC-USDT"])
+    )
+    await runtime.reload()
+    assert runtime.enabled is True
+    assert runtime._task is not None
+    await runtime.stop()
+
+
+async def test_list_decisions_cursor_pagination_and_filters(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """验证决策列表游标分页（含同时间戳 id 消歧）与多维筛选。"""
+    from astra_trade.storage.models.agent import AgentDecision
+
+    repository = AgentRepository(session_factory)
+    async with session_factory() as session:
+        session.add_all(
+            [
+                AgentDecision(
+                    decision_id="dec-1",
+                    execution_id="agx-1",
+                    symbol="BTC-USDT",
+                    action="hold",
+                    reason="d1",
+                    created_at_ms=1_000,
+                ),
+                AgentDecision(
+                    decision_id="dec-2",
+                    execution_id="agx-2",
+                    symbol="ETH-USDT",
+                    action="open_direct",
+                    reason="d2",
+                    created_at_ms=2_000,
+                ),
+                AgentDecision(
+                    decision_id="dec-3",
+                    execution_id="agx-3",
+                    symbol="BTC-USDT",
+                    action="hold",
+                    reason="d3-same-ts-a",
+                    created_at_ms=3_000,
+                ),
+                AgentDecision(
+                    decision_id="dec-4",
+                    execution_id="agx-4",
+                    symbol="BTC-USDT",
+                    action="create_grid",
+                    reason="d4-same-ts-b",
+                    created_at_ms=3_000,
+                ),
+                AgentDecision(
+                    decision_id="dec-5",
+                    execution_id="agx-5",
+                    symbol="ETH-USDT",
+                    action="hold",
+                    reason="d5-newest",
+                    created_at_ms=4_000,
+                ),
+            ]
+        )
+        await session.commit()
+
+    collected: list[str] = []
+    before_ms: int | None = None
+    before_id: int | None = None
+    while True:
+        page = await repository.list_decisions(
+            limit=2,
+            before_ms=before_ms,
+            before_id=before_id,
+        )
+        if not page:
+            break
+        assert all("id" in row for row in page)
+        collected.extend(row["decision_id"] for row in page)
+        before_ms = int(page[-1]["created_at_ms"])
+        before_id = int(page[-1]["id"])
+
+    assert collected == ["dec-5", "dec-4", "dec-3", "dec-2", "dec-1"]
+
+    btc_rows = await repository.list_decisions(symbol="btc-usdt")
+    assert [row["decision_id"] for row in btc_rows] == ["dec-4", "dec-3", "dec-1"]
+
+    trade_rows = await repository.list_decisions(action="trade_only")
+    assert [row["decision_id"] for row in trade_rows] == ["dec-4", "dec-2"]
+
+    open_rows = await repository.list_decisions(action="open_direct")
+    assert [row["decision_id"] for row in open_rows] == ["dec-2"]
+
+    recent_rows = await repository.list_decisions(since_ms=3_000)
+    assert [row["decision_id"] for row in recent_rows] == ["dec-5", "dec-4", "dec-3"]
+
+
+async def test_list_tool_calls_filters_by_execution_ids(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """验证工具调用记录支持按 execution_ids 精准批量查询。"""
+    repository = AgentRepository(session_factory)
+    await repository.add_tool_call(execution_id="agx-1", tool_name="get_market_data")
+    await repository.add_tool_call(execution_id="agx-2", tool_name="get_kline")
+    await repository.add_tool_call(execution_id="agx-3", tool_name="get_position")
+
+    matched = await repository.list_tool_calls(execution_ids=["agx-1", "agx-3"])
+    assert {row["execution_id"] for row in matched} == {"agx-1", "agx-3"}
+    assert await repository.list_tool_calls(execution_ids=[]) == []

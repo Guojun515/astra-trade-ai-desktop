@@ -32,13 +32,17 @@ def create_main_window(context: DesktopContext | None = None) -> Any:
     from astra_trade.desktop.tray import install_tray
     from astra_trade.desktop.utils.error_formatter import format_api_error
     from astra_trade.desktop.viewmodels.context import parse_ui_settings
-    from astra_trade.desktop.views.ai import AiPage
+    from astra_trade.desktop.views.agent_config import AgentConfigPage
+    from astra_trade.desktop.views.ai_agent import AiAgentPage
+    from astra_trade.desktop.views.ai_logs import AiLogsPage
     from astra_trade.desktop.views.dashboard import DashboardPage
     from astra_trade.desktop.views.exchange import ExchangePage
+    from astra_trade.desktop.views.llm import LlmPage
     from astra_trade.desktop.views.market import MarketPage
     from astra_trade.desktop.views.risk import RiskPage
     from astra_trade.desktop.views.settings import SettingsPage
     from astra_trade.desktop.views.strategy import StrategyPage
+    from astra_trade.desktop.views.trade_logs import TradeLogsPage
     from astra_trade.desktop.views.trading import TradingPage
     from astra_trade.desktop.widgets.close_dialog import CloseDialog
     from astra_trade.desktop.widgets.confirm_dialog import confirm
@@ -49,6 +53,7 @@ def create_main_window(context: DesktopContext | None = None) -> Any:
     ui = context or DesktopContext()
     tokens = ui.theme.tokens
     status_loading = False
+    status_pending = False
     ui_settings_loaded = False
     sidebar: Any | None = None
 
@@ -88,13 +93,18 @@ def create_main_window(context: DesktopContext | None = None) -> Any:
     page_specs = [
         ("dashboard", "仪表盘", DashboardPage),
         ("market", "行情中心", MarketPage),
+        ("ai_agent", "AI Agent", AiAgentPage),
         ("strategy", "策略管理", StrategyPage),
         ("trading", "交易管理", TradingPage),
-        ("risk", "风控管理", RiskPage),
-        ("exchange", "交易所管理", ExchangePage),
-        ("ai", "大模型管理", AiPage),
+        ("trade_logs", "交易与风控日志", TradeLogsPage),
+        ("ai_logs", "模型日志与审计", AiLogsPage),
+        ("risk", "风控配置", RiskPage),
+        ("exchange", "交易所配置", ExchangePage),
+        ("llm", "模型配置", LlmPage),
+        ("agent_config", "Agent 配置", AgentConfigPage),
         ("settings", "系统设置", SettingsPage),
     ]
+    page_labels = {page_id: label for page_id, label, _ in page_specs}
 
     class MainWindow(QMainWindow):  # type: ignore[misc]
         """主窗口，负责关闭到托盘与定时刷新。"""
@@ -219,12 +229,24 @@ def create_main_window(context: DesktopContext | None = None) -> Any:
     window.setCentralWidget(root)
 
     def select_page(page_id: str) -> None:
-        """切换页面并刷新。"""
+        """切换页面、更新顶栏面包屑并刷新。"""
         page = pages.get(page_id)
         if page is None:
             return
         stack.setCurrentWidget(page)
+        topbar.set_breadcrumb(sidebar.section_of(page_id), page_labels.get(page_id, page_id))
         page.refresh()
+
+    def on_status_clicked(name: str) -> None:
+        """顶栏进程/交易所状态灯点击跳转对应管理页面。"""
+        if name == "htx":
+            sidebar.select("exchange")
+            return
+        if name in {"supervisor", "agent", "worker"}:
+            sidebar.select("settings")
+            settings_page = pages.get("settings")
+            if settings_page is not None and hasattr(settings_page, "select_tab"):
+                settings_page.select_tab("运行维护")
 
     def sync_account_scope() -> None:
         """把顶部栏选中的账户广播给页面。
@@ -236,6 +258,7 @@ def create_main_window(context: DesktopContext | None = None) -> Any:
         scope = ui.account_scope()
         # 顶部栏只标交易所作用域：账户本身已由右侧下拉展示，写全量会与下拉重复。
         topbar.set_scope(ui.exchange_scope() if ui.account_id > 0 else "")
+        topbar.set_environment(bool(ui.account_demo) if ui.account_id > 0 else None)
         for page in pages.values():
             setter = getattr(page, "set_account_scope", None)
             if setter is not None:
@@ -243,12 +266,15 @@ def create_main_window(context: DesktopContext | None = None) -> Any:
 
     applied_account_id = 0
 
-    def refresh_status() -> None:
+    def refresh_status(force: bool = False) -> None:
         """异步刷新顶部进程状态，避免阻塞 UI。"""
-        nonlocal status_loading
+        nonlocal status_loading, status_pending
         if status_loading:
+            if force:
+                status_pending = True
             return
         status_loading = True
+        status_pending = False
         # 风控状态属于账户级：按当前选中账户取，未选账户时保持旧行为。
         account_id = topbar.current_account_id()
         risk_params = {"account_id": account_id} if account_id > 0 else {}
@@ -270,9 +296,12 @@ def create_main_window(context: DesktopContext | None = None) -> Any:
             return result
 
         def apply(data: object) -> None:
-            nonlocal status_loading, applied_account_id
+            nonlocal status_loading, status_pending, applied_account_id
             status_loading = False
             if not isinstance(data, dict):
+                if status_pending:
+                    status_pending = False
+                    refresh_status()
                 return
             load_ui_settings_deferred()
             supervisor = data.get("status")
@@ -328,16 +357,20 @@ def create_main_window(context: DesktopContext | None = None) -> Any:
                 "后台运行中" if processes else "等待后台",
             )
             topbar.set_kill_switch(bool(risk.get("global_stop")))
+            if status_pending:
+                status_pending = False
+                refresh_status()
 
         def fail(message: str) -> None:
-            nonlocal status_loading
+            nonlocal status_loading, status_pending
             status_loading = False
             topbar.show_disconnected(message)
             sidebar.set_backend_status("error", "后台未连接")
+            if status_pending:
+                status_pending = False
+                refresh_status()
 
         ui.fetch_async(fetch, apply, fail)
-
-    status_loading = False
 
     def toggle_global_stop() -> None:
         """全局停止/恢复新开仓（按当前账户）。"""
@@ -430,10 +463,14 @@ def create_main_window(context: DesktopContext | None = None) -> Any:
     topbar.global_stop_clicked.connect(toggle_global_stop)
     topbar.notifications_clicked.connect(show_notifications)
     topbar.account_switched.connect(switch_account)
+    topbar.status_clicked.connect(on_status_clicked)
     # 交易所页账户行的切换动作与顶部栏下拉走同一套确认 + 重载流程。
     exchange_switch = getattr(pages.get("exchange"), "account_switch_requested", None)
     if exchange_switch is not None:
         exchange_switch.connect(switch_account)
+    exchange_changed = getattr(pages.get("exchange"), "accounts_changed", None)
+    if exchange_changed is not None:
+        exchange_changed.connect(lambda: refresh_status(force=True))
 
     def apply_theme(new_tokens: Any) -> None:
         """主题切换后同步自绘控件颜色。"""

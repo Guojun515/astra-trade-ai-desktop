@@ -365,10 +365,37 @@ def test_exchange_account_dialog_omits_fixed_endpoints() -> None:
 
 def test_exchange_dialog_exposes_demo_switch() -> None:
     """验证模拟开关位于交易所选择后，且模拟盘无需填写凭证。"""
+    from PySide6.QtWidgets import QLayout, QWidget
+
     from astra_trade.desktop.views.exchange_account_dialog import ExchangeDialog
+
+    def _layout_widgets(layout: QLayout | None) -> set[QWidget]:
+        widgets: set[QWidget] = set()
+        if layout is None:
+            return widgets
+        for index in range(layout.count()):
+            item = layout.itemAt(index)
+            if item is None:
+                continue
+            widget = item.widget()
+            if widget is not None:
+                widgets.add(widget)
+            elif item.layout() is not None:
+                widgets.update(_layout_widgets(item.layout()))
+        return widgets
 
     app = _app()
     dialog = ExchangeDialog(None)
+    dialog.show()
+    app.processEvents()
+    assert dialog.exchange_no.isHidden()
+    assert not [
+        child
+        for child in dialog.children()
+        if isinstance(child, QWidget)
+        and child.isVisibleTo(dialog)
+        and child not in _layout_widgets(dialog.layout())
+    ]
     assert dialog.demo.currentData() is False
     assert not dialog.exchange_code.isEnabled()
     assert not dialog.api_key.isHidden()
@@ -399,6 +426,9 @@ def test_exchange_dialog_exposes_demo_switch() -> None:
     dialog.deleteLater()
 
     editing = ExchangeDialog(None, {**_EXCHANGES[1]})
+    editing.show()
+    app.processEvents()
+    assert editing.exchange_no.isHidden()
     assert editing.demo.currentData() is True
     assert editing.payload()["demo"] is True
     assert not editing.api_key.isHidden()
@@ -855,20 +885,48 @@ def test_risk_page_suffixes_filter_and_stop_badge() -> None:
             ],
         }
     )
+    from astra_trade.desktop.views.trade_logs import TradeLogsPage
+
     assert page.max_leverage.suffix() == " x"
     assert page.max_order_amount.suffix() == " USDT"
     assert page.atr_multiplier.suffix() == " ×"
     assert isinstance(page.global_stop_state, StatusBadge)
-    assert page.records.rowCount() == 2
-    page.record_filter.set_current("拒单", emit=True)
+    assert page.tabs.current == "全局风控"
+    logs_page = TradeLogsPage(context)
+    logs_page.apply_data(
+        {
+            "trade_events": [],
+            "risk_records": [
+                {
+                    "created_at_ms": 1765200000000,
+                    "record_type": "check",
+                    "status": "rejected",
+                    "strategy_id": "s",
+                    "symbol": "BTC-USDT",
+                    "reason": "超限",
+                },
+                {
+                    "created_at_ms": 1765200100000,
+                    "record_type": "stop_trigger",
+                    "status": "triggered",
+                    "strategy_id": "s",
+                    "symbol": "ETH-USDT",
+                    "reason": "ATR 止损",
+                },
+            ],
+        }
+    )
+    assert logs_page.risk_records.rowCount() == 2
+    logs_page.risk_filter.set_current("拒单", emit=True)
     app.processEvents()
-    assert page.records.rowCount() == 1
-    page.record_filter.set_current("止损", emit=True)
+    assert logs_page.risk_records.rowCount() == 1
+    logs_page.risk_filter.set_current("止损", emit=True)
     app.processEvents()
-    assert page.records.rowCount() == 1
-    page.record_filter.set_current("全部", emit=True)
+    assert logs_page.risk_records.rowCount() == 1
+    logs_page.risk_filter.set_current("全部", emit=True)
     app.processEvents()
-    assert page.records.rowCount() == 2
+    assert logs_page.risk_records.rowCount() == 2
+    logs_page.deleteLater()
     page.deleteLater()
     context.close()
     app.processEvents()
@@ -1582,6 +1640,389 @@ def test_ai_page_keeps_unsaved_edits_on_auto_refresh() -> None:
     page.apply_data({**payload, "fetched_at_ms": 2_500})
     assert page.base_url.text() == "https://proxy.example.com"
     assert page.agent_interval.value() == 600
+
+    page.deleteLater()
+    context.close()
+    app.processEvents()
+
+
+def test_base_page_force_refresh_discards_stale_in_flight_response() -> None:
+    """强制刷新会忽略正在进行的请求，并丢弃先发起但后返回的过期响应。"""
+    from astra_trade.desktop.viewmodels.context import DesktopContext
+    from astra_trade.desktop.views.base import BasePage
+
+    app = _app()
+    context = DesktopContext()
+    pending: list[tuple[object, object, object]] = []
+    context.fetch_async = lambda fetcher, ok, err: pending.append((fetcher, ok, err))  # type: ignore[method-assign]
+
+    applied: list[object] = []
+
+    class _DummyPage(BasePage):
+        def fetch_data(self, client: object) -> object:
+            return {"version": len(pending)}
+
+        def apply_data(self, data: object) -> None:
+            applied.append(data)
+
+    page = _DummyPage("测试", "说明", context)
+    page.refresh()
+    assert len(pending) == 1
+    assert page._loading is True
+
+    # 普通 refresh 在途时被跳过；force=True 必须立即发起第二次请求。
+    page.refresh()
+    assert len(pending) == 1
+    page.refresh(force=True)
+    assert len(pending) == 2
+
+    # 第一次请求较晚回来：必须被序号校验丢弃。
+    _, old_ok, _ = pending[0]
+    old_ok({"version": 1})  # type: ignore[operator]
+    assert applied == []
+
+    # 第二次请求回来：正常应用，且 _loading 复位。
+    _, new_ok, _ = pending[1]
+    new_ok({"version": 2})  # type: ignore[operator]
+    assert applied == [{"version": 2}]
+    assert page._loading is False
+
+    page.deleteLater()
+    context.close()
+    app.processEvents()
+
+
+def test_exchange_add_account_updates_list_immediately_and_forces_refresh(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """在途轮询未完成时新增账户，应异步保存并展示 loading，完成后立即渲染且不被旧轮询覆写。"""
+    from astra_trade.desktop.viewmodels.context import DesktopContext
+    from astra_trade.desktop.views.exchange import ExchangePage
+    from astra_trade.desktop.views.exchange_account_dialog import ExchangeAccountDialog
+
+    app = _app()
+    context = DesktopContext()
+    pending: list[tuple[object, object, object]] = []
+    context.fetch_async = lambda fetcher, ok, err: pending.append((fetcher, ok, err))  # type: ignore[method-assign]
+
+    created_account = {
+        "account_id": 99,
+        "exchange_id": 1,
+        "account_code": "htx-1-futures",
+        "account_name": "测试新账户",
+        "account_type": "futures",
+        "margin_mode": "cross",
+        "position_mode": "single_side",
+        "demo": False,
+        "demo_balance": "0",
+        "enabled": True,
+        "trading_enabled": True,
+        "is_default": True,
+    }
+
+    page = ExchangePage(context)
+    page.show()
+    page.apply_data({"exchanges": _EXCHANGES, "accounts": [], "account": {}, "fetched_at_ms": 1_000})
+    app.processEvents()
+    assert page.account_empty.isVisibleTo(page)
+    assert len(page._account_cards) == 0
+
+    # 模拟 10 秒定时器发起的在途刷新尚未返回。
+    page.refresh()
+    assert len(pending) == 1
+    assert page._loading is True
+
+    changed_events: list[bool] = []
+    page.accounts_changed.connect(lambda: changed_events.append(True))
+
+    monkeypatch.setattr(
+        ExchangeAccountDialog,
+        "exec",
+        lambda self: ExchangeAccountDialog.DialogCode.Accepted,
+    )
+    monkeypatch.setattr(
+        ExchangeAccountDialog,
+        "payload",
+        lambda self: {"exchange_id": 1, "account_name": "测试新账户"},
+    )
+
+    page.add_account()
+    app.processEvents()
+
+    # 异步保存请求在途期间必须展示 LoadingOverlay。
+    assert len(pending) == 2
+    assert page.overlay.isVisibleTo(page)
+
+    # 保存返回后关闭遮罩、立刻显示新账户、发射 accounts_changed，并发起新的强制刷新。
+    _, save_ok, _ = pending[1]
+    save_ok(created_account)  # type: ignore[operator]
+    app.processEvents()
+    assert not page.overlay.isVisibleTo(page)
+    assert 99 in page._account_cards
+    assert not page.account_empty.isVisibleTo(page)
+    assert changed_events == [True]
+    assert len(pending) == 3
+
+    # 旧轮询此时带着空列表返回：必须被丢弃，不能抹掉新账户卡片。
+    _, stale_ok, _ = pending[0]
+    stale_ok({"exchanges": _EXCHANGES, "accounts": [], "account": {}, "fetched_at_ms": 1_500})  # type: ignore[operator]
+    app.processEvents()
+    assert 99 in page._account_cards
+    assert not page.account_empty.isVisibleTo(page)
+
+    # 强制刷新带着最新列表返回：正常应用。
+    _, fresh_ok, _ = pending[2]
+    fresh_ok(  # type: ignore[operator]
+        {"exchanges": _EXCHANGES, "accounts": [created_account], "account": {}, "fetched_at_ms": 2_000}
+    )
+    app.processEvents()
+    assert 99 in page._account_cards
+
+    page.deleteLater()
+    context.close()
+    app.processEvents()
+
+
+def test_llm_add_model_updates_table_immediately_and_forces_refresh(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """在途轮询未完成且停留在供应商配置页签时新增模型，应异步展示 loading 并立即切回显示。"""
+    from astra_trade.desktop.viewmodels.context import DesktopContext
+    from astra_trade.desktop.views.ai_model_dialog import AIModelDialog
+    from astra_trade.desktop.views.llm import LlmPage
+
+    app = _app()
+    context = DesktopContext()
+    pending: list[tuple[object, object, object]] = []
+    context.fetch_async = lambda fetcher, ok, err: pending.append((fetcher, ok, err))  # type: ignore[method-assign]
+
+    providers = [
+        {
+            "provider_id": "prov-1",
+            "name": "Local",
+            "base_url": "http://127.0.0.1:8000/v1",
+            "has_api_key": True,
+            "api_key_hint": "sk-****",
+            "enabled": True,
+        }
+    ]
+    created_model = {
+        "model_id": "mod-99",
+        "provider_id": "prov-1",
+        "model_name": "deepseek-chat",
+        "display_name": "DeepSeek Chat",
+        "label": "DeepSeek Chat",
+        "enabled": True,
+        "is_default": True,
+    }
+
+    page = LlmPage(context)
+    page.show()
+    page.apply_data({"providers": providers, "models": []})
+    page.tabs.set_current("供应商配置", emit=True)
+    app.processEvents()
+    assert page.stack.currentIndex() == 1
+    assert page.models_table.rowCount() == 0
+    assert page.models_table._empty.isVisibleTo(page.models_table)
+
+    # 模拟 10 秒定时器发起的在途刷新尚未返回。
+    page.refresh()
+    assert len(pending) == 1
+    assert page._loading is True
+
+    monkeypatch.setattr(AIModelDialog, "exec", lambda self: AIModelDialog.DialogCode.Accepted)
+    monkeypatch.setattr(
+        AIModelDialog,
+        "payload",
+        lambda self: {"provider_id": "prov-1", "model_name": "deepseek-chat"},
+    )
+
+    page.add_model()
+    app.processEvents()
+
+    # 异步保存请求在途期间必须展示 LoadingOverlay。
+    assert len(pending) == 2
+    assert page.overlay.isVisibleTo(page)
+
+    # 保存返回后关闭遮罩、立刻切回模型列表、渲染新模型行，并发起强制刷新。
+    _, save_ok, _ = pending[1]
+    save_ok(created_model)  # type: ignore[operator]
+    app.processEvents()
+    assert not page.overlay.isVisibleTo(page)
+    assert page.stack.currentIndex() == 0
+    assert page.models_table.rowCount() == 1
+    assert not page.models_table._empty.isVisibleTo(page.models_table)
+    assert len(pending) == 3
+
+    # 旧轮询带着空模型列表回来：必须被序号校验丢弃。
+    _, stale_ok, _ = pending[0]
+    stale_ok({"providers": providers, "models": []})  # type: ignore[operator]
+    app.processEvents()
+    assert page.models_table.rowCount() == 1
+    assert not page.models_table._empty.isVisibleTo(page.models_table)
+
+    # 强制刷新带着最新列表回来：正常维持 1 行。
+    _, fresh_ok, _ = pending[2]
+    fresh_ok({"providers": providers, "models": [created_model]})  # type: ignore[operator]
+    app.processEvents()
+    assert page.models_table.rowCount() == 1
+
+    page.deleteLater()
+    context.close()
+    app.processEvents()
+
+
+def test_llm_model_and_provider_test_show_loading_overlay() -> None:
+    """LlmPage 单模型测试与供应商连通测试均异步执行并展示 Loading 遮罩与按钮加载态。"""
+    from astra_trade.desktop.viewmodels.context import DesktopContext
+    from astra_trade.desktop.views.llm import LlmPage
+
+    app = _app()
+    context = DesktopContext()
+    pending: list[tuple[object, object, object]] = []
+    context.fetch_async = lambda fetcher, ok, err: pending.append((fetcher, ok, err))  # type: ignore[method-assign]
+
+    providers = [
+        {
+            "provider_id": "prov-1",
+            "name": "DeepSeek",
+            "base_url": "https://api.deepseek.com",
+            "has_api_key": True,
+            "api_key_hint": "sk-****",
+            "enabled": True,
+        }
+    ]
+    models = [
+        {
+            "model_id": "mod-1",
+            "provider_id": "prov-1",
+            "model_name": "deepseek-chat",
+            "label": "DeepSeek Chat",
+            "enabled": True,
+            "is_default": True,
+        }
+    ]
+
+    page = LlmPage(context)
+    page.show()
+    page.apply_data({"providers": providers, "models": models})
+    app.processEvents()
+    assert not page.overlay.isVisibleTo(page)
+
+    # 单模型测试：异步触发并展示遮罩。
+    page._on_model_action("test", "mod-1")
+    app.processEvents()
+    assert len(pending) == 1
+    assert page.overlay.isVisibleTo(page)
+
+    _, model_test_ok, _ = pending[0]
+    model_test_ok({"ok": True, "message": "测试通过"})  # type: ignore[operator]
+    app.processEvents()
+    assert not page.overlay.isVisibleTo(page)
+
+    # 供应商连通测试：按钮与遮罩同时进入 loading，失败回调同样恢复状态。
+    page.test_provider()
+    app.processEvents()
+    assert len(pending) == 2
+    assert page.test_conn_btn.is_loading()
+    assert page.overlay.isVisibleTo(page)
+
+    _, _, provider_test_fail = pending[1]
+    provider_test_fail("请求超时")  # type: ignore[operator]
+    app.processEvents()
+    assert not page.test_conn_btn.is_loading()
+    assert not page.overlay.isVisibleTo(page)
+
+    page.deleteLater()
+    context.close()
+    app.processEvents()
+
+
+def test_exchange_test_connection_overlay_survives_background_refresh() -> None:
+    """交易所测试连接期间收到自动刷新返回，不得提前隐藏遮罩，测试完成后才恢复。"""
+    from astra_trade.desktop.viewmodels.context import DesktopContext
+    from astra_trade.desktop.views.exchange import ExchangePage
+
+    app = _app()
+    context = DesktopContext()
+    pending: list[tuple[object, object, object]] = []
+    context.fetch_async = lambda fetcher, ok, err: pending.append((fetcher, ok, err))  # type: ignore[method-assign]
+
+    page = ExchangePage(context)
+    page.show()
+    page.apply_data({"exchanges": _EXCHANGES, "accounts": _ACCOUNTS, "account": {}, "fetched_at_ms": 1_000})
+    app.processEvents()
+
+    page.refresh()
+    page.test_connection()
+    app.processEvents()
+    assert len(pending) == 2
+    assert page.test_button.is_loading()
+    assert page.overlay.isVisibleTo(page)
+
+    # 在途自动刷新先结束：测试连接仍在运行，遮罩必须保持可见。
+    _, refresh_ok, _ = pending[0]
+    refresh_ok({"exchanges": _EXCHANGES, "accounts": _ACCOUNTS, "account": {}, "fetched_at_ms": 1_500})  # type: ignore[operator]
+    app.processEvents()
+    assert page.test_button.is_loading()
+    assert page.overlay.isVisibleTo(page)
+
+    # 测试连接完成后，按钮与遮罩一起恢复。
+    _, test_ok, _ = pending[1]
+    test_ok({"ok": True, "equity": "1000", "available": "1000"})  # type: ignore[operator]
+    app.processEvents()
+    assert not page.test_button.is_loading()
+    assert not page.overlay.isVisibleTo(page)
+
+    page.deleteLater()
+    context.close()
+    app.processEvents()
+
+
+def test_trading_cancel_and_close_run_async_with_loading(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """交易管理撤单与平仓均走异步请求并展示/收起 LoadingOverlay。"""
+    from astra_trade.desktop.viewmodels.context import DesktopContext
+    from astra_trade.desktop.views.trading import TradingPage
+
+    app = _app()
+    context = DesktopContext()
+    context.account_id = 1
+    pending: list[tuple[object, object, object]] = []
+    context.fetch_async = lambda fetcher, ok, err: pending.append((fetcher, ok, err))  # type: ignore[method-assign]
+    monkeypatch.setattr("astra_trade.desktop.views.trading.confirm", lambda *args, **kwargs: True)
+    errors: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        "astra_trade.desktop.views.trading.error",
+        lambda _parent, title, message, **_kwargs: errors.append((title, message)),
+    )
+
+    page = TradingPage(context)
+    page.show()
+    app.processEvents()
+    assert not page.overlay.isVisibleTo(page)
+
+    page._cancel_order("ord-1")
+    app.processEvents()
+    assert len(pending) == 1
+    assert page.overlay.isVisibleTo(page)
+
+    _, cancel_ok, _ = pending[0]
+    cancel_ok({"status": "canceled"})  # type: ignore[operator]
+    app.processEvents()
+    assert not page.overlay.isVisibleTo(page)
+    assert len(pending) == 2  # 成功后触发 force refresh
+
+    page._close_position("BTC-USDT", "long", "1")
+    app.processEvents()
+    assert len(pending) == 3
+    assert page.overlay.isVisibleTo(page)
+
+    _, _, close_fail = pending[2]
+    close_fail("交易所超时")  # type: ignore[operator]
+    app.processEvents()
+    assert not page.overlay.isVisibleTo(page)
 
     page.deleteLater()
     context.close()

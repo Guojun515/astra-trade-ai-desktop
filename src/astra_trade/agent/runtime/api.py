@@ -11,7 +11,7 @@ from typing import Any
 
 import httpx
 import structlog
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException, Query
 
 from astra_trade import __version__
 from astra_trade.agent.config import (
@@ -73,9 +73,9 @@ class AgentRuntime:
         self._backend: RemoteToolBackend | None = None
 
     async def start(self) -> None:
-        """加载 SQLite 配置并启动周期分析任务。"""
+        """加载 SQLite 配置；仅当启用自动调度时启动周期分析任务。"""
         await self._configure()
-        if self.service is None:
+        if self.service is None or not self.enabled:
             return
         self._stop_event.clear()
         self._task = asyncio.create_task(self._loop())
@@ -181,10 +181,9 @@ class AgentRuntime:
         )
         self.enabled = bool(config.enabled)
         self.uses_langgraph = workflow.uses_langgraph
-        self.service = (
-            AgentService(self.repository, backend, workflow, on_call=self._on_cycle)
-            if self.enabled
-            else None
+        # 无论自动调度是否开启，只要模型可用即构造 service，以支持手动「立即分析」。
+        self.service = AgentService(
+            self.repository, backend, workflow, on_call=self._on_cycle
         )
 
     async def _resolve_account_scope(self) -> dict[str, Any]:
@@ -245,7 +244,10 @@ class AgentRuntime:
     async def run_once(self) -> AgentRunResult:
         """立即运行一次分析。"""
         if self.service is None:
-            reason = self.configuration_error or "Agent 未启用或未配置可用模型"
+            reason = (
+                self.configuration_error
+                or "未配置可用模型，请先在「模型配置」中添加供应商与模型"
+            )
             raise RuntimeError(reason)
         account_scope = await self._resolve_account_scope()
         result = await self.service.run_cycle(
@@ -371,14 +373,39 @@ def create_agent_app(runtime: AgentRuntime, token: str) -> FastAPI:
         return runtime.status()
 
     @app.get("/api/decisions", dependencies=[Depends(require_token)])
-    async def decisions() -> list[dict[str, Any]]:
-        """决策记录。"""
-        return await runtime.repository.list_decisions(limit=100)
+    async def decisions(
+        limit: int = Query(default=100, ge=1, le=500),
+        before_ms: int | None = Query(default=None),
+        before_id: int | None = Query(default=None),
+        since_ms: int | None = Query(default=None),
+        symbol: str | None = Query(default=None),
+        action: str | None = Query(default=None),
+    ) -> list[dict[str, Any]]:
+        """决策记录（支持游标分页与筛选）。"""
+        return await runtime.repository.list_decisions(
+            limit=limit,
+            before_ms=before_ms,
+            before_id=before_id,
+            since_ms=since_ms,
+            symbol=symbol,
+            action=action,
+        )
 
     @app.get("/api/tool-calls", dependencies=[Depends(require_token)])
-    async def tool_calls() -> list[dict[str, Any]]:
-        """工具调用记录。"""
-        return await runtime.repository.list_tool_calls(limit=200)
+    async def tool_calls(
+        limit: int = Query(default=200, ge=1, le=1000),
+        execution_ids: str | None = Query(default=None),
+    ) -> list[dict[str, Any]]:
+        """工具调用记录（支持按运行 ID 批量筛选）。"""
+        id_list = (
+            [item.strip() for item in execution_ids.split(",") if item.strip()]
+            if execution_ids is not None
+            else None
+        )
+        return await runtime.repository.list_tool_calls(
+            limit=limit,
+            execution_ids=id_list,
+        )
 
     return app
 

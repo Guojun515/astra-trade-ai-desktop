@@ -1,4 +1,4 @@
-"""风控管理页面：双栏配置 + 危险操作条 + 风控事件表。"""
+"""风控配置页面：全局风控与币种覆盖双页签布局。"""
 
 from __future__ import annotations
 
@@ -13,6 +13,8 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSizePolicy,
     QSpinBox,
+    QStackedWidget,
+    QVBoxLayout,
     QWidget,
 )
 
@@ -20,13 +22,8 @@ from astra_trade.common.time import utc_now_ms
 from astra_trade.desktop.services.api_client import SupervisorApiClient
 from astra_trade.desktop.theme.tokens import ThemeTokens
 from astra_trade.desktop.viewmodels.context import DesktopContext
-from astra_trade.desktop.viewmodels.formatting import decimal_text, time_text
-from astra_trade.desktop.viewmodels.labels import (
-    RECORD_STATUS,
-    RECORD_TYPE,
-    RISK_TAKE_PROFIT_MODE,
-    code_label,
-)
+from astra_trade.desktop.viewmodels.formatting import decimal_text
+from astra_trade.desktop.viewmodels.labels import RISK_TAKE_PROFIT_MODE
 from astra_trade.desktop.views.base import BasePage
 from astra_trade.desktop.views.risk_override_dialog import RiskOverrideDialog
 from astra_trade.desktop.widgets.alert_banner import AlertBanner
@@ -47,11 +44,10 @@ from astra_trade.desktop.widgets.forms import (
 )
 from astra_trade.desktop.widgets.inline_actions import InlineAction, InlineActionsCell
 from astra_trade.desktop.widgets.panel import Panel
-from astra_trade.desktop.widgets.segmented_control import SegmentedControl
 from astra_trade.desktop.widgets.status_badge import StatusBadge
 from astra_trade.desktop.widgets.toast import show_toast
+from astra_trade.desktop.widgets.underline_tabs import UnderlineTabs
 
-_STOP_TYPES = {"stop_trigger", "early_stop"}
 # 置信度是模型自评的把握程度，需要在界面上说清楚它不是胜率或系统测算的风险值。
 _REVERSE_CONFIDENCE_HINT = (
     "置信度是 AI 对「现在反手」这一判断的自评把握（0~1），由模型自己给出，"
@@ -70,21 +66,21 @@ def _expanding(control: QWidget) -> QWidget:
 
 
 def _risk_take_profit_mode(value: object) -> str:
-    """风控管理只允许 MANUAL / AGENT，旧版 NONE 回填为 AGENT。"""
+    """风控配置只允许 MANUAL / AGENT，旧版 NONE 回填为 AGENT。"""
     mode = str(value or "").upper()
     return mode if mode in {"MANUAL", "AGENT"} else "AGENT"
 
 
 class RiskPage(BasePage):
-    """系统限额、ATR、止盈模式与全局停止。"""
+    """系统限额、ATR、止盈模式、AI 反向研判与币种覆盖。"""
 
     requires_account = True
 
     def __init__(self, context: DesktopContext, parent: QWidget | None = None) -> None:
         """创建页面。"""
         super().__init__(
-            "风控管理",
-            "系统级限额、强制止损与全局交易开关，一屏完成配置。",
+            "风控配置",
+            "系统级限额、强制止损与币种覆盖；风控拦截与止损日志已迁至审计中心。",
             context,
             parent,
         )
@@ -92,7 +88,6 @@ class RiskPage(BasePage):
         self._last_config: dict[str, Any] = {}
         self._overrides: dict[str, dict[str, Any]] = {}
         self._global_stop = False
-        self._record_rows: list[dict[str, Any]] = []
         # 表单存在未保存修改；自动刷新不得回填表单。
         self._dirty = False
         # 正在把配置写回表单，期间控件信号不算用户编辑。
@@ -100,6 +95,11 @@ class RiskPage(BasePage):
         # 最近一次保存时刻；早于它发起的响应可能带着旧配置，直接丢弃。
         self._saved_at_ms = 0
 
+        self.global_stop_state = StatusBadge("全局停止：未知", "warning", self)
+        self.kill_button = QPushButton("全局停止新开仓", self)
+        self.kill_button.setObjectName("Danger")
+        self.kill_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.kill_button.clicked.connect(self.toggle_kill_switch)
         reset = QPushButton("重置", self)
         reset.setObjectName("Ghost")
         reset.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -107,18 +107,34 @@ class RiskPage(BasePage):
         save = QPushButton("保存风控配置", self)
         save.setObjectName("Primary")
         save.setFixedWidth(150)
+        save.setCursor(Qt.CursorShape.PointingHandCursor)
         save.clicked.connect(self.save)
+        self.add_header_action(self.global_stop_state)
+        self.add_header_action(self.kill_button)
         self.add_header_action(reset)
         self.add_header_action(save)
 
-        # 左卡：仓位与限额 --------------------------------------------------
+        # 页内一级下划线页签：全局风控 / 币种覆盖 -------------------------
+        self.tabs = UnderlineTabs(["全局风控", "币种覆盖"], self)
+        self.tab_stack = QStackedWidget(self)
+        self.tabs.changed.connect(self._on_tab_changed)
+        self.content.addWidget(self.tabs)
+        self.content.addWidget(self.tab_stack, 1)
+
+        # Tab 1: 全局风控 --------------------------------------------------
+        global_tab = QWidget(self.tab_stack)
+        global_layout = QVBoxLayout(global_tab)
+        global_layout.setContentsMargins(0, 8, 0, 0)
+        global_layout.setSpacing(14)
+
+        # 左卡：仓位与限额
         self.params_panel = Panel(
             "仓位与限额",
             "单笔上限按名义金额（保证金 × 杠杆）计算，修改会立即影响后续下单。",
-            self,
+            global_tab,
         )
-        self.enable_trading = ToggleSwitch(tokens, self)
-        self.enable_state = StatusBadge("已启用", "success", self)
+        self.enable_trading = ToggleSwitch(tokens, self.params_panel)
+        self.enable_state = StatusBadge("已启用", "success", self.params_panel)
         self.enable_trading.toggled.connect(self._sync_enable_state)
         self.params_panel.add_widget(
             SwitchRow(
@@ -126,10 +142,10 @@ class RiskPage(BasePage):
                 "关闭后拒绝所有新开仓；持仓管理、止损与平仓不受影响。",
                 self.enable_trading,
                 trailing=self.enable_state,
-                parent=self,
+                parent=self.params_panel,
             )
         )
-        self.max_leverage = QSpinBox(self)
+        self.max_leverage = QSpinBox(self.params_panel)
         self.max_leverage.setRange(1, 125)
         self.max_leverage.setValue(10)
         self.max_leverage.setSuffix(" x")
@@ -153,19 +169,19 @@ class RiskPage(BasePage):
             ("单策略最大名义仓位", self.max_position_amount, "策略预算统一取此值"),
         ):
             self.params_panel.add_widget(
-                Field(label, _expanding(control), width=0, hint=hint, parent=self)
+                Field(label, _expanding(control), width=0, hint=hint, parent=self.params_panel)
             )
-        self.status = QLabel("修改后保存立即生效", self)
+        self.status = QLabel("修改后保存立即生效", self.params_panel)
         self.status.setObjectName("Muted")
         self.params_panel.add_widget(self.status)
 
-        # 右卡：止损与止盈 --------------------------------------------------
+        # 右卡：止损与止盈
         self.stop_panel = Panel(
             "止损与止盈",
             "ATR 止损参数与止盈模式。",
-            self,
+            global_tab,
         )
-        self.stop_loss_enabled = ToggleSwitch(tokens, self)
+        self.stop_loss_enabled = ToggleSwitch(tokens, self.stop_panel)
         self.stop_loss_enabled.setChecked(True)
         self.stop_loss_enabled.setEnabled(False)
         self.stop_loss_enabled.hide()
@@ -177,32 +193,32 @@ class RiskPage(BasePage):
                 trailing=StatusBadge("强制开启", "success", self.stop_panel),
             )
         )
-        atr = FieldGrid(columns=3, parent=self)
-        self.atr_timeframe = ComboBox(self)
+        atr = FieldGrid(columns=3, parent=self.stop_panel)
+        self.atr_timeframe = ComboBox(self.stop_panel)
         self.atr_timeframe.addItems(["15m", "1h", "4h"])
         self.atr_timeframe.setCurrentText("1h")
-        self.atr_period = QSpinBox(self)
+        self.atr_period = QSpinBox(self.stop_panel)
         self.atr_period.setRange(2, 200)
         self.atr_period.setValue(14)
         self.atr_period.setSuffix(" 根")
-        self.atr_multiplier = QDoubleSpinBox(self)
+        self.atr_multiplier = QDoubleSpinBox(self.stop_panel)
         self.atr_multiplier.setRange(0.1, 20)
         self.atr_multiplier.setDecimals(2)
         self.atr_multiplier.setSingleStep(0.1)
         self.atr_multiplier.setValue(2.0)
         self.atr_multiplier.setSuffix(" ×")
-        atr.add(Field("ATR 周期", _expanding(self.atr_timeframe), width=0, parent=self))
-        atr.add(Field("ATR 根数", _expanding(self.atr_period), width=0, parent=self))
-        atr.add(Field("ATR 倍数", _expanding(self.atr_multiplier), width=0, parent=self))
+        atr.add(Field("ATR 周期", _expanding(self.atr_timeframe), width=0, parent=self.stop_panel))
+        atr.add(Field("ATR 根数", _expanding(self.atr_period), width=0, parent=self.stop_panel))
+        atr.add(Field("ATR 倍数", _expanding(self.atr_multiplier), width=0, parent=self.stop_panel))
         self.stop_panel.add_widget(atr)
 
-        take_profit = FieldGrid(columns=2, parent=self)
-        self.take_profit_mode = ComboBox(self)
+        take_profit = FieldGrid(columns=2, parent=self.stop_panel)
+        self.take_profit_mode = ComboBox(self.stop_panel)
         fill_mapping(self.take_profit_mode, RISK_TAKE_PROFIT_MODE)
         self.take_profit = self._amount_box(minimum=0.0)
         self.take_profit.setSuffix(" USDT")
         self.take_profit_field = Field(
-            "固定止盈距离", _expanding(self.take_profit), width=0, parent=self
+            "固定止盈距离", _expanding(self.take_profit), width=0, parent=self.stop_panel
         )
         take_profit.add(
             Field(
@@ -210,7 +226,7 @@ class RiskPage(BasePage):
                 _expanding(self.take_profit_mode),
                 hint="Agent 策略继承此模式；固定距离需填写下方数值",
                 width=0,
-                parent=self,
+                parent=self.stop_panel,
             )
         )
         take_profit.add(self.take_profit_field)
@@ -222,16 +238,16 @@ class RiskPage(BasePage):
         top.setSpacing(14)
         top.addWidget(self.params_panel, 1)
         top.addWidget(self.stop_panel, 1)
-        self.content.addLayout(top)
+        global_layout.addLayout(top)
 
-        # AI 反向研判 --------------------------------------------------------
+        # AI 反向研判
         self.reverse_panel = Panel(
             "AI 反向研判",
             "AI 平仓后是否允许再研判一次并反手开反向单；反手单仍需通过风控预检与强制止损。",
-            self,
+            global_tab,
         )
-        self.reverse_probe_enabled = ToggleSwitch(tokens, self)
-        self.reverse_state = StatusBadge("已关闭", "warning", self)
+        self.reverse_probe_enabled = ToggleSwitch(tokens, self.reverse_panel)
+        self.reverse_state = StatusBadge("已关闭", "warning", self.reverse_panel)
         self.reverse_probe_enabled.toggled.connect(self._sync_reverse_state)
         self.reverse_panel.add_widget(
             SwitchRow(
@@ -239,17 +255,17 @@ class RiskPage(BasePage):
                 "开启后，AI 平掉多单会再研判一次是否反手做空（平空则反手做多）；关闭则只平仓。",
                 self.reverse_probe_enabled,
                 trailing=self.reverse_state,
-                parent=self,
+                parent=self.reverse_panel,
             )
         )
-        reverse_grid = FieldGrid(columns=2, parent=self)
-        self.reverse_min_confidence = QDoubleSpinBox(self)
+        reverse_grid = FieldGrid(columns=2, parent=self.reverse_panel)
+        self.reverse_min_confidence = QDoubleSpinBox(self.reverse_panel)
         self.reverse_min_confidence.setRange(0.0, 1.0)
         self.reverse_min_confidence.setDecimals(2)
         self.reverse_min_confidence.setSingleStep(0.05)
         self.reverse_min_confidence.setValue(0.6)
         self.reverse_min_confidence.setToolTip(_REVERSE_CONFIDENCE_HINT)
-        self.reverse_cooldown_minutes = QSpinBox(self)
+        self.reverse_cooldown_minutes = QSpinBox(self.reverse_panel)
         self.reverse_cooldown_minutes.setRange(0, 1440)
         self.reverse_cooldown_minutes.setValue(15)
         self.reverse_cooldown_minutes.setSuffix(" 分钟")
@@ -259,7 +275,7 @@ class RiskPage(BasePage):
                 _expanding(self.reverse_min_confidence),
                 width=0,
                 hint=_REVERSE_CONFIDENCE_HINT,
-                parent=self,
+                parent=self.reverse_panel,
             )
         )
         reverse_grid.add(
@@ -268,19 +284,26 @@ class RiskPage(BasePage):
                 _expanding(self.reverse_cooldown_minutes),
                 width=0,
                 hint="同一交易对两次反手的最小间隔；0 表示不冷却",
-                parent=self,
+                parent=self.reverse_panel,
             )
         )
         self.reverse_panel.add_widget(reverse_grid)
-        self.content.addWidget(self.reverse_panel)
+        global_layout.addWidget(self.reverse_panel)
+        global_layout.addStretch(1)
 
-        # 币种覆盖 ----------------------------------------------------------
+        # Tab 2: 币种覆盖 --------------------------------------------------
+        override_tab = QWidget(self.tab_stack)
+        override_layout = QVBoxLayout(override_tab)
+        override_layout.setContentsMargins(0, 8, 0, 0)
+        override_layout.setSpacing(14)
+
         self.override_panel = Panel(
             "币种风控覆盖",
             "按币种覆盖账户默认的单笔/仓位上限、ATR 与止盈距离；留空即继承账户默认。",
-            self,
+            override_tab,
         )
         add_override = QPushButton("+ 新增覆盖", self.override_panel)
+        add_override.setObjectName("Primary")
         add_override.setCursor(Qt.CursorShape.PointingHandCursor)
         add_override.clicked.connect(self.add_override)
         self.override_panel.add_header_action(add_override)
@@ -295,53 +318,23 @@ class RiskPage(BasePage):
             ],
             self.override_panel,
             sortable=False,
-            row_height=32,
+            row_height=42,
         )
         self.overrides.set_empty_state("暂无币种覆盖", "所有币种沿用账户默认风控参数")
-        self.overrides.setMinimumHeight(150)
-        self.overrides.setMaximumHeight(220)
         self.override_panel.add_widget(self.overrides, 1)
-        self.content.addWidget(self.override_panel)
+        override_layout.addWidget(self.override_panel, 1)
 
-        # 危险操作条 --------------------------------------------------------
-        self.danger_panel = Panel(
-            "危险操作",
-            "全局停止只拦截新开仓；撤单、减仓、止损和平仓仍可用。",
-            self,
-            tone="danger",
-        )
-        self.global_stop_state = StatusBadge("全局停止：未知", "warning", self)
-        self.kill_button = QPushButton("全局停止新开仓", self)
-        self.kill_button.setObjectName("Danger")
-        self.kill_button.clicked.connect(self.toggle_kill_switch)
-        self.danger_panel.add_header_action(self.global_stop_state)
-        self.danger_panel.add_header_action(self.kill_button)
-        self.content.addWidget(self.danger_panel)
-
-        # 风控事件 ----------------------------------------------------------
-        self.records_panel = Panel("风控事件", "拒单、止损与风控拦截记录", self)
-        self.record_filter = SegmentedControl(["全部", "拒单", "止损"], self.records_panel)
-        self.record_filter.changed.connect(lambda _value: self._apply_record_filter())
-        self.records_panel.add_header_action(self.record_filter)
-        self.records = DataTable(
-            [
-                Column("时间", resize=QHeaderView.ResizeMode.Fixed, width=150),
-                Column("类型", resize=QHeaderView.ResizeMode.Fixed, width=110),
-                Column("状态", resize=QHeaderView.ResizeMode.Fixed, width=90),
-                Column("策略", resize=QHeaderView.ResizeMode.Fixed, width=150),
-                Column("交易对", resize=QHeaderView.ResizeMode.Fixed, width=110),
-                Column("原因"),
-            ],
-            self,
-        )
-        self.records.set_empty_state("暂无风控事件", "拒单与止损触发后会记录在这里")
-        self.records_panel.add_widget(self.records, 1)
-        self.content.addWidget(self.records_panel, 1)
+        self.tab_stack.addWidget(global_tab)
+        self.tab_stack.addWidget(override_tab)
 
         context.theme.add_listener(self._apply_theme)
         self._sync_enable_state(self.enable_trading.isChecked())
         self._sync_take_profit()
         self._connect_dirty_signals()
+
+    def _on_tab_changed(self, name: str) -> None:
+        """切换全局风控与币种覆盖页签。"""
+        self.tab_stack.setCurrentIndex(0 if name == "全局风控" else 1)
 
     def _connect_dirty_signals(self) -> None:
         """把可编辑控件的变更信号接到未保存标记上。"""
@@ -432,7 +425,7 @@ class RiskPage(BasePage):
             error(self, "保存失败", self.context.last_error_exc or self.context.last_error)
             return
         show_toast(self, f"{target} 风控覆盖已保存", self.context.theme.tokens, level="success")
-        self.refresh()
+        self.refresh(force=True)
 
     def _on_override_action(self, key: str) -> None:
         """分发覆盖表行内操作。"""
@@ -453,7 +446,7 @@ class RiskPage(BasePage):
             error(self, "清除失败", self.context.last_error_exc or self.context.last_error)
             return
         show_toast(self, f"{symbol} 已恢复账户默认", self.context.theme.tokens, level="success")
-        self.refresh()
+        self.refresh(force=True)
 
     def _render_overrides(self, overrides: dict[str, Any]) -> None:
         """渲染币种覆盖表；未覆盖字段显示继承值。"""
@@ -491,22 +484,20 @@ class RiskPage(BasePage):
         """切换账户后丢弃上一账户的快照与未保存标记，避免回填到错误的账户。"""
         self._last_config = {}
         self._overrides = {}
-        self._record_rows = []
         self._dirty = False
         self._saved_at_ms = 0
         self.status.setText("修改后保存立即生效")
 
     def fetch_data(self, client: SupervisorApiClient) -> Any:
-        """后台读取当前账户的风控配置与记录。
+        """后台读取当前账户的风控配置。
 
         Returns:
-            含配置、记录与请求发起时刻的字典；发起时刻用于丢弃保存前的过期响应。
+            含配置与请求发起时刻的字典；发起时刻用于丢弃保存前的过期响应。
         """
         account_args = self.account_args()
         started_ms = utc_now_ms()
         return {
             "config": client.risk_config(**account_args),
-            "records": client.risk_records(200, **account_args),
             "fetched_at_ms": started_ms,
         }
 
@@ -533,31 +524,6 @@ class RiskPage(BasePage):
             self._render_overrides(overrides if isinstance(overrides, dict) else {})
         elif not config:
             self._render_overrides({})
-        records = data.get("records") if isinstance(data.get("records"), list) else []
-        self._record_rows = [item for item in records if isinstance(item, dict)]
-        self._apply_record_filter()
-
-    def _apply_record_filter(self) -> None:
-        """按分段筛选渲染风控事件表。"""
-        mode = self.record_filter.current
-        rows = self._record_rows
-        if mode == "拒单":
-            rows = [item for item in rows if str(item.get("record_type")) == "check"]
-        elif mode == "止损":
-            rows = [item for item in rows if str(item.get("record_type")) in _STOP_TYPES]
-        self.records.set_rows(
-            [
-                [
-                    time_text(item.get("created_at_ms")),
-                    code_label(RECORD_TYPE, item.get("record_type")),
-                    code_label(RECORD_STATUS, item.get("status")),
-                    item.get("strategy_id") or "",
-                    item.get("symbol") or "",
-                    item.get("reason") or "",
-                ]
-                for item in rows
-            ]
-        )
 
     def _apply_config(self, config: dict[str, Any]) -> None:
         """把配置值写入表单；回填期间不触发未保存标记。"""
@@ -643,7 +609,7 @@ class RiskPage(BasePage):
         self._saved_at_ms = utc_now_ms()
         self.status.setText("已保存，正在刷新…")
         show_toast(self, "风控配置已保存", self.context.theme.tokens, level="success")
-        self.refresh()
+        self.refresh(force=True)
 
     def toggle_kill_switch(self) -> None:
         """切换全局停止。"""
@@ -665,7 +631,7 @@ class RiskPage(BasePage):
             self.context.theme.tokens,
             level="success",
         )
-        self.refresh()
+        self.refresh(force=True)
 
 
 def _override_amount(item: dict[str, Any], key: str, default: dict[str, Any]) -> str:

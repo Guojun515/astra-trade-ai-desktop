@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
-from sqlalchemy import func, literal, or_, select
+from sqlalchemy import and_, func, literal, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from astra_trade.common.ids import new_id
@@ -444,20 +444,69 @@ class AgentRepository:
             row.strategy_id = strategy_id
             await session.commit()
 
-    async def list_decisions(self, *, limit: int = 100) -> list[dict[str, Any]]:
-        """按时间倒序列出 AI 决策。"""
-        async with self._session_factory() as session:
-            rows = await session.scalars(
-                select(AgentDecision).order_by(AgentDecision.created_at_ms.desc()).limit(limit)
+    async def list_decisions(
+        self,
+        *,
+        limit: int = 100,
+        before_ms: int | None = None,
+        before_id: int | None = None,
+        since_ms: int | None = None,
+        symbol: str | None = None,
+        action: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """按时间倒序分页列出 AI 决策，支持游标与多维筛选。"""
+        safe_limit = max(1, min(int(limit), 500))
+        statement = select(AgentDecision).order_by(
+            AgentDecision.created_at_ms.desc(), AgentDecision.id.desc()
+        )
+        if before_ms is not None:
+            if before_id is not None:
+                statement = statement.where(
+                    or_(
+                        AgentDecision.created_at_ms < before_ms,
+                        and_(
+                            AgentDecision.created_at_ms == before_ms,
+                            AgentDecision.id < before_id,
+                        ),
+                    )
+                )
+            else:
+                statement = statement.where(AgentDecision.created_at_ms < before_ms)
+        if since_ms is not None:
+            statement = statement.where(AgentDecision.created_at_ms >= since_ms)
+        cleaned_symbol = (symbol or "").strip().upper()
+        if cleaned_symbol:
+            statement = statement.where(AgentDecision.symbol == cleaned_symbol)
+        cleaned_action = (action or "").strip().lower()
+        if cleaned_action in {"trade_only", "__trade__"}:
+            statement = statement.where(
+                AgentDecision.action != "hold",
+                AgentDecision.action != "",
             )
+        elif cleaned_action:
+            statement = statement.where(AgentDecision.action == cleaned_action)
+        async with self._session_factory() as session:
+            rows = await session.scalars(statement.limit(safe_limit))
             return [_decision_dict(row) for row in rows]
 
-    async def list_tool_calls(self, *, limit: int = 200) -> list[dict[str, Any]]:
-        """按时间倒序列出工具调用。"""
+    async def list_tool_calls(
+        self,
+        *,
+        limit: int = 200,
+        execution_ids: Sequence[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        """按时间倒序列出工具调用；可按运行 ID 批量精确查询。"""
+        safe_limit = max(1, min(int(limit), 1000))
+        statement = select(AgentToolCall).order_by(
+            AgentToolCall.created_at_ms.desc(), AgentToolCall.id.desc()
+        )
+        if execution_ids is not None:
+            cleaned_ids = [str(item).strip() for item in execution_ids if str(item).strip()]
+            if not cleaned_ids:
+                return []
+            statement = statement.where(AgentToolCall.execution_id.in_(cleaned_ids))
         async with self._session_factory() as session:
-            rows = await session.scalars(
-                select(AgentToolCall).order_by(AgentToolCall.created_at_ms.desc()).limit(limit)
-            )
+            rows = await session.scalars(statement.limit(safe_limit))
             return [
                 {
                     "call_id": row.call_id,
@@ -505,6 +554,7 @@ def _model_call_dict(row: AgentModelCall) -> dict[str, Any]:
 def _decision_dict(row: AgentDecision) -> dict[str, Any]:
     """序列化单条 AI 决策。"""
     return {
+        "id": row.id,
         "decision_id": row.decision_id,
         "execution_id": row.execution_id,
         "exchange_id": row.exchange_id,
