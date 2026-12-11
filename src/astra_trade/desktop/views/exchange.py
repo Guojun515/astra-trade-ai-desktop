@@ -318,7 +318,7 @@ class ExchangePage(BasePage):
         self.demo_mode_hint.hide()
         self.config_card.add_widget(self.demo_mode_hint)
 
-        # 币种管理：紧凑胶囊标签区，不再使用占高的大列表。
+        # 交易对管理：紧凑胶囊标签区，不再使用占高的大列表。
         self.symbol_input = QLineEdit(self.config_card)
         self.symbol_input.setPlaceholderText("输入合约代码，如 BTC-USDT")
         self.symbol_input.setClearButtonEnabled(True)
@@ -326,8 +326,8 @@ class ExchangePage(BasePage):
         add_symbol = QPushButton("添加", self.config_card)
         add_symbol.setCursor(Qt.CursorShape.PointingHandCursor)
         add_symbol.clicked.connect(lambda: self._add_symbol(self.symbol_input.text()))
-        self.symbol_tags = TagInput(self.config_card, empty_text="暂无币种，请添加", max_height=68)
-        self.symbol_tags.setToolTip("Agent、行情中心与策略表单仅展示这里配置的币种")
+        self.symbol_tags = TagInput(self.config_card, empty_text="暂无交易对，请添加", max_height=68)
+        self.symbol_tags.setToolTip("Agent、行情中心与策略表单仅展示这里配置的交易对")
         self.symbol_tags.changed.connect(self._on_symbol_changed)
         symbol_editor = QWidget(self.config_card)
         symbol_layout = QVBoxLayout(symbol_editor)
@@ -341,13 +341,13 @@ class ExchangePage(BasePage):
         symbol_row.addWidget(add_symbol)
         symbol_layout.addLayout(symbol_row)
         self.symbol_hint = QLabel(
-            "至少保留一个币种；保存后 Agent、市场和策略统一使用。", self.config_card
+            "至少保留一个交易对；保存后 Agent、市场和策略统一使用。", self.config_card
         )
         self.symbol_hint.setObjectName("Muted")
         self.symbol_hint.setWordWrap(True)
         symbol_layout.addWidget(self.symbol_hint)
         self.config_card.add_widget(
-            Field("币种管理", symbol_editor, width=0, parent=self.config_card)
+            Field("交易对管理", symbol_editor, width=0, parent=self.config_card)
         )
 
         # 高级限频与重试：默认折叠，展开后 4 列两行排完。
@@ -772,17 +772,17 @@ class ExchangePage(BasePage):
     def _on_symbol_changed(self) -> None:
         """胶囊增加或删除后标记待保存。"""
         self._mark_dirty()
-        self.symbol_hint.setText("币种已调整，保存配置后生效")
+        self.symbol_hint.setText("交易对已调整，保存配置后生效")
 
     def _add_symbol(self, text: str) -> None:
-        """添加一个可选币种，自动大写并去重。"""
+        """添加一个可选交易对，自动大写并去重。"""
         try:
             symbol = normalize_symbol(text)
         except ValueError as exc:
             self.symbol_hint.setText(str(exc))
             return
         if symbol in self.symbol_tags.values():
-            self.symbol_hint.setText(f"{symbol} 已在币种列表中")
+            self.symbol_hint.setText(f"{symbol} 已在交易对列表中")
             self.symbol_input.clear()
             return
         self.symbol_tags.add_value(symbol)
@@ -791,7 +791,7 @@ class ExchangePage(BasePage):
         self.symbol_hint.setText(f"已添加 {symbol}，保存配置后生效")
 
     def _symbol_values(self) -> list[str]:
-        """读取当前币种列表。"""
+        """读取当前交易对列表。"""
         return self.symbol_tags.values()
 
     def _render_accounts(self) -> None:
@@ -1268,7 +1268,7 @@ class ExchangePage(BasePage):
         symbols = self._symbol_values()
         if not symbols:
             self.config_card.set_expanded(True)
-            self.symbol_hint.setText("请至少保留一个币种")
+            self.symbol_hint.setText("请至少保留一个交易对")
             return
         payload: dict[str, Any] = {
             "exchange_id": int(item.get("exchange_id") or 0),

@@ -103,7 +103,7 @@ class AccountLeverageDialog(QDialog):
 
         self.table = DataTable(
             [
-                Column("币种", resize=QHeaderView.ResizeMode.Fixed, width=160),
+                Column("交易对", resize=QHeaderView.ResizeMode.Fixed, width=160),
                 Column("交易所当前", resize=QHeaderView.ResizeMode.Fixed, width=110),
                 Column("期望杠杆", resize=QHeaderView.ResizeMode.Fixed, width=120),
                 Column("状态"),
@@ -130,7 +130,7 @@ class AccountLeverageDialog(QDialog):
         footer.addWidget(self.save_button)
         footer.addWidget(self.sync_button)
         layout.addLayout(footer)
-        # 按钮创建后再渲染，空币种时需要禁用保存/同步。
+        # 按钮创建后再渲染，空交易对时需要禁用保存/同步。
         self._render_rows()
 
     # ------------------------------------------------------------------ 数据
@@ -158,7 +158,7 @@ class AccountLeverageDialog(QDialog):
         return self._payload.get("trading_enabled") is False
 
     def _render_rows(self) -> None:
-        """渲染币种行并在「期望杠杆」列嵌入输入框。"""
+        """渲染交易对行并在「期望杠杆」列嵌入输入框。"""
         raw_items = self._payload.get("items")
         if isinstance(raw_items, list):
             items = [item for item in raw_items if isinstance(item, dict)]
@@ -188,10 +188,10 @@ class AccountLeverageDialog(QDialog):
             if status_item is not None:
                 status_item.setToolTip(str(item.get("sync_message") or ""))
         if not rows:
-            self.table.set_empty_state("暂无币种", "先在交易所配置里添加币种，再回来设置杠杆")
+            self.table.set_empty_state("暂无交易对", "先在交易所配置里添加交易对，再回来设置杠杆")
             self.save_button.setEnabled(False)
             self.sync_button.setEnabled(False)
-            self.refresh_hint.setText("暂无币种可读取")
+            self.refresh_hint.setText("暂无交易对可读取")
 
     def apply_actuals(self, payload: dict[str, Any]) -> None:
         """后台刷新返回后只更新「交易所当前」列，不重建整张表。"""

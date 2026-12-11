@@ -1,4 +1,4 @@
-"""风控配置页面：全局风控与币种覆盖双页签布局。"""
+"""风控配置页面：全局风控与交易对覆盖双页签布局。"""
 
 from __future__ import annotations
 
@@ -72,7 +72,7 @@ def _risk_take_profit_mode(value: object) -> str:
 
 
 class RiskPage(BasePage):
-    """系统限额、ATR、止盈模式、AI 反向研判与币种覆盖。"""
+    """系统限额、ATR、止盈模式、AI 反向研判与交易对覆盖。"""
 
     requires_account = True
 
@@ -80,7 +80,7 @@ class RiskPage(BasePage):
         """创建页面。"""
         super().__init__(
             "风控配置",
-            "系统级限额、强制止损与币种覆盖；风控拦截与止损日志已迁至审计中心。",
+            "系统级限额、强制止损与交易对覆盖；风控拦截与止损日志已迁至审计中心。",
             context,
             parent,
         )
@@ -114,8 +114,8 @@ class RiskPage(BasePage):
         self.add_header_action(reset)
         self.add_header_action(save)
 
-        # 页内一级下划线页签：全局风控 / 币种覆盖 -------------------------
-        self.tabs = UnderlineTabs(["全局风控", "币种覆盖"], self)
+        # 页内一级下划线页签：全局风控 / 交易对覆盖 -------------------------
+        self.tabs = UnderlineTabs(["全局风控", "交易对覆盖"], self)
         self.tab_stack = QStackedWidget(self)
         self.tabs.changed.connect(self._on_tab_changed)
         self.content.addWidget(self.tabs)
@@ -291,15 +291,15 @@ class RiskPage(BasePage):
         global_layout.addWidget(self.reverse_panel)
         global_layout.addStretch(1)
 
-        # Tab 2: 币种覆盖 --------------------------------------------------
+        # Tab 2: 交易对覆盖 --------------------------------------------------
         override_tab = QWidget(self.tab_stack)
         override_layout = QVBoxLayout(override_tab)
         override_layout.setContentsMargins(0, 8, 0, 0)
         override_layout.setSpacing(14)
 
         self.override_panel = Panel(
-            "币种风控覆盖",
-            "按币种覆盖账户默认的单笔/仓位上限、ATR 与止盈距离；留空即继承账户默认。",
+            "交易对风控覆盖",
+            "按交易对覆盖账户默认的单笔/仓位上限、ATR 与止盈距离；留空即继承账户默认。",
             override_tab,
         )
         add_override = QPushButton("+ 新增覆盖", self.override_panel)
@@ -309,7 +309,7 @@ class RiskPage(BasePage):
         self.override_panel.add_header_action(add_override)
         self.overrides = DataTable(
             [
-                Column("币种", resize=QHeaderView.ResizeMode.Fixed, width=130),
+                Column("交易对", resize=QHeaderView.ResizeMode.Fixed, width=130),
                 Column("单笔上限", resize=QHeaderView.ResizeMode.Fixed, width=140),
                 Column("仓位上限", resize=QHeaderView.ResizeMode.Fixed, width=140),
                 Column("ATR", resize=QHeaderView.ResizeMode.Fixed, width=180),
@@ -320,7 +320,7 @@ class RiskPage(BasePage):
             sortable=False,
             row_height=42,
         )
-        self.overrides.set_empty_state("暂无币种覆盖", "所有币种沿用账户默认风控参数")
+        self.overrides.set_empty_state("暂无交易对覆盖", "所有交易对沿用账户默认风控参数")
         self.override_panel.add_widget(self.overrides, 1)
         override_layout.addWidget(self.override_panel, 1)
 
@@ -333,7 +333,7 @@ class RiskPage(BasePage):
         self._connect_dirty_signals()
 
     def _on_tab_changed(self, name: str) -> None:
-        """切换全局风控与币种覆盖页签。"""
+        """切换全局风控与交易对覆盖页签。"""
         self.tab_stack.setCurrentIndex(0 if name == "全局风控" else 1)
 
     def _connect_dirty_signals(self) -> None:
@@ -394,16 +394,16 @@ class RiskPage(BasePage):
         )
 
     def add_override(self) -> None:
-        """新增币种覆盖。"""
+        """新增交易对覆盖。"""
         if not list(self.context.symbols):
             show_toast(
-                self, "请先在交易所配置中添加币种", self.context.theme.tokens, level="warning"
+                self, "请先在交易所配置中添加交易对", self.context.theme.tokens, level="warning"
             )
             return
         self._open_override_dialog(None)
 
     def _open_override_dialog(self, symbol: str | None) -> None:
-        """新增或编辑某个币种的覆盖。"""
+        """新增或编辑某个交易对的覆盖。"""
         dialog = RiskOverrideDialog(
             list(self.context.symbols),
             self._last_config,
@@ -436,9 +436,9 @@ class RiskPage(BasePage):
             self._clear_override(symbol)
 
     def _clear_override(self, symbol: str) -> None:
-        """删除币种覆盖，回到账户默认。"""
+        """删除交易对覆盖，回到账户默认。"""
         if not confirm(
-            self, "清除币种覆盖", f"删除 {symbol} 的覆盖，恢复账户默认风控？", danger=True
+            self, "清除交易对覆盖", f"删除 {symbol} 的覆盖，恢复账户默认风控？", danger=True
         ):
             return
         result = self.context.call("delete_risk_override", symbol, **self.account_args())
@@ -449,7 +449,7 @@ class RiskPage(BasePage):
         self.refresh(force=True)
 
     def _render_overrides(self, overrides: dict[str, Any]) -> None:
-        """渲染币种覆盖表；未覆盖字段显示继承值。"""
+        """渲染交易对覆盖表；未覆盖字段显示继承值。"""
         self._overrides = {
             str(symbol).upper(): item
             for symbol, item in overrides.items()
@@ -478,7 +478,7 @@ class RiskPage(BasePage):
             cell.action_triggered.connect(self._on_override_action)
             self.overrides.set_cell_widget(index, 5, cell, text="")
         if not rows:
-            self.overrides.set_empty_state("暂无币种覆盖", "所有币种沿用账户默认风控参数")
+            self.overrides.set_empty_state("暂无交易对覆盖", "所有交易对沿用账户默认风控参数")
 
     def on_account_scope_changed(self) -> None:
         """切换账户后丢弃上一账户的快照与未保存标记，避免回填到错误的账户。"""

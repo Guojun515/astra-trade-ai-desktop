@@ -187,9 +187,9 @@ class ExchangeDialog(QDialog):
         add_symbol = QPushButton("添加", self)
         add_symbol.setCursor(Qt.CursorShape.PointingHandCursor)
         add_symbol.clicked.connect(lambda: self._add_symbol(self.symbol_input.text()))
-        self.symbol_tags = TagInput(self, empty_text="暂无币种，请添加", max_height=68)
+        self.symbol_tags = TagInput(self, empty_text="暂无交易对，请添加", max_height=68)
         self.symbol_hint = QLabel(
-            "至少保留一个币种；保存后 Agent、市场与策略统一使用。",
+            "至少保留一个交易对；保存后 Agent、市场与策略统一使用。",
             self,
         )
         self.symbol_hint.setObjectName("Muted")
@@ -206,7 +206,7 @@ class ExchangeDialog(QDialog):
         symbol_row.addWidget(add_symbol)
         symbol_layout.addLayout(symbol_row)
         symbol_layout.addWidget(self.symbol_hint)
-        layout.addWidget(Field("币种管理", symbol_editor, width=0, parent=self))
+        layout.addWidget(Field("交易对管理", symbol_editor, width=0, parent=self))
 
         # 高级限频与重试：默认折叠，与交易所配置卡一致。
         self.advanced_card = CollapsibleCard("高级限频与重试", self)
@@ -332,14 +332,14 @@ class ExchangeDialog(QDialog):
         self.key_toggle.setText("隐藏" if visible else "显示")
 
     def _add_symbol(self, text: str) -> None:
-        """添加一个可选币种，自动大写并去重。"""
+        """添加一个可选交易对，自动大写并去重。"""
         try:
             symbol = normalize_symbol(text)
         except ValueError as exc:
             self.symbol_hint.setText(str(exc))
             return
         if symbol in self.symbol_tags.values():
-            self.symbol_hint.setText(f"{symbol} 已在币种列表中")
+            self.symbol_hint.setText(f"{symbol} 已在交易对列表中")
             self.symbol_input.clear()
             return
         self.symbol_tags.add_value(symbol)

@@ -1,6 +1,6 @@
-"""币种风控覆盖编辑对话框。
+"""交易对风控覆盖编辑对话框。
 
-只编辑「按币种有意义」的字段：单笔/仓位名义上限、ATR 参数与止盈距离；
+只编辑「按交易对有意义」的字段：单笔/仓位名义上限、ATR 参数与止盈距离；
 留空表示继承账户默认值。杠杆与开关类参数不属于本对话框。
 """
 
@@ -26,7 +26,7 @@ _ATR_TIMEFRAME_OPTIONS = {"": "继承账户默认", "15m": "15m", "1h": "1h", "4
 
 
 class RiskOverrideDialog(QDialog):
-    """新增或编辑某个币种的风控覆盖。"""
+    """新增或编辑某个交易对的风控覆盖。"""
 
     def __init__(
         self,
@@ -41,7 +41,7 @@ class RiskOverrideDialog(QDialog):
         """创建对话框。
 
         Args:
-            symbols: 可选交易对（来自当前交易所币种配置）。
+            symbols: 可选交易对（来自当前交易所交易对配置）。
             default_config: 账户默认风控配置，用于占位提示。
             tokens: 主题令牌。
             parent: 父控件。
@@ -52,14 +52,14 @@ class RiskOverrideDialog(QDialog):
         self._tokens = tokens
         self._default = default_config if isinstance(default_config, dict) else {}
         self._override = override if isinstance(override, dict) else {}
-        self.setWindowTitle("编辑币种风控" if symbol else "新增币种覆盖")
+        self.setWindowTitle("编辑交易对风控" if symbol else "新增交易对覆盖")
         self.setMinimumWidth(520)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 20, 24, 20)
         layout.setSpacing(14)
         dialog_header(
             layout,
-            "编辑币种风控" if symbol else "新增币种覆盖",
+            "编辑交易对风控" if symbol else "新增交易对覆盖",
             "留空即继承账户默认；单笔上限不能大于仓位上限。杠杆与开关类参数仍按账户生效。",
             self,
         )
