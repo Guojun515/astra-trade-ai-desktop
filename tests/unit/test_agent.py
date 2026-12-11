@@ -1,0 +1,1681 @@
+"""Agent schema、工作流、服务与 DeepSeek 客户端测试。"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import Mapping, Sequence
+from decimal import Decimal
+from typing import Any
+
+import httpx
+import pytest
+from pydantic import ValidationError
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from astra_trade.agent.contracts import (
+    AgentAction,
+    AgentContext,
+    AgentDecision,
+    format_decision_error,
+)
+from astra_trade.agent.deepseek import (
+    DeepSeekClient,
+    LlmInvalidResponse,
+    LlmUnavailable,
+    ModelResponse,
+)
+from astra_trade.agent.router import LlmRouter, TaskRoute
+from astra_trade.agent.runtime.service import AgentService
+from astra_trade.agent.tools.registry import ToolError, build_tool_registry
+from astra_trade.agent.workflows.workflow import (
+    AgentWorkflow,
+    WorkflowError,
+    WorkflowResult,
+    parse_json_object,
+    parse_json_objects,
+)
+from astra_trade.storage.repositories.agent import AgentRepository
+
+
+class FakeLlm:
+    """按顺序返回预设内容的 LLM。"""
+
+    model = "fake"
+
+    def __init__(self, contents: Sequence[str]) -> None:
+        self.contents = list(contents)
+        self.calls: list[list[Mapping[str, str]]] = []
+
+    async def complete(
+        self,
+        messages: Sequence[Mapping[str, str]],
+        *,
+        temperature: float = 0.2,
+        max_tokens: int = 2048,
+    ) -> ModelResponse:
+        self.calls.append([dict(item) for item in messages])
+        content = self.contents.pop(0)
+        return ModelResponse(
+            content=content, model=self.model, prompt_tokens=10, completion_tokens=5
+        )
+
+
+class FakeBackend:
+    """Agent 工具后端替身。"""
+
+    def __init__(self) -> None:
+        self.created: list[Mapping[str, Any]] = []
+        self.closed: list[Mapping[str, Any]] = []
+        self.strategies: list[dict[str, Any]] = []
+        self.create_status = "running"
+        self.create_result: dict[str, Any] | None = None
+        self.preflight_reason = ""
+
+    async def get_market_data(self, symbol: str) -> dict[str, Any]:
+        return {"symbol": symbol, "last_price": "100"}
+
+    async def get_kline(self, symbol: str, timeframe: str, limit: int) -> list[dict[str, Any]]:
+        return [{"open_time_ms": 1, "close": "100"}]
+
+    async def get_account_info(self) -> dict[str, Any]:
+        return {"equity": "1000"}
+
+    async def get_position(self, symbol: str | None = None) -> list[dict[str, Any]]:
+        return []
+
+    async def get_order(self, order_id: str) -> dict[str, Any] | None:
+        return None
+
+    async def get_risk_config(self) -> dict[str, Any]:
+        return {"max_order_amount": "1000"}
+
+    async def get_strategies(self) -> list[dict[str, Any]]:
+        return list(self.strategies)
+
+    async def check_strategy_risk(self, params: Mapping[str, Any]) -> dict[str, Any]:
+        return {"approved": not self.preflight_reason, "reason": self.preflight_reason}
+
+    async def calculate_atr(self, symbol: str, timeframe: str, period: int) -> dict[str, Any]:
+        return {"atr": "5"}
+
+    async def calculate_grid(self, symbol: str, **params: Any) -> dict[str, Any]:
+        return {"symbol": symbol, "spacing": "5"}
+
+    async def create_strategy(self, params: Mapping[str, Any]) -> dict[str, Any]:
+        self.created.append(params)
+        if self.create_result is not None:
+            return dict(self.create_result)
+        return {"strategy_id": "str_ai_1", "status": self.create_status}
+
+    async def update_strategy(self, params: Mapping[str, Any]) -> dict[str, Any]:
+        return {"strategy_id": params.get("strategy_id"), "status": "updated"}
+
+    async def stop_strategy(self, strategy_id: str) -> dict[str, Any]:
+        return {"strategy_id": strategy_id, "status": "stopped"}
+
+    async def execute_trade(self, params: Mapping[str, Any]) -> dict[str, Any]:
+        return {"strategy_id": params.get("strategy_id")}
+
+    async def close_position(self, params: Mapping[str, Any]) -> dict[str, Any]:
+        self.closed.append(params)
+        return {"orders": []}
+
+
+class ClampingBackend(FakeBackend):
+    """首次预检因单笔超限被拒，收敛后放行。"""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.preflight_calls: list[dict[str, Any]] = []
+
+    async def check_strategy_risk(self, params: Mapping[str, Any]) -> dict[str, Any]:
+        self.preflight_calls.append(dict(params))
+        if len(self.preflight_calls) == 1:
+            return {
+                "approved": False,
+                "reason": "单笔金额 200 超过上限 100",
+                "checks": {"max_order_amount": False},
+                "limits": {"max_margin": "33.33333333", "min_margin": "1"},
+            }
+        return {"approved": True}
+
+
+class LeverageBackend(FakeBackend):
+    """风控最大杠杆为 20 的后端替身。"""
+
+    async def get_risk_config(self) -> dict[str, Any]:
+        return {"max_order_amount": "400", "max_position_amount": "600", "max_leverage": 20}
+
+
+def _direct_decision_json() -> str:
+    """构造完整的直接交易决策。"""
+    return json.dumps(
+        {
+            "action": "open_direct",
+            "symbol": "BTC-USDT",
+            "direction": "long",
+            "amount": 100,
+            "leverage": 2,
+            "reason": "突破",
+            "confidence": 0.8,
+        }
+    )
+
+
+class BlockingWorkflow:
+    """记录工作流并发数的测试替身。"""
+
+    def __init__(self) -> None:
+        self.active = 0
+        self.max_active = 0
+
+    async def run(self, context: AgentContext) -> Any:
+        self.active += 1
+        self.max_active = max(self.max_active, self.active)
+        try:
+            await asyncio.sleep(0.01)
+            return WorkflowResult(
+                decision=AgentDecision.model_validate(
+                    {"action": "hold", "reason": "震荡", "confidence": 0.5}
+                )
+            )
+        finally:
+            self.active -= 1
+
+
+def test_parse_json_from_code_fence() -> None:
+    """验证可从 Markdown 代码块提取 JSON。"""
+    payload = parse_json_object('```json\n{"action": "hold"}\n```')
+    assert payload["action"] == "hold"
+
+
+def test_parse_json_takes_first_object_only() -> None:
+    """JSON 之后还跟着工具结果时只取首个完整对象。"""
+    payload = parse_json_object(
+        '{"tool": "get_kline", "arguments": {"symbol": "BTC-USDT"}}\n\n'
+        '<system>工具结果：\n[{"open_time": 1, "close": "100"}]'
+    )
+    assert payload == {"tool": "get_kline", "arguments": {"symbol": "BTC-USDT"}}
+
+
+def test_parse_json_ignores_trailing_second_object() -> None:
+    """模型连着输出两个对象时只取第一个。"""
+    payload = parse_json_object('{"action": "hold"}\n{"action": "open_direct"}')
+    assert payload == {"action": "hold"}
+
+
+def test_parse_json_objects_collects_all_tool_calls() -> None:
+    """一条消息里的多个工具调用全部按顺序提取，不丢弃后续对象。"""
+    payloads = parse_json_objects(
+        '{"tool": "calculate_atr", "arguments": {"symbol": "BTC-USDT"}}\n\n'
+        '{"tool": "calculate_grid", "arguments": {"symbol": "BTC-USDT"}}'
+    )
+    assert [p["tool"] for p in payloads] == ["calculate_atr", "calculate_grid"]
+
+
+def test_parse_json_objects_skips_unparsable_braces() -> None:
+    """对象之间的噪声文本不影响合法对象提取。"""
+    payloads = parse_json_objects('分析：{bad json} {"tool": "get_kline"}')
+    assert payloads == [{"tool": "get_kline"}]
+
+
+def test_decision_schema_rejects_incomplete_open() -> None:
+    """验证 open_direct 缺少必要字段时拒绝。"""
+    with pytest.raises(Exception):
+        AgentDecision.model_validate(
+            {"action": "open_direct", "symbol": "BTC-USDT", "direction": "long"}
+        )
+
+
+def test_decision_schema_accepts_valid_open() -> None:
+    """验证完整 DIRECT 决策通过校验。"""
+    decision = AgentDecision.model_validate(
+        {
+            "action": "open_direct",
+            "symbol": "btc-usdt",
+            "direction": "long",
+            "amount": 100,
+            "leverage": 3,
+        }
+    )
+    assert decision.action is AgentAction.OPEN_DIRECT
+    assert decision.symbol == "BTC-USDT"
+
+
+def test_decision_schema_ignores_zero_placeholders() -> None:
+    """模型输出的 0 占位参数按「未提供」处理，不再整条被拒。"""
+    decision = AgentDecision.model_validate(
+        {
+            "action": "hold",
+            "symbol": "BTC-USDT",
+            "strategy_id": "str_1",
+            "reason": "空仓等待",
+            "confidence": 0.62,
+            "direction": "short",
+            "amount": 0,
+            "leverage": 10,
+            "grid_mode": "NEUTRAL",
+            "lower_price": 0,
+            "upper_price": 0,
+            "grid_count": 0,
+            "quantity_per_grid": 0,
+            "stop_atr_multiplier": 2.0,
+        }
+    )
+
+    assert decision.action is AgentAction.HOLD
+    # 0 占位值不会进入执行层与审计 JSON。
+    assert decision.amount is None
+    assert decision.lower_price is None
+    assert decision.grid_count is None
+    assert decision.quantity_per_grid is None
+    # 非 0 的参数保持原样。
+    assert decision.leverage == 10
+    assert decision.stop_atr_multiplier == pytest.approx(2.0)
+
+
+def test_decision_schema_treats_string_zero_as_missing() -> None:
+    """字符串 "0" 与数字 0 一样按未提供处理。"""
+    decision = AgentDecision.model_validate(
+        {"action": "hold", "amount": "0", "leverage": "0", "grid_count": "0"}
+    )
+    assert decision.amount is None
+    assert decision.leverage is None
+    assert decision.grid_count is None
+
+
+def test_decision_schema_still_rejects_zero_open_amount() -> None:
+    """open_direct 的 amount=0 仍然拒绝，并给出可读原因。"""
+    with pytest.raises(ValidationError) as excinfo:
+        AgentDecision.model_validate(
+            {
+                "action": "open_direct",
+                "symbol": "BTC-USDT",
+                "direction": "long",
+                "amount": 0,
+                "leverage": 3,
+            }
+        )
+
+    message = format_decision_error(excinfo.value)
+
+    assert "amount" in message
+    assert "必须大于 0" in message
+    assert "open_direct" in message
+
+
+def test_decision_schema_still_rejects_incomplete_grid() -> None:
+    """create_grid 的网格参数为 0 时拒绝，并逐项列出缺失字段。"""
+    with pytest.raises(ValidationError) as excinfo:
+        AgentDecision.model_validate(
+            {
+                "action": "create_grid",
+                "symbol": "BTC-USDT",
+                "grid_mode": "NEUTRAL",
+                "lower_price": 0,
+                "upper_price": 0,
+                "grid_count": 0,
+                "quantity_per_grid": 0,
+            }
+        )
+
+    message = format_decision_error(excinfo.value)
+
+    for name in ("lower_price", "upper_price", "grid_count", "quantity_per_grid"):
+        assert name in message
+    assert "For further information" not in message
+
+
+def test_decision_error_translates_field_constraints() -> None:
+    """字段级约束错误翻译成中文，便于直接展示。"""
+    with pytest.raises(ValidationError) as excinfo:
+        AgentDecision.model_validate({"action": "hold", "confidence": 1.5})
+
+    message = format_decision_error(excinfo.value)
+
+    assert message.startswith("confidence ")
+    assert "必须小于等于 1" in message
+
+
+async def test_workflow_executes_tool_then_decision() -> None:
+    """验证工作流先调用工具再解析最终决策。"""
+    backend = FakeBackend()
+    registry = build_tool_registry(backend)  # type: ignore[arg-type]
+    llm = FakeLlm(
+        [
+            json.dumps({"tool": "get_market_data", "arguments": {"symbol": "BTC-USDT"}}),
+            json.dumps({"action": "hold", "reason": "震荡"}),
+        ]
+    )
+    workflow = AgentWorkflow(llm, registry)
+    result = await workflow.run(AgentContext(symbols=["BTC-USDT"]))
+    assert result.decision.action is AgentAction.HOLD
+    assert result.tool_calls[0].name == "get_market_data"
+    assert result.tool_calls[0].result["last_price"] == "100"
+
+
+async def test_workflow_executes_multiple_tools_in_one_message() -> None:
+    """一条消息返回多个工具时按顺序全部执行并合并返回，不再静默丢弃。"""
+    registry = build_tool_registry(FakeBackend())  # type: ignore[arg-type]
+    llm = FakeLlm(
+        [
+            '{"tool": "calculate_atr", "arguments": {"symbol": "BTC-USDT", '
+            '"timeframe": "1h", "period": 14}}\n\n'
+            '{"tool": "calculate_grid", "arguments": {"symbol": "BTC-USDT"}}',
+            json.dumps({"action": "hold", "reason": "观望"}),
+        ]
+    )
+
+    result = await AgentWorkflow(llm, registry).run(AgentContext(symbols=["BTC-USDT"]))
+
+    # 两个工具都被执行，一轮完成，不再需要额外轮次重新请求。
+    assert [call.name for call in result.tool_calls] == ["calculate_atr", "calculate_grid"]
+    assert result.tool_calls[0].result["atr"] == "5"
+    assert result.tool_calls[1].result["spacing"] == "5"
+    # 合并后的工具结果以列表形式一次性回传给模型。
+    tool_result_msg = llm.calls[1][-1]["content"]
+    assert tool_result_msg.startswith("工具结果：")
+    assert json.loads(tool_result_msg.removeprefix("工具结果：")) == [
+        {"atr": "5"},
+        {"symbol": "BTC-USDT", "spacing": "5"},
+    ]
+
+
+async def test_workflow_preserves_leading_decision_over_following_tool() -> None:
+    """首个对象即为决策时，保留决策并忽略后续附带工具，不回退到工具分支。"""
+    registry = build_tool_registry(FakeBackend())  # type: ignore[arg-type]
+    llm = FakeLlm(
+        [
+            '{"action": "hold", "reason": "观望"}\n\n'
+            '{"tool": "get_market_data", "arguments": {"symbol": "BTC-USDT"}}'
+        ]
+    )
+
+    result = await AgentWorkflow(llm, registry).run(AgentContext(symbols=["BTC-USDT"]))
+
+    assert result.decision.action is AgentAction.HOLD
+    assert result.tool_calls == ()
+
+
+async def test_workflow_caps_total_tool_calls_across_a_batch() -> None:
+    """一轮多工具仍受 max_tool_calls 总次数硬闸约束。"""
+    registry = build_tool_registry(FakeBackend())  # type: ignore[arg-type]
+    three_tools = "\n\n".join(
+        json.dumps({"tool": "get_market_data", "arguments": {"symbol": "BTC-USDT"}})
+        for _ in range(3)
+    )
+    llm = FakeLlm([three_tools])
+
+    with pytest.raises(WorkflowError, match="工具调用次数超过上限"):
+        await AgentWorkflow(llm, registry, max_tool_calls=2).run(AgentContext(symbols=["BTC-USDT"]))
+
+
+async def test_workflow_blocks_write_tools_and_injects_read_only_schema() -> None:
+    """验证工具循环不能直接创建策略，系统消息只暴露只读工具。"""
+    backend = FakeBackend()
+    registry = build_tool_registry(backend)  # type: ignore[arg-type]
+    llm = FakeLlm(
+        [
+            json.dumps(
+                {
+                    "tool": "create_strategy",
+                    "arguments": {"mode": "DIRECT", "symbol": "BTC-USDT"},
+                }
+            ),
+            json.dumps({"action": "hold", "reason": "等待执行层处理"}),
+        ]
+    )
+
+    result = await AgentWorkflow(llm, registry).run(AgentContext(symbols=["BTC-USDT"]))
+
+    assert backend.created == []
+    assert result.tool_calls[0].error
+    assert "写操作" in result.tool_calls[0].error
+    system_prompt = llm.calls[0][0]["content"]
+    assert '"name": "get_market_data"' in system_prompt
+    assert '"name": "create_strategy"' not in system_prompt
+
+
+async def test_create_strategy_tool_rejects_failed_preflight() -> None:
+    """验证风控预检未通过时工具不会创建策略。"""
+    backend = FakeBackend()
+    backend.preflight_reason = "超出限额"
+    registry = build_tool_registry(backend)  # type: ignore[arg-type]
+
+    with pytest.raises(ToolError, match="超出限额"):
+        await registry.call(
+            "create_strategy",
+            {"mode": "DIRECT", "symbol": "BTC-USDT", "direction": "long", "amount": 100},
+        )
+
+    assert backend.created == []
+
+
+async def test_calculate_grid_tool_does_not_duplicate_symbol() -> None:
+    """验证工具转发时 symbol 只传递一次。"""
+    backend = FakeBackend()
+    registry = build_tool_registry(backend)  # type: ignore[arg-type]
+    result = await registry.call(
+        "calculate_grid",
+        {"symbol": "BTC-USDT", "grid_mode": "NEUTRAL", "lower_price": 90, "upper_price": 110},
+    )
+    assert result["symbol"] == "BTC-USDT"
+
+
+def test_calculate_grid_tool_schema_exposes_grid_params() -> None:
+    """网格工具要把区间参数暴露给模型，且只把 symbol 设为必填。
+
+    早期 schema 只声明 symbol，而后台计算需要上下限，导致模型每次调用
+    该工具都失败，只能退化成 hold。
+    """
+    registry = build_tool_registry(FakeBackend())  # type: ignore[arg-type]
+    spec = next(item for item in registry.specs() if item["name"] == "calculate_grid")
+
+    assert spec["parameters"]["required"] == ["symbol"]
+    properties = spec["parameters"]["properties"]
+    assert {
+        "grid_mode",
+        "lower_price",
+        "upper_price",
+        "grid_count",
+        "quantity_per_grid",
+        "stop_atr_multiplier",
+    } <= set(properties)
+    assert "band_source" in spec["description"]
+
+
+def test_scope_from_status_extracts_primary_account() -> None:
+    """Worker 状态摘要能还原主账户归属（交易所编号 + 账户名）。"""
+    from astra_trade.agent.runtime.remote import _scope_from_status
+
+    scope = _scope_from_status(
+        {
+            "primary_exchange_id": 2,
+            "primary_account_id": 21,
+            "primary_account": "htx-2-futures",
+            "accounts": [
+                {"account_id": 21, "exchange_no": "HTXG001", "account_name": "guojun-futures"},
+                {"account_id": 11, "exchange_no": "HTXT001", "account_name": "htx-1-futures"},
+            ],
+        }
+    )
+    assert scope == {
+        "exchange_id": 2,
+        "account_id": 21,
+        "account_label": "HTXG001 · guojun-futures",
+    }
+    # 缺账户明细时回退到 primary_account，不会抛错。
+    assert _scope_from_status({"primary_account": "htx-2-futures"})["account_label"] == (
+        "htx-2-futures"
+    )
+    assert _scope_from_status({}) == {"exchange_id": 0, "account_id": 0, "account_label": ""}
+
+
+async def test_workflow_rejects_invalid_schema() -> None:
+    """验证非法决策不会进入执行层。"""
+    registry = build_tool_registry(FakeBackend())  # type: ignore[arg-type]
+    llm = FakeLlm(['{"action": "open_direct"}'])
+    workflow = AgentWorkflow(llm, registry)
+    with pytest.raises(Exception):
+        await workflow.run(AgentContext(symbols=["BTC-USDT"]))
+
+
+async def test_workflow_accepts_zero_placeholders_in_hold() -> None:
+    """带全套 0 占位参数的行动决策仍能正常结束。"""
+    registry = build_tool_registry(FakeBackend())  # type: ignore[arg-type]
+    payload = {
+        "action": "hold",
+        "symbol": "BTC-USDT",
+        "strategy_id": "str_1",
+        "reason": "等待更好位置",
+        "confidence": 0.62,
+        "direction": "short",
+        "amount": 0,
+        "leverage": 10,
+        "grid_mode": "NEUTRAL",
+        "lower_price": 0,
+        "upper_price": 0,
+        "grid_count": 0,
+        "quantity_per_grid": 0,
+        "stop_atr_multiplier": 2.0,
+    }
+
+    result = await AgentWorkflow(FakeLlm([json.dumps(payload)]), registry).run(
+        AgentContext(symbols=["BTC-USDT"])
+    )
+
+    assert result.decision.action is AgentAction.HOLD
+    assert result.decision.amount is None
+
+
+async def test_workflow_reports_readable_schema_error() -> None:
+    """校验失败时只给中文字段提示，不再倾倒 Pydantic 原文。"""
+    registry = build_tool_registry(FakeBackend())  # type: ignore[arg-type]
+    llm = FakeLlm(
+        [
+            '{"action": "open_direct", "symbol": "BTC-USDT", '
+            '"direction": "long", "amount": 0, "leverage": 3}'
+        ]
+    )
+
+    with pytest.raises(WorkflowError) as excinfo:
+        await AgentWorkflow(llm, registry).run(AgentContext(symbols=["BTC-USDT"]))
+
+    message = str(excinfo.value)
+    assert message.startswith("AI 决策不合法：")
+    assert "amount" in message
+    assert "For further information" not in message
+
+
+async def test_agent_service_creates_strategy_and_records(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """验证 open_direct 决策经工具后端创建策略并写审计记录。"""
+    backend = FakeBackend()
+    registry = build_tool_registry(backend)  # type: ignore[arg-type]
+    llm = FakeLlm(
+        [
+            json.dumps(
+                {
+                    "action": "open_direct",
+                    "symbol": "BTC-USDT",
+                    "direction": "long",
+                    "amount": 100,
+                    "leverage": 2,
+                    "reason": "突破",
+                    "confidence": 0.8,
+                }
+            )
+        ]
+    )
+    workflow = AgentWorkflow(llm, registry)
+    repository = AgentRepository(session_factory)
+    service = AgentService(repository, backend, workflow)  # type: ignore[arg-type]
+
+    result = await service.run_cycle(
+        ["BTC-USDT"],
+        account_scope={
+            "exchange_id": 2,
+            "account_id": 21,
+            "account_label": "HTXG001 · guojun-futures",
+        },
+    )
+
+    assert result.executed is True
+    assert result.stage == "monitoring"
+    assert backend.created and backend.created[0]["auto_start"] is True
+    assert backend.created[0]["source"] == "AGENT"
+    assert backend.created[0]["source_execution_id"] == result.execution_id
+    assert backend.created[0]["source_decision_id"]
+    # 幂等键必须带上决策 ID，同一轮多次开仓时互不复用。
+    assert backend.created[0]["idempotency_key"] == (
+        f"agent_create_{result.execution_id}_{backend.created[0]['source_decision_id']}"
+    )
+    decisions = await repository.list_decisions()
+    assert decisions[0]["action"] == "open_direct"
+    assert decisions[0]["strategy_id"] == "str_ai_1"
+    # 决策与工具调用都要带上交易所账户归属。
+    assert decisions[0]["exchange_id"] == 2
+    assert decisions[0]["account_id"] == 21
+    assert decisions[0]["account_label"] == "HTXG001 · guojun-futures"
+    tool_calls = await repository.list_tool_calls()
+    assert tool_calls and all(
+        item["account_label"] == "HTXG001 · guojun-futures" for item in tool_calls
+    )
+    executions = await repository.list_executions()
+    assert executions[0]["status"] == "executed"
+
+
+@pytest.mark.parametrize(
+    "created",
+    [
+        {"strategy_id": "str_ai_1", "status": "draft"},
+        {"status": "running"},
+    ],
+)
+async def test_agent_service_requires_confirmed_running_strategy(
+    session_factory: async_sessionmaker[AsyncSession],
+    created: dict[str, Any],
+) -> None:
+    """验证 Worker 未确认运行中策略时不得报告执行成功。"""
+    backend = FakeBackend()
+    backend.create_status = str(created.get("status") or "")
+    backend.create_result = dict(created)
+    registry = build_tool_registry(backend)  # type: ignore[arg-type]
+    llm = FakeLlm([_direct_decision_json()])
+    repository = AgentRepository(session_factory)
+    service = AgentService(repository, backend, AgentWorkflow(llm, registry))  # type: ignore[arg-type]
+
+    result = await service.run_cycle(["BTC-USDT"])
+
+    assert result.executed is False
+    assert result.stage == "start_failed"
+    executions = await repository.list_executions()
+    assert executions[0]["status"] == "failed"
+
+
+async def test_agent_service_clamps_direct_amount_to_risk_limit(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """预检因单笔超限拒绝时，自动把保证金收敛到风控上限后重试。"""
+    backend = ClampingBackend()
+    registry = build_tool_registry(backend)  # type: ignore[arg-type]
+    repository = AgentRepository(session_factory)
+    service = AgentService(
+        repository, backend, AgentWorkflow(FakeLlm([_direct_decision_json()]), registry)
+    )  # type: ignore[arg-type]
+
+    result = await service.run_cycle(["BTC-USDT"])
+
+    assert result.executed is True
+    assert len(backend.preflight_calls) == 2
+    assert backend.preflight_calls[1]["amount"] == pytest.approx(33.33333333)
+    assert backend.created[0]["amount"] == pytest.approx(33.33333333)
+
+
+async def test_agent_context_exposes_margin_limits(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """上下文把单笔名义上限换算成各杠杆下的最大保证金，建议杠杆跟随风控。"""
+    service = AgentService(AgentRepository(session_factory), FakeBackend(), BlockingWorkflow())  # type: ignore[arg-type]
+
+    context = await service.build_context(["BTC-USDT"])
+
+    limits = context.risk["limits"]
+    assert limits["max_margin_by_leverage"]["3"] == "333.33333333"
+    assert limits["suggested_leverage"] == 10
+    assert limits["suggested_amount"] == "100.00000000"
+    assert limits["by_symbol"]["BTC-USDT"]["max_margin_by_leverage"]["3"] == "333.33333333"
+    assert limits["by_symbol"]["BTC-USDT"]["suggested_amount"] == "100.00000000"
+    assert "by_symbol" in limits["note"]
+
+
+async def test_agent_context_suggested_leverage_follows_max_leverage(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """建议杠杆取风控最大杠杆。"""
+    service = AgentService(AgentRepository(session_factory), LeverageBackend(), BlockingWorkflow())  # type: ignore[arg-type]
+
+    context = await service.build_context(["BTC-USDT"])
+
+    limits = context.risk["limits"]
+    assert limits["suggested_leverage"] == 20
+    assert limits["suggested_amount"] == "20.00000000"
+    assert limits["max_margin_by_leverage"]["20"] == "20.00000000"
+    assert limits["by_symbol"]["BTC-USDT"]["suggested_leverage"] == 20
+
+
+async def test_agent_service_rejects_preflight_before_create(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """验证服务层预检拒绝时不创建策略。"""
+    backend = FakeBackend()
+    backend.preflight_reason = "敞口超限"
+    registry = build_tool_registry(backend)  # type: ignore[arg-type]
+    repository = AgentRepository(session_factory)
+    service = AgentService(
+        repository, backend, AgentWorkflow(FakeLlm([_direct_decision_json()]), registry)
+    )  # type: ignore[arg-type]
+
+    result = await service.run_cycle(["BTC-USDT"])
+
+    assert result.stage == "risk_rejected"
+    assert result.executed is False
+    assert backend.created == []
+
+
+async def test_agent_service_rejects_close_for_unmonitored_strategy(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """不启用止盈（NONE）的策略不纳入监控，Agent 平仓被拒绝。"""
+    backend = FakeBackend()
+    backend.strategies = [
+        {"strategy_id": "str_none", "take_profit_mode": "NONE", "status": "running"}
+    ]
+    llm = FakeLlm(
+        [
+            json.dumps(
+                {
+                    "action": "close_position",
+                    "symbol": "BTC-USDT",
+                    "strategy_id": "str_none",
+                    "reason": "提前离场",
+                }
+            )
+        ]
+    )
+    repository = AgentRepository(session_factory)
+    service = AgentService(
+        repository,
+        backend,
+        AgentWorkflow(llm, build_tool_registry(backend)),  # type: ignore[arg-type]
+    )  # type: ignore[arg-type]
+
+    result = await service.run_cycle(["BTC-USDT"])
+
+    assert result.executed is False
+    assert result.stage == "monitoring_rejected"
+    assert backend.closed == []
+
+
+async def test_agent_service_allows_close_for_monitored_strategy(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """启用止盈的被监控策略允许 Agent 提前平仓。"""
+    backend = FakeBackend()
+    backend.strategies = [{"strategy_id": "str_ok", "agent_monitored": True}]
+    llm = FakeLlm(
+        [
+            json.dumps(
+                {
+                    "action": "early_exit",
+                    "symbol": "BTC-USDT",
+                    "strategy_id": "str_ok",
+                    "reason": "风险上升",
+                }
+            )
+        ]
+    )
+    repository = AgentRepository(session_factory)
+    service = AgentService(
+        repository,
+        backend,
+        AgentWorkflow(llm, build_tool_registry(backend)),  # type: ignore[arg-type]
+    )  # type: ignore[arg-type]
+
+    result = await service.run_cycle(["BTC-USDT"])
+
+    assert result.executed is True
+    assert result.stage == "monitoring"
+    assert backend.closed and backend.closed[0]["strategy_id"] == "str_ok"
+
+
+async def test_agent_service_monitoring_snapshot_counts_monitored(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """监控快照区分纳入与未纳入 Agent 监控的策略数量。"""
+    backend = FakeBackend()
+    backend.strategies = [
+        {"strategy_id": "str_a", "agent_monitored": True},
+        {"strategy_id": "str_b", "take_profit_mode": "MANUAL"},
+        {"strategy_id": "str_c", "take_profit_mode": "NONE"},
+    ]
+    calls: list[dict[str, Any]] = []
+
+    async def on_call(payload: dict[str, Any]) -> None:
+        calls.append(payload)
+
+    llm = FakeLlm([json.dumps({"action": "hold", "reason": "观望"})])
+    repository = AgentRepository(session_factory)
+    service = AgentService(
+        repository,
+        backend,  # type: ignore[arg-type]
+        AgentWorkflow(llm, build_tool_registry(backend)),  # type: ignore[arg-type]
+        on_call=on_call,
+    )
+
+    result = await service.run_cycle(["BTC-USDT"])
+
+    assert result.status == "observed"
+    monitoring = calls[0]["monitoring"]
+    assert monitoring["strategy_count"] == 3
+    assert monitoring["agent_monitored"] == 2
+
+
+async def test_agent_service_serializes_concurrent_cycles(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """验证周期与手动运行不会同时进入模型工作流。"""
+    workflow = BlockingWorkflow()
+    repository = AgentRepository(session_factory)
+    service = AgentService(repository, FakeBackend(), workflow)  # type: ignore[arg-type]
+
+    results = await asyncio.gather(service.run_cycle(["BTC-USDT"]), service.run_cycle(["BTC-USDT"]))
+
+    assert workflow.max_active == 1
+    assert len(results) == 2
+
+
+async def test_agent_service_logs_cycle_lifecycle(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """验证分析周期在运行日志中留下开始/决策/完成三条记录。"""
+    from structlog.testing import capture_logs
+
+    backend = FakeBackend()
+    registry = build_tool_registry(backend)  # type: ignore[arg-type]
+    llm = FakeLlm([json.dumps({"action": "hold", "reason": "震荡", "confidence": 0.5})])
+    workflow = AgentWorkflow(llm, registry)
+    repository = AgentRepository(session_factory)
+    service = AgentService(repository, backend, workflow)  # type: ignore[arg-type]
+
+    with capture_logs() as cap_logs:
+        result = await service.run_cycle(["BTC-USDT"])
+
+    assert result.executed is False
+    events = {
+        item["event"]: item
+        for item in cap_logs
+        if isinstance(item.get("event"), str) and item["event"].startswith("agent.")
+    }
+    assert "agent.cycle_started" in events
+    assert events["agent.cycle_started"]["symbols"] == ["BTC-USDT"]
+    assert "agent.decision_made" in events
+    assert events["agent.decision_made"]["action"] == "hold"
+    assert "agent.cycle_finished" in events
+    assert events["agent.cycle_finished"]["status"] == "observed"
+    assert events["agent.cycle_finished"]["model"] == "fake"
+
+
+async def test_deepseek_client_parses_response() -> None:
+    """验证 DeepSeek 客户端解析 choices 与 usage。"""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.headers["Authorization"] == "Bearer key"
+        return httpx.Response(
+            200,
+            json={
+                "model": "deepseek-chat",
+                "choices": [{"message": {"content": '{"ok": true}'}}],
+                "usage": {"prompt_tokens": 3, "completion_tokens": 2},
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        deepseek = DeepSeekClient("key", client=client)
+        response = await deepseek.complete([{"role": "user", "content": "hi"}])
+
+    assert response.content == '{"ok": true}'
+    assert response.prompt_tokens == 3
+    assert response.completion_tokens == 2
+
+
+async def test_deepseek_client_requires_key() -> None:
+    """验证缺少 Key 时明确失败。"""
+    with pytest.raises(LlmUnavailable):
+        await DeepSeekClient("").complete([{"role": "user", "content": "hi"}])
+
+
+async def test_deepseek_client_accepts_empty_content_when_probing() -> None:
+    """验证推理模型正文为空时可作为连通信号，但默认仍要求正文。
+
+    ``deepseek-flash`` 这类推理模型会先把 token 预算花在 ``reasoning_content``
+    上；``max_tokens`` 偏小时 ``content`` 为空、``finish_reason=length``，
+    旧逻辑会报「响应缺少 content」，把可用的模型误判为不可用。
+    """
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "model": "deepseek-flash",
+                "choices": [
+                    {
+                        "message": {"content": "", "reasoning_content": "思考中"},
+                        "finish_reason": "length",
+                    }
+                ],
+                "usage": {"prompt_tokens": 3, "completion_tokens": 32},
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        deepseek = DeepSeekClient("key", client=client)
+        # 真实分析场景拿不到正文就该失败，不能被探测开关放宽。
+        with pytest.raises(LlmInvalidResponse):
+            await deepseek.complete([{"role": "user", "content": "ping"}], max_tokens=32)
+        probed = await deepseek.complete(
+            [{"role": "user", "content": "ping"}],
+            max_tokens=32,
+            allow_empty=True,
+        )
+
+    assert probed.content == ""
+    assert probed.model == "deepseek-flash"
+
+
+async def test_deepseek_client_http_error() -> None:
+    """验证非 2xx 响应转换为不可用异常。"""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(500, text="boom")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        deepseek = DeepSeekClient("key", client=client)
+        with pytest.raises(LlmUnavailable):
+            await deepseek.complete([{"role": "user", "content": "hi"}])
+
+
+async def test_deepseek_client_http_error_is_readable() -> None:
+    """验证网关返回的 JSON 诊断不会被原样搬进提示。"""
+    body = (
+        '{"error":{"attempts":[{"account":"蓝天白云","reason":"401/403 凭据被拒",'
+        '"status":401,"uid":"5852d777-9813-4cf1"}],"code":"client","message":"\\n\\n\\n"}}'
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(400, text=body)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        deepseek = DeepSeekClient("key", client=client)
+        with pytest.raises(LlmUnavailable) as excinfo:
+            await deepseek.complete([{"role": "user", "content": "hi"}])
+
+    message = str(excinfo.value)
+    assert "HTTP 400" in message
+    assert "认证失败" in message
+    # 内部诊断（重试记录、账号名、uid）不应出现在提示里。
+    assert "attempts" not in message
+    assert "uid" not in message
+    assert "蓝天白云" not in message
+
+
+def test_describe_http_error_keeps_short_detail() -> None:
+    """验证可读的错误说明会被保留并限制长度。"""
+    from astra_trade.agent.deepseek import describe_http_error
+
+    readable = describe_http_error(404, '{"error":{"message":"model not found"}}')
+    assert "HTTP 404" in readable
+    assert "model not found" in readable
+
+    noisy = describe_http_error(500, "x" * 300)
+    assert len(noisy) < 200
+    assert noisy.endswith("…）")
+
+
+class FailingWorkflow:
+    """始终失败的模型工作流。"""
+
+    async def run(self, context: AgentContext) -> object:
+        raise RuntimeError("timeout")
+
+
+async def test_agent_failure_does_not_break_worker(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """验证模型异常被记录，服务返回失败而不抛出。"""
+    repository = AgentRepository(session_factory)
+    service = AgentService(repository, FakeBackend(), FailingWorkflow())  # type: ignore[arg-type]
+
+    result = await service.run_cycle(["BTC-USDT"])
+
+    assert result.status == "failed"
+    assert "timeout" in result.error
+    executions = await repository.list_executions()
+    assert executions[0]["status"] == "failed"
+
+
+async def test_list_strategy_decisions_only_returns_own_records(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """策略决策历史只包含归属本策略的记录，同交易对或无归属的决策不计入。"""
+    repository = AgentRepository(session_factory)
+    execution_id = await repository.start_execution(model="fake")
+    await repository.add_decision(
+        execution_id=execution_id,
+        action="open_direct",
+        symbol="BTC-USDT",
+        direction="long",
+        strategy_id="str_1",
+    )
+    await repository.add_decision(
+        execution_id=execution_id, action="hold", symbol="BTC-USDT", strategy_id="str_1"
+    )
+    # 同交易对但无归属、以及指向其它策略的决策都不应混入。
+    await repository.add_decision(execution_id=execution_id, action="hold", symbol="BTC-USDT")
+    await repository.add_decision(
+        execution_id=execution_id, action="hold", symbol="BTC-USDT", strategy_id="str_other"
+    )
+
+    decisions = await repository.list_strategy_decisions(strategy_id="str_1")
+
+    assert len(decisions) == 2
+    assert {item["action"] for item in decisions} == {"open_direct", "hold"}
+    assert {item["strategy_id"] for item in decisions} == {"str_1"}
+
+
+async def test_agent_limits_open_amount_to_risk_limit(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Agent 给出的保证金超单笔上限时自动收敛，避免预检被拒。"""
+    backend = FakeBackend()
+
+    async def risk_config() -> dict[str, object]:
+        return {"max_order_amount": "100", "max_position_amount": "5000"}
+
+    backend.get_risk_config = risk_config  # type: ignore[method-assign]
+    registry = build_tool_registry(backend)  # type: ignore[arg-type]
+    llm = FakeLlm(
+        [
+            json.dumps(
+                {
+                    "action": "open_direct",
+                    "symbol": "BTC-USDT",
+                    "direction": "long",
+                    "amount": 100,
+                    "leverage": 5,
+                    "reason": "突破",
+                    "confidence": 0.8,
+                }
+            )
+        ]
+    )
+    repository = AgentRepository(session_factory)
+    service = AgentService(repository, backend, AgentWorkflow(llm, registry))  # type: ignore[arg-type]
+
+    result = await service.run_cycle(["BTC-USDT"])
+
+    assert result.executed is True
+    # 100 保证金 × 5 杠杆 = 500 名义；收敛到 100 / 5 = 20 保证金。
+    assert backend.created[0]["amount"] == pytest.approx(20.0)
+    decisions = await repository.list_decisions()
+    payload = decisions[0]["decision"]
+    assert payload["amount_limited"] is True
+    assert Decimal(payload["amount_requested"]) == Decimal("100")
+    assert Decimal(payload["amount_effective"]) == Decimal("20")
+
+
+async def test_agent_limits_grid_quantity_to_risk_limits(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """网格每格数量按单笔上限收敛，避免挂单被预检拒绝。"""
+    backend = FakeBackend()
+
+    async def risk_config() -> dict[str, object]:
+        return {"max_order_amount": "100", "max_position_amount": "5000"}
+
+    async def calculate_grid(symbol: str, **params: Any) -> dict[str, object]:
+        return {
+            "symbol": symbol,
+            "level_notional": "150",
+            "max_exposure": "900",
+            "leverage": 3,
+            "contract_size": "0.001",
+        }
+
+    backend.get_risk_config = risk_config  # type: ignore[method-assign]
+    backend.calculate_grid = calculate_grid  # type: ignore[method-assign]
+    registry = build_tool_registry(backend)  # type: ignore[arg-type]
+    llm = FakeLlm(
+        [
+            json.dumps(
+                {
+                    "action": "create_grid",
+                    "symbol": "BTC-USDT",
+                    "grid_mode": "NEUTRAL",
+                    "lower_price": 90000,
+                    "upper_price": 100000,
+                    "grid_count": 10,
+                    "quantity_per_grid": 3,
+                    "reason": "震荡",
+                    "confidence": 0.7,
+                }
+            )
+        ]
+    )
+    repository = AgentRepository(session_factory)
+    service = AgentService(repository, backend, AgentWorkflow(llm, registry))  # type: ignore[arg-type]
+
+    result = await service.run_cycle(["BTC-USDT"])
+
+    assert result.executed is True
+    # 单笔上限 100 / 单格名义 150 = 2/3；3 张向下收敛为 2 张。
+    assert backend.created[0]["quantity_per_grid"] == pytest.approx(2.0)
+    decisions = await repository.list_decisions()
+    payload = decisions[0]["decision"]
+    assert payload["grid_quantity_limited"] is True
+    assert Decimal(payload["grid_quantity_requested"]) == Decimal("3")
+    assert Decimal(payload["grid_quantity_effective"]) == Decimal("2")
+
+
+class ReverseBackend(FakeBackend):
+    """平仓前有持仓、平仓后清空持仓并停止策略的反向研判后端。"""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.positions: list[dict[str, Any]] = [
+            {
+                "symbol": "BTC-USDT",
+                "position_side": "long",
+                "volume": "2",
+                "available": "2",
+            }
+        ]
+        self.strategies = [
+            {
+                "strategy_id": "str_ok",
+                "symbol": "BTC-USDT",
+                "agent_monitored": True,
+                "status": "running",
+            }
+        ]
+        self.risk_config: dict[str, Any] = {
+            "max_order_amount": "1000",
+            "reverse_probe_enabled": True,
+            "reverse_min_confidence": "0.6",
+            "reverse_cooldown_seconds": 900,
+        }
+
+    async def get_risk_config(self) -> dict[str, Any]:
+        return dict(self.risk_config)
+
+    async def get_position(self, symbol: str | None = None) -> list[dict[str, Any]]:
+        return [dict(item) for item in self.positions]
+
+    async def close_position(self, params: Mapping[str, Any]) -> dict[str, Any]:
+        self.closed.append(params)
+        self.positions = []
+        self.strategies = [
+            {
+                "strategy_id": "str_ok",
+                "symbol": "BTC-USDT",
+                "agent_monitored": True,
+                "status": "stopped",
+            }
+        ]
+        return {"orders": []}
+
+
+def _close_decision_json() -> str:
+    """构造 AI 平仓决策。"""
+    return json.dumps(
+        {
+            "action": "early_exit",
+            "symbol": "BTC-USDT",
+            "strategy_id": "str_ok",
+            "reason": "风险上升",
+        }
+    )
+
+
+def _reverse_decision_json(**overrides: Any) -> str:
+    """构造反向研判给出的反手开仓决策。"""
+    payload: dict[str, Any] = {
+        "action": "open_direct",
+        "symbol": "BTC-USDT",
+        "direction": "short",
+        "amount": 50,
+        "leverage": 2,
+        "reason": "趋势反转",
+        "confidence": 0.8,
+    }
+    payload.update(overrides)
+    return json.dumps(payload)
+
+
+async def test_agent_reverse_probe_opens_opposite_position(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """平仓后反向研判给出反向开仓时直接建仓，并写入反向审计。"""
+    backend = ReverseBackend()
+    registry = build_tool_registry(backend)  # type: ignore[arg-type]
+    llm = FakeLlm([_close_decision_json(), _reverse_decision_json()])
+    repository = AgentRepository(session_factory)
+    service = AgentService(repository, backend, AgentWorkflow(llm, registry))  # type: ignore[arg-type]
+
+    result = await service.run_cycle(["BTC-USDT"])
+
+    assert result.executed is True
+    assert backend.created and backend.created[0]["direction"] == "short"
+    decisions = await repository.list_decisions()
+    reverse = next(item for item in decisions if item["decision"].get("reverse"))
+    assert reverse["decision"]["reverse_of"] == "str_ok"
+    assert reverse["decision"]["reverse_closed_side"] == "long"
+    assert reverse["decision"]["reverse_executed"] is True
+    # 幂等键必须带上反向决策 ID，避免同一轮多次开仓互相复用。
+    assert backend.created[0]["idempotency_key"] == (
+        f"agent_reverse_{result.execution_id}_{reverse['decision_id']}"
+    )
+
+
+async def test_agent_reverse_probe_skipped_when_disabled(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """风控未开启反向研判时只平仓，不再追加模型调用。"""
+    backend = ReverseBackend()
+    backend.risk_config["reverse_probe_enabled"] = False
+    registry = build_tool_registry(backend)  # type: ignore[arg-type]
+    llm = FakeLlm([_close_decision_json()])
+    repository = AgentRepository(session_factory)
+    service = AgentService(repository, backend, AgentWorkflow(llm, registry))  # type: ignore[arg-type]
+
+    result = await service.run_cycle(["BTC-USDT"])
+
+    assert result.executed is True
+    assert backend.created == []
+    assert len(llm.calls) == 1
+
+
+async def test_agent_reverse_probe_rejects_low_confidence(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """反向研判置信度低于风控阈值时不反手。"""
+    backend = ReverseBackend()
+    registry = build_tool_registry(backend)  # type: ignore[arg-type]
+    llm = FakeLlm([_close_decision_json(), _reverse_decision_json(confidence=0.4)])
+    repository = AgentRepository(session_factory)
+    service = AgentService(repository, backend, AgentWorkflow(llm, registry))  # type: ignore[arg-type]
+
+    await service.run_cycle(["BTC-USDT"])
+
+    assert backend.created == []
+    decisions = await repository.list_decisions()
+    reverse = next(item for item in decisions if item["decision"].get("reverse"))
+    assert reverse["decision"]["reverse_executed"] is False
+
+
+async def test_agent_reverse_probe_rejects_same_direction(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """反向研判给出同向单时不执行。"""
+    backend = ReverseBackend()
+    registry = build_tool_registry(backend)  # type: ignore[arg-type]
+    llm = FakeLlm([_close_decision_json(), _reverse_decision_json(direction="long")])
+    repository = AgentRepository(session_factory)
+    service = AgentService(repository, backend, AgentWorkflow(llm, registry))  # type: ignore[arg-type]
+
+    await service.run_cycle(["BTC-USDT"])
+
+    assert backend.created == []
+
+
+async def test_agent_reverse_probe_skipped_while_position_open(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """平仓后该交易对仍有持仓时跳过反向研判。"""
+    backend = ReverseBackend()
+
+    async def close_position(params: Mapping[str, Any]) -> dict[str, Any]:
+        backend.closed.append(params)
+        backend.strategies = [
+            {
+                "strategy_id": "str_ok",
+                "symbol": "BTC-USDT",
+                "agent_monitored": True,
+                "status": "stopped",
+            }
+        ]
+        return {"orders": []}
+
+    backend.close_position = close_position  # type: ignore[method-assign]
+    registry = build_tool_registry(backend)  # type: ignore[arg-type]
+    llm = FakeLlm([_close_decision_json()])
+    repository = AgentRepository(session_factory)
+    service = AgentService(repository, backend, AgentWorkflow(llm, registry))  # type: ignore[arg-type]
+
+    result = await service.run_cycle(["BTC-USDT"])
+
+    assert result.executed is True
+    assert backend.created == []
+    assert len(llm.calls) == 1
+
+
+_ACCOUNT_SCOPE: dict[str, Any] = {
+    "exchange_id": 1,
+    "account_id": 1,
+    "account_label": "1 主账户",
+}
+
+
+class FailingCooldownRepository(AgentRepository):
+    """冷却查询抛异常，用于验证平仓结果不被反向研判改写。"""
+
+    async def latest_reverse_decision(self, **kwargs: Any) -> dict[str, Any] | None:
+        raise RuntimeError("审计库不可用")
+
+
+class FailingAnnotateRepository(AgentRepository):
+    """决策标注抛异常，用于验证模型调用之后的意外不影响平仓结果。"""
+
+    async def annotate_decision(self, decision_id: str, extra: Mapping[str, Any]) -> None:
+        raise RuntimeError("审计写入失败")
+
+
+async def test_agent_reverse_probe_respects_cooldown(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """同一账户冷却期内不再反手。"""
+    backend = ReverseBackend()
+    repository = AgentRepository(session_factory)
+    execution_id = await repository.start_execution(model="fake")
+    await repository.add_decision(
+        execution_id=execution_id,
+        action="open_direct",
+        symbol="BTC-USDT",
+        direction="short",
+        decision={"reverse": True, "reverse_executed": True},
+        exchange_id=1,
+        account_id=1,
+        account_label="1 主账户",
+    )
+    registry = build_tool_registry(backend)  # type: ignore[arg-type]
+    llm = FakeLlm([_close_decision_json()])
+    service = AgentService(repository, backend, AgentWorkflow(llm, registry))  # type: ignore[arg-type]
+
+    result = await service.run_cycle(["BTC-USDT"], account_scope=_ACCOUNT_SCOPE)
+
+    assert result.executed is True
+    assert backend.created == []
+    assert len(llm.calls) == 1
+
+
+async def test_agent_reverse_probe_cooldown_is_account_scoped(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """其它账户的反向开仓记录不计入本账户冷却。"""
+    backend = ReverseBackend()
+    repository = AgentRepository(session_factory)
+    execution_id = await repository.start_execution(model="fake")
+    await repository.add_decision(
+        execution_id=execution_id,
+        action="open_direct",
+        symbol="BTC-USDT",
+        direction="short",
+        decision={"reverse": True, "reverse_executed": True},
+        exchange_id=1,
+        account_id=2,
+        account_label="1 备用账户",
+    )
+    registry = build_tool_registry(backend)  # type: ignore[arg-type]
+    llm = FakeLlm([_close_decision_json(), _reverse_decision_json()])
+    service = AgentService(repository, backend, AgentWorkflow(llm, registry))  # type: ignore[arg-type]
+
+    result = await service.run_cycle(["BTC-USDT"], account_scope=_ACCOUNT_SCOPE)
+
+    assert result.executed is True
+    assert backend.created and backend.created[0]["direction"] == "short"
+    assert len(llm.calls) == 2
+
+
+async def test_agent_reverse_probe_skipped_when_other_strategy_active(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """同交易对还有其它活跃策略（即使无持仓）时跳过反向研判。"""
+    backend = ReverseBackend()
+
+    async def close_position(params: Mapping[str, Any]) -> dict[str, Any]:
+        backend.closed.append(params)
+        backend.positions = []
+        backend.strategies = [
+            {
+                "strategy_id": "str_ok",
+                "symbol": "BTC-USDT",
+                "agent_monitored": True,
+                "status": "stopped",
+            },
+            {
+                "strategy_id": "str_grid",
+                "symbol": "BTC-USDT",
+                "agent_monitored": True,
+                "status": "running",
+            },
+        ]
+        return {"orders": []}
+
+    backend.close_position = close_position  # type: ignore[method-assign]
+    registry = build_tool_registry(backend)  # type: ignore[arg-type]
+    llm = FakeLlm([_close_decision_json()])
+    repository = AgentRepository(session_factory)
+    service = AgentService(repository, backend, AgentWorkflow(llm, registry))  # type: ignore[arg-type]
+
+    result = await service.run_cycle(["BTC-USDT"])
+
+    assert result.executed is True
+    assert backend.created == []
+    assert len(llm.calls) == 1
+
+
+async def test_agent_reverse_probe_error_keeps_close_result(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """反向研判护栏阶段的意外不得把已完成的平仓改写成失败。"""
+    backend = ReverseBackend()
+    registry = build_tool_registry(backend)  # type: ignore[arg-type]
+    llm = FakeLlm([_close_decision_json()])
+    repository = FailingCooldownRepository(session_factory)
+    service = AgentService(repository, backend, AgentWorkflow(llm, registry))  # type: ignore[arg-type]
+
+    result = await service.run_cycle(["BTC-USDT"])
+
+    assert result.executed is True
+    assert result.status == "executed"
+    assert result.error == ""
+    assert backend.closed
+    assert backend.created == []
+    assert len(llm.calls) == 1
+
+
+async def test_agent_reverse_probe_audit_error_keeps_close_result(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """反向研判模型调用之后的审计意外同样不影响平仓结果。"""
+    backend = ReverseBackend()
+    registry = build_tool_registry(backend)  # type: ignore[arg-type]
+    llm = FakeLlm([_close_decision_json(), _reverse_decision_json()])
+    repository = FailingAnnotateRepository(session_factory)
+    service = AgentService(repository, backend, AgentWorkflow(llm, registry))  # type: ignore[arg-type]
+
+    result = await service.run_cycle(["BTC-USDT"])
+
+    assert result.executed is True
+    assert result.status == "executed"
+    assert result.error == ""
+    assert backend.closed
+    assert backend.created == []
+    assert len(llm.calls) == 2
+
+
+@pytest.mark.parametrize(
+    ("raw_switch", "expected_calls"),
+    [("false", 1), ("0", 1), ("true", 2), ("ON", 2), (True, 2), (False, 1)],
+)
+async def test_agent_reverse_probe_parses_switch_value(
+    session_factory: async_sessionmaker[AsyncSession],
+    raw_switch: object,
+    expected_calls: int,
+) -> None:
+    """风控开关以字符串返回时按常见真值解析，"false" 不会被当成开启。"""
+    backend = ReverseBackend()
+    backend.risk_config["reverse_probe_enabled"] = raw_switch
+    registry = build_tool_registry(backend)  # type: ignore[arg-type]
+    llm = FakeLlm([_close_decision_json(), _reverse_decision_json()])
+    repository = AgentRepository(session_factory)
+    service = AgentService(repository, backend, AgentWorkflow(llm, registry))  # type: ignore[arg-type]
+
+    result = await service.run_cycle(["BTC-USDT"])
+
+    assert result.executed is True
+    assert len(llm.calls) == expected_calls
+    assert bool(backend.created) is (expected_calls == 2)
+
+
+async def test_latest_reverse_decision_filters_executed_in_sql(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """冷却查询在 SQL 层只取已执行的反向记录，被拒绝的记录不会挤掉它。"""
+    repository = AgentRepository(session_factory)
+    execution_id = await repository.start_execution(model="fake")
+    executed_id = await repository.add_decision(
+        execution_id=execution_id,
+        action="open_direct",
+        symbol="BTC-USDT",
+        direction="short",
+        decision={"reverse": True, "reverse_executed": True},
+        exchange_id=1,
+        account_id=1,
+    )
+    # 之后写入大量被拒绝的反向决策与一条普通开仓决策，都不应影响冷却取数。
+    for _ in range(60):
+        await repository.add_decision(
+            execution_id=execution_id,
+            action="open_direct",
+            symbol="BTC-USDT",
+            direction="short",
+            decision={"reverse": True, "reverse_executed": False},
+            exchange_id=1,
+            account_id=1,
+        )
+    await repository.add_decision(
+        execution_id=execution_id,
+        action="open_direct",
+        symbol="BTC-USDT",
+        direction="long",
+        exchange_id=1,
+        account_id=1,
+    )
+
+    latest = await repository.latest_reverse_decision(
+        symbol="btc-usdt", exchange_id=1, account_id=1
+    )
+
+    assert latest is not None
+    assert latest["decision_id"] == executed_id
+    assert latest["decision"]["reverse_executed"] is True
+
+
+async def test_agent_reverse_probe_cooldown_ignores_rejected_records(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """被拒绝的反向记录不触发冷却，冷却只统计真正执行过的反手。"""
+    backend = ReverseBackend()
+    repository = AgentRepository(session_factory)
+    execution_id = await repository.start_execution(model="fake")
+    await repository.add_decision(
+        execution_id=execution_id,
+        action="open_direct",
+        symbol="BTC-USDT",
+        direction="short",
+        decision={"reverse": True, "reverse_executed": False},
+        exchange_id=1,
+        account_id=1,
+        account_label="1 主账户",
+    )
+    registry = build_tool_registry(backend)  # type: ignore[arg-type]
+    llm = FakeLlm([_close_decision_json(), _reverse_decision_json()])
+    service = AgentService(repository, backend, AgentWorkflow(llm, registry))  # type: ignore[arg-type]
+
+    result = await service.run_cycle(["BTC-USDT"], account_scope=_ACCOUNT_SCOPE)
+
+    assert result.executed is True
+    assert len(llm.calls) == 2
+    assert backend.created and backend.created[0]["direction"] == "short"
+
+
+async def test_agent_reverse_probe_usage_counted_in_execution(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """反向研判追加的模型用量计入本次运行的执行记录。"""
+    backend = ReverseBackend()
+    registry = build_tool_registry(backend)  # type: ignore[arg-type]
+    llm = FakeLlm([_close_decision_json(), _reverse_decision_json()])
+    repository = AgentRepository(session_factory)
+    service = AgentService(repository, backend, AgentWorkflow(llm, registry))  # type: ignore[arg-type]
+
+    result = await service.run_cycle(["BTC-USDT"])
+
+    executions = await repository.list_executions()
+    record = next(item for item in executions if item["execution_id"] == result.execution_id)
+    # 两轮模型调用各消耗 10 prompt / 5 completion。
+    assert record["prompt_tokens"] == 20
+    assert record["completion_tokens"] == 10
+
+
+async def test_agent_reverse_probe_hold_reported_as_skipped(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """模型选择观望时按跳过上报，而不是被记成拒绝。"""
+    backend = ReverseBackend()
+    registry = build_tool_registry(backend)  # type: ignore[arg-type]
+    llm = FakeLlm(
+        [
+            _close_decision_json(),
+            json.dumps({"action": "hold", "reason": "方向不明", "confidence": 0.3}),
+        ]
+    )
+    repository = AgentRepository(session_factory)
+    events: list[dict[str, Any]] = []
+
+    async def on_call(payload: dict[str, Any]) -> None:
+        events.append(payload)
+
+    service = AgentService(
+        repository,
+        backend,
+        AgentWorkflow(llm, registry),  # type: ignore[arg-type]
+        on_call=on_call,
+    )
+
+    result = await service.run_cycle(["BTC-USDT"])
+
+    assert result.executed is True
+    assert backend.created == []
+    reverse_event = next(item for item in events if item.get("event") == "reverse")
+    assert reverse_event["status"] == "skipped"
+    assert reverse_event["reason"] == "反向研判选择观望，不反手"
+    decisions = await repository.list_decisions()
+    reverse = next(item for item in decisions if item["decision"].get("reverse"))
+    assert reverse["decision"]["reverse_executed"] is False
+
+
+class ModelTaggedWorkflow:
+    """返回带模型信息的结果，用于验证决策记录写入模型。"""
+
+    async def run(self, context: AgentContext) -> WorkflowResult:
+        return WorkflowResult(
+            decision=AgentDecision.model_validate(
+                {"action": "hold", "reason": "震荡", "confidence": 0.5}
+            ),
+            model="deepseek-chat",
+            model_id="model_1",
+        )
+
+
+async def test_workflow_result_carries_decision_model_id() -> None:
+    """路由带模型 ID 时，工作流结果保留产出决策的模型 ID。"""
+    backend = FakeBackend()
+    registry = build_tool_registry(backend)  # type: ignore[arg-type]
+    llm = FakeLlm([json.dumps({"action": "hold", "reason": "震荡"})])
+    router = LlmRouter({}, default=TaskRoute(client=llm, model_id="model_1"))  # type: ignore[arg-type]
+
+    result = await AgentWorkflow(router, registry).run(AgentContext(symbols=["BTC-USDT"]))
+
+    assert result.model_id == "model_1"
+
+
+async def test_decision_record_stores_model(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """决策记录写入产出该决策的模型 ID 与名称。"""
+    repository = AgentRepository(session_factory)
+    service = AgentService(repository, FakeBackend(), ModelTaggedWorkflow())  # type: ignore[arg-type]
+
+    await service.run_cycle(["BTC-USDT"])
+
+    decisions = await repository.list_decisions()
+    assert decisions[0]["model_id"] == "model_1"
+    assert decisions[0]["model"] == "deepseek-chat"
+
+
+async def test_model_call_logs_match_by_model_id_only(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """模型日志只按模型 ID 匹配，网关返回的模型名与配置不同也能查到。"""
+    repository = AgentRepository(session_factory)
+    execution_id = await repository.start_execution(model="")
+    await repository.add_model_call(
+        execution_id=execution_id,
+        model_id="model_1",
+        model="deepseek-v4.1-flash",
+        task="market_analysis",
+        request={"messages": []},
+        response='{"action": "hold"}',
+        prompt_tokens=10,
+        completion_tokens=5,
+    )
+
+    calls = await repository.list_model_calls(model_id="model_1")
+
+    assert len(calls) == 1
+    assert calls[0]["model"] == "deepseek-v4.1-flash"
+    assert calls[0]["prompt_tokens"] == 10

@@ -1,0 +1,393 @@
+"""网格计算与网格引擎测试。"""
+
+from __future__ import annotations
+
+from decimal import Decimal
+
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from astra_trade.common.time import utc_now_ms
+from astra_trade.market.in_memory import InMemoryMarketData
+from astra_trade.storage.repositories.risk import RiskRepository
+from astra_trade.storage.repositories.strategy import StrategyRepository
+from astra_trade.storage.repositories.trading import TradingRepository
+from astra_trade.strategy.grid.calculator import calculate_grid
+from astra_trade.strategy.grid.engine import GridStrategyEngine
+from astra_trade.strategy.grid.port import EngineGridPort, GridOrderRef
+from astra_trade.strategy.models import (
+    GridConfig,
+    GridMode,
+    StrategyDefinition,
+    StrategyMode,
+    StrategyStatus,
+)
+from astra_trade.trading.domain import (
+    OrderRequest,
+    OrderSide,
+    OrderSnapshot,
+    OrderStatus,
+    OrderType,
+    PositionSide,
+    PositionSnapshot,
+    TimeInForce,
+)
+from astra_trade.trading.risk.config import RiskConfig
+from astra_trade.trading.risk.manager import RiskManager
+
+
+def grid_config(mode: GridMode = GridMode.NEUTRAL) -> GridConfig:
+    """构造网格参数。"""
+    return GridConfig(
+        grid_mode=mode,
+        lower_price=Decimal("90"),
+        upper_price=Decimal("110"),
+        grid_count=5,
+        quantity_per_grid=Decimal("1"),
+        contract_size=Decimal("1"),
+        price_tick=Decimal("0.01"),
+        stop_atr_multiplier=Decimal("2"),
+        max_position_amount=Decimal("10000"),
+    )
+
+
+def test_neutral_grid_levels() -> None:
+    """验证中性网格在参考价上下分别生成买卖格。"""
+    plan = calculate_grid(grid_config(), reference_price=Decimal("100"), atr=Decimal("5"))
+    assert plan.spacing == Decimal("5")
+    assert [(level.price, level.side) for level in plan.levels] == [
+        (Decimal("90"), "buy"),
+        (Decimal("95"), "buy"),
+        (Decimal("105"), "sell"),
+        (Decimal("110"), "sell"),
+    ]
+    assert plan.overall_stop_price == Decimal("90")
+
+
+def test_long_and_short_grid_levels() -> None:
+    """验证做多/做空网格只生成单侧入场。"""
+    long_plan = calculate_grid(
+        grid_config(GridMode.LONG), reference_price=Decimal("100"), atr=Decimal("5")
+    )
+    assert all(level.side == "buy" for level in long_plan.levels)
+    assert len(long_plan.levels) == 2
+
+    short_plan = calculate_grid(
+        grid_config(GridMode.SHORT), reference_price=Decimal("100"), atr=Decimal("5")
+    )
+    assert all(level.side == "sell" for level in short_plan.levels)
+    assert len(short_plan.levels) == 2
+
+
+def test_grid_budget_rejected() -> None:
+    """验证网格敞口超过预算时拒绝。"""
+    config = GridConfig(
+        grid_mode=GridMode.LONG,
+        lower_price=Decimal("90"),
+        upper_price=Decimal("100"),
+        grid_count=5,
+        quantity_per_grid=Decimal("10"),
+        max_position_amount=Decimal("100"),
+    )
+    try:
+        calculate_grid(config, reference_price=Decimal("100"), atr=Decimal("5"))
+    except Exception as exc:
+        assert "预算" in str(exc)
+    else:  # pragma: no cover
+        raise AssertionError("应拒绝超预算网格")
+
+
+class FakeGridPort:
+    """内存网格交易端口。"""
+
+    def __init__(self) -> None:
+        self.placed: list[tuple[GridOrderRef, str]] = []
+        self.cancelled: list[str] = []
+        self.closed: list[str] = []
+        self._counter = 0
+
+    async def place(
+        self,
+        strategy: StrategyDefinition,
+        plan: object,
+        level: object,
+        *,
+        purpose: str,
+        idempotency_key: str,
+    ) -> OrderSnapshot:
+        self._counter += 1
+        order = OrderSnapshot(
+            local_order_id=f"grid_order_{self._counter}",
+            exchange_order_id=f"ex_{self._counter}",
+            idempotency_key=idempotency_key,
+            client_order_id=f"c_{self._counter}",
+            request_id="r",
+            symbol=strategy.symbol,
+            side=OrderSide.BUY if level.side == "buy" else OrderSide.SELL,
+            position_side=PositionSide(level.position_side),
+            order_type=OrderType.LIMIT,
+            status=OrderStatus.NEW,
+            price=level.price,
+            volume=level.volume,
+            filled_volume=Decimal("0"),
+            avg_price=Decimal("0"),
+            reduce_only=purpose == "exit",
+            margin_mode="cross",
+            time_in_force=TimeInForce.GTC,
+            strategy_id=strategy.strategy_id,
+            error_message=None,
+            created_at_ms=1,
+            updated_at_ms=1,
+        )
+        self.placed.append(
+            (
+                GridOrderRef(
+                    local_order_id=order.local_order_id,
+                    level_index=level.index,
+                    purpose=purpose,
+                    side=level.side,
+                    price=level.price,
+                    volume=level.volume,
+                ),
+                idempotency_key,
+            )
+        )
+        return order
+
+    async def cancel(self, local_order_id: str) -> OrderSnapshot:
+        self.cancelled.append(local_order_id)
+        return _empty_order(local_order_id)
+
+    async def positions(self, symbol: str) -> list[PositionSnapshot]:
+        return []
+
+    async def close_all(self, strategy: StrategyDefinition, *, reason: str) -> list[OrderSnapshot]:
+        self.closed.append(reason)
+        return []
+
+
+def _empty_order(local_order_id: str) -> OrderSnapshot:
+    """构造撤单后的订单快照。"""
+    return OrderSnapshot(
+        local_order_id=local_order_id,
+        exchange_order_id="",
+        idempotency_key=local_order_id,
+        client_order_id="",
+        request_id="",
+        symbol="BTC-USDT",
+        side=OrderSide.BUY,
+        position_side=PositionSide.LONG,
+        order_type=OrderType.LIMIT,
+        status=OrderStatus.CANCELED,
+        price=Decimal("1"),
+        volume=Decimal("1"),
+        filled_volume=Decimal("0"),
+        avg_price=Decimal("0"),
+        reduce_only=False,
+        margin_mode="cross",
+        time_in_force=TimeInForce.GTC,
+        strategy_id=None,
+        error_message=None,
+        created_at_ms=1,
+        updated_at_ms=1,
+    )
+
+
+async def build_grid(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> tuple[StrategyRepository, GridStrategyEngine, FakeGridPort]:
+    """构造网格测试服务。"""
+    strategies = StrategyRepository(session_factory)
+    risk_repository = RiskRepository(session_factory)
+    await risk_repository.save_config(
+        RiskConfig(
+            enable_trading=True,
+            max_order_amount=Decimal("10000"),
+            max_position_amount=Decimal("10000"),
+            atr_timeframe="1h",
+            atr_period=14,
+        )
+    )
+    risk = RiskManager(risk_repository)
+    market = InMemoryMarketData(
+        prices={"BTC-USDT": Decimal("100")},
+        atrs={("BTC-USDT", "1h", 14): Decimal("5")},
+    )
+    port = FakeGridPort()
+    order_repository = TradingRepository(session_factory)
+    return (
+        strategies,
+        GridStrategyEngine(strategies, port, risk, market, order_repository),
+        port,
+    )
+
+
+def grid_strategy(mode: GridMode = GridMode.NEUTRAL) -> StrategyDefinition:
+    """构造网格策略定义。"""
+    return StrategyDefinition(
+        strategy_id="str_grid_1",
+        name="BTC 网格",
+        symbol="BTC-USDT",
+        mode=StrategyMode.GRID,
+        status=StrategyStatus.DRAFT,
+        grid=grid_config(mode),
+        created_at_ms=utc_now_ms(),
+        updated_at_ms=utc_now_ms(),
+    )
+
+
+async def test_grid_start_places_orders_and_protection(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """验证启动后挂单、整体止损与运行状态。"""
+    strategies, engine, port = await build_grid(session_factory)
+    strategy = await strategies.create(grid_strategy())
+
+    plan = await engine.start(strategy)
+
+    assert len(port.placed) == 4
+    assert len(engine.orders(strategy.strategy_id)) == 4
+    assert plan.overall_stop_price == Decimal("90")
+    latest = await strategies.get(strategy.strategy_id)
+    assert latest is not None
+    assert latest.status is StrategyStatus.RUNNING
+
+
+async def test_grid_fill_replenishes_and_sets_take_profit(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """验证成交后挂止盈单并在同格补单。"""
+    strategies, engine, port = await build_grid(session_factory)
+    strategy = await strategies.create(grid_strategy())
+    await engine.start(strategy)
+    entry_order = engine.orders(strategy.strategy_id)[0]
+
+    new_orders = await engine.on_filled(
+        await strategies.get(strategy.strategy_id),
+        local_order_id=entry_order.local_order_id,
+        fill_price=Decimal("90"),
+    )
+
+    assert len(new_orders) == 2
+    purposes = [item[0].purpose for item in port.placed]
+    assert purposes.count("exit") == 1
+    assert purposes.count("entry") == 5
+    keys = [item[1] for item in port.placed]
+    assert len(keys) == len(set(keys))
+
+    assert (
+        await engine.on_filled(
+            await strategies.get(strategy.strategy_id),
+            local_order_id=entry_order.local_order_id,
+            fill_price=Decimal("90"),
+        )
+        == []
+    )
+    assert len(port.placed) == 6
+
+
+async def test_grid_restore_recovers_sparse_level_and_generation(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """验证重启后恢复完整计划、非连续 level 与订单代次。"""
+    strategies, engine, _ = await build_grid(session_factory)
+    strategy = await strategies.create(grid_strategy())
+    await engine.start(strategy)
+    trading = TradingRepository(session_factory)
+    await trading.insert_order(
+        OrderRequest(
+            symbol="BTC-USDT",
+            side=OrderSide.BUY,
+            volume=Decimal("1"),
+            order_type=OrderType.LIMIT,
+            price=Decimal("110"),
+            position_side=PositionSide.LONG,
+            strategy_id=strategy.strategy_id,
+        ),
+        local_order_id="restored_order",
+        request_id="request_restored",
+        idempotency_key=f"grid_{strategy.strategy_id}_entry_4_3",
+        client_order_id="client_restored",
+        status=OrderStatus.NEW,
+    )
+    _, restored_engine, _ = await build_grid(session_factory)
+
+    assert await restored_engine.restore(await strategies.get(strategy.strategy_id)) is True
+
+    assert restored_engine.plans[strategy.strategy_id].levels[-1].index == 4
+    orders = restored_engine.orders(strategy.strategy_id)
+    assert len(orders) == 1
+    assert orders[0].level_index == 4
+    assert restored_engine.monitoring(strategy.strategy_id)["generation"] == 3
+
+
+async def test_grid_restore_without_plan_marks_error_and_cancels(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """验证缺少计划时显式失败并撤销可识别的残留挂单。"""
+    strategies, _, _ = await build_grid(session_factory)
+    strategy = await strategies.create(grid_strategy())
+    await strategies.update_status(strategy.strategy_id, StrategyStatus.RUNNING)
+    trading = TradingRepository(session_factory)
+    await trading.insert_order(
+        OrderRequest(
+            symbol="BTC-USDT",
+            side=OrderSide.BUY,
+            volume=Decimal("1"),
+            order_type=OrderType.LIMIT,
+            price=Decimal("90"),
+            position_side=PositionSide.LONG,
+            strategy_id=strategy.strategy_id,
+        ),
+        local_order_id="orphan_order",
+        request_id="request_orphan",
+        idempotency_key=f"grid_{strategy.strategy_id}_entry_0_1",
+        client_order_id="client_orphan",
+        status=OrderStatus.NEW,
+    )
+    _, engine, engine_port = await build_grid(session_factory)
+
+    assert await engine.restore(await strategies.get(strategy.strategy_id)) is False
+
+    assert engine_port.cancelled == ["orphan_order"]
+    latest = await strategies.get(strategy.strategy_id)
+    assert latest is not None and latest.status is StrategyStatus.ERROR
+    events = await strategies.list_executions(strategy.strategy_id)
+    assert events[0]["status"] == "restore_failed"
+
+
+async def test_grid_port_keeps_overall_stop_out_of_order_request() -> None:
+    """验证卖出网格单不会携带方向冲突的订单级止损价。"""
+    strategy = grid_strategy()
+    assert strategy.grid is not None
+    plan = calculate_grid(strategy.grid, reference_price=Decimal("100"), atr=Decimal("5"))
+    level = next(item for item in plan.levels if item.side == "sell")
+
+    class CapturingTrading:
+        async def open_position(self, request: OrderRequest) -> OrderSnapshot:
+            assert request.stop_loss_price is None
+            assert request.metadata["grid_overall_stop_price"] == "90"
+            return _empty_order("order_1")
+
+    await EngineGridPort(CapturingTrading()).place(  # type: ignore[arg-type]
+        strategy, plan, level, purpose="entry", idempotency_key="grid_key"
+    )
+
+
+async def test_grid_overall_stop_cancels_and_exits(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """验证整体止损先撤单再平仓。"""
+    strategies, engine, port = await build_grid(session_factory)
+    strategy = await strategies.create(grid_strategy())
+    await engine.start(strategy)
+
+    triggered = await engine.check_overall_stop(
+        await strategies.get(strategy.strategy_id), price=Decimal("80")
+    )
+
+    assert triggered is True
+    assert len(port.cancelled) == 4
+    assert port.closed
+    latest = await strategies.get(strategy.strategy_id)
+    assert latest is not None
+    assert latest.status is StrategyStatus.STOPPED

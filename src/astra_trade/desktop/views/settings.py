@@ -1,0 +1,600 @@
+"""系统设置页面：常规设置、内存与缓存、运行环境目录与进程状态。"""
+
+from __future__ import annotations
+
+import contextlib
+import gc
+from datetime import datetime
+from typing import Any
+
+from PySide6.QtCore import Qt, QUrl
+from PySide6.QtGui import QDesktopServices, QPixmapCache
+from PySide6.QtWidgets import (
+    QApplication,
+    QCheckBox,
+    QFormLayout,
+    QFrame,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QPushButton,
+    QSizePolicy,
+    QTableWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from astra_trade.common.memory import own_rss
+from astra_trade.desktop.services.api_client import SupervisorApiClient
+from astra_trade.desktop.viewmodels.context import DesktopContext, parse_ui_settings
+from astra_trade.desktop.viewmodels.labels import PROCESS_NAME, PROCESS_STATE, code_label
+from astra_trade.desktop.views.base import BasePage
+from astra_trade.desktop.widgets.combo import ComboBox
+from astra_trade.desktop.widgets.confirm_dialog import confirm, error
+from astra_trade.desktop.widgets.data_table import Column, DataTable
+from astra_trade.desktop.widgets.forms import style_form
+from astra_trade.desktop.widgets.inline_actions import InlineAction, InlineActionsCell
+from astra_trade.desktop.widgets.panel import Panel
+from astra_trade.desktop.widgets.status_badge import StatusBadge
+from astra_trade.desktop.widgets.toast import show_toast
+from astra_trade.supervisor import autostart
+
+_OK_STATES = {"healthy", "ok", "running", "ready"}
+_ERROR_STATES = {"error", "failed", "stopped", "degraded"}
+# 未在运行的进程：只能“启动”，不能“停止”。
+_STOPPED_STATES = {"stopped", "error", "failed", "offline"}
+_PROCESS_ACTION_LABELS = {"start": "启动", "stop": "停止", "restart": "重启"}
+
+_ROW_MIN_HEIGHT = 34
+_FORM_SPACING = 13
+
+# K 线历史保留天数选项；长期回测才需要更久的盘面，默认 90 天。
+_KEEP_DAYS_CHOICES = (30, 90, 180, 365)
+_DEFAULT_KEEP_DAYS = 90
+
+
+def _row_control(control: QWidget) -> QWidget:
+    """统一行控件最小高度，保证表单每行的视觉节奏一致。"""
+    control.setMinimumHeight(_ROW_MIN_HEIGHT)
+    return control
+
+
+def _elide_path(label: QLabel, path: str) -> None:
+    """在标签中显示长路径并支持省略。"""
+    label.setText(path)
+    label.setToolTip(path)
+    policy = label.sizePolicy()
+    policy.setHorizontalPolicy(QSizePolicy.Policy.Ignored)
+    label.setSizePolicy(policy)
+
+
+def _size_text(value: Any) -> str:
+    """把字节数格式化为易读文本。
+
+    Args:
+        value: 字节数；``None``、非数字或非正数（含未运行进程）返回 ``--``。
+
+    Returns:
+        形如 ``12.3 MB`` 的文本。
+    """
+    if not isinstance(value, (int, float)) or value <= 0:
+        return "--"
+    size = float(value)
+    if size < 1024:
+        return f"{size:.0f} B"
+    for unit in ("KB", "MB", "GB"):
+        size /= 1024
+        if size < 1024 or unit == "GB":
+            return f"{size:.1f} {unit}"
+    return f"{size:.1f} GB"  # pragma: no cover - 循环已覆盖所有分支
+
+
+def _time_text(value: Any) -> str:
+    """把 UTC 毫秒时间戳格式化为本地时间文本。
+
+    Args:
+        value: UTC 毫秒时间戳；``None``、非数字或非正数（从未清理）返回初始文案。
+
+    Returns:
+        形如 ``12-09 14:21:33`` 的本地时间文本。
+    """
+    if not isinstance(value, (int, float)) or value <= 0:
+        return "尚未执行"
+    with contextlib.suppress(ValueError, OSError, OverflowError):
+        return datetime.fromtimestamp(value / 1000).strftime("%m-%d %H:%M:%S")
+    return "尚未执行"  # pragma: no cover - 仅在时间戳超出可表示范围时命中
+
+
+class SettingsPage(BasePage):
+    """主题、开机自启、目录与进程状态。"""
+
+    # 全局配置页：系统级设置不区分交易账户。
+    account_scoped = False
+
+    def __init__(self, context: DesktopContext, parent: QWidget | None = None) -> None:
+        """创建页面。"""
+        super().__init__(
+            "系统设置",
+            "全局配置：主题、开机自启、数据目录与后台进程运行状态。",
+            context,
+            parent,
+        )
+        self._syncing = False
+
+        # 左卡：常规设置 ----------------------------------------------------
+        self.settings_panel = Panel("常规设置", "主题、开机自启与关闭行为", self)
+        form = QFormLayout()
+        self.theme = ComboBox(self)
+        self.theme.addItem("浅色", "light")
+        self.theme.addItem("深色", "dark")
+        current = self.theme.findData(context.theme.theme.value)
+        self.theme.setCurrentIndex(max(current, 0))
+        self.theme.currentIndexChanged.connect(self.change_theme)
+        self.depth_color = ComboBox(self)
+        self.depth_color.addItem("A股习惯（买红卖绿）", "cn")
+        self.depth_color.addItem("交易所习惯（卖红买绿）", "intl")
+        depth_index = self.depth_color.findData(context.depth_color)
+        self.depth_color.setCurrentIndex(max(depth_index, 0))
+        self.depth_color.currentIndexChanged.connect(self.change_depth_color)
+        self.autostart = QCheckBox("Windows 开机自动启动后台", self)
+        try:
+            self.autostart.setChecked(autostart.is_autostart_enabled())
+        except Exception:
+            self.autostart.setEnabled(False)
+        self.autostart.clicked.connect(self.toggle_autostart)
+        self.close_prompt = QCheckBox("关闭窗口时提醒", self)
+        self.close_prompt.setChecked(context.close_prompt)
+        self.close_prompt.clicked.connect(self.save_close_settings)
+        self.close_action = ComboBox(self)
+        self.close_action.addItems(["最小化到托盘", "退出"])
+        self.close_action.setCurrentText(
+            "退出" if context.close_action == "exit" else "最小化到托盘"
+        )
+        self.close_action.activated.connect(lambda _: self.save_close_settings())
+        for control in (
+            self.theme,
+            self.depth_color,
+            self.autostart,
+            self.close_prompt,
+            self.close_action,
+        ):
+            _row_control(control)
+        form.addRow("主题", self.theme)
+        form.addRow("盘口配色", self.depth_color)
+        form.addRow("开机自启", self.autostart)
+        form.addRow("关闭窗口提醒", self.close_prompt)
+        form.addRow("默认关闭行为", self.close_action)
+        style_form(form)
+        form.setVerticalSpacing(_FORM_SPACING)
+        self.settings_panel.add_layout(form)
+
+        # 右卡：运行环境与目录 ----------------------------------------------
+        self.env_panel = Panel("运行环境与目录", "版本、数据库与本地目录", self)
+        env = QFormLayout()
+        self.version = QLabel("--", self)
+        self.database = QLabel("--", self)
+        self.database.setWordWrap(True)
+        self.database.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.data_dir = QLabel("--", self)
+        self.logs_dir = QLabel("--", self)
+        for label in (self.data_dir, self.logs_dir):
+            label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.open_data_dir = QPushButton("打开目录", self)
+        self.open_data_dir.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.open_data_dir.clicked.connect(lambda: self._open_dir(self.data_dir))
+        self.open_logs_dir = QPushButton("打开目录", self)
+        self.open_logs_dir.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.open_logs_dir.clicked.connect(lambda: self._open_dir(self.logs_dir))
+        for label in (self.version, self.database, self.data_dir, self.logs_dir):
+            _row_control(label)
+        env.addRow("版本", self.version)
+        env.addRow("数据库", self.database)
+        data_row = QHBoxLayout()
+        data_row.setContentsMargins(0, 0, 0, 0)
+        data_row.setSpacing(8)
+        data_row.addWidget(self.data_dir, 1)
+        data_row.addWidget(self.open_data_dir)
+        logs_row = QHBoxLayout()
+        logs_row.setContentsMargins(0, 0, 0, 0)
+        logs_row.setSpacing(8)
+        logs_row.addWidget(self.logs_dir, 1)
+        logs_row.addWidget(self.open_logs_dir)
+        env.addRow("数据目录", data_row)
+        env.addRow("日志目录", logs_row)
+        style_form(env)
+        env.setVerticalSpacing(_FORM_SPACING)
+        self.env_panel.add_layout(env)
+
+        top = QHBoxLayout()
+        top.setContentsMargins(0, 0, 0, 0)
+        top.setSpacing(14)
+        top.addWidget(self.settings_panel, 1)
+        top.addWidget(self.env_panel, 1)
+        self.content.addLayout(top)
+
+        # 内存与缓存 --------------------------------------------------------
+        self._last_cleanup = "尚未执行"
+        self.memory_panel = Panel("内存与缓存", "各进程常驻内存与行情缓存清理", self)
+        tiles = QHBoxLayout()
+        tiles.setContentsMargins(0, 0, 0, 0)
+        tiles.setSpacing(10)
+        self.memory_values: dict[str, QLabel] = {}
+        for key, caption in (
+            ("desktop", "本机界面"),
+            ("supervisor", "Supervisor"),
+            ("worker", "Worker"),
+            ("agent", "Agent"),
+        ):
+            value = self._add_memory_tile(tiles, caption)
+            self.memory_values[key] = value
+        self.memory_panel.add_layout(tiles)
+
+        self.memory_summary = QLabel("合计 -- · 上次清理：尚未执行", self)
+        self.memory_summary.setObjectName("Muted")
+        memory_row = QHBoxLayout()
+        memory_row.setContentsMargins(0, 0, 0, 0)
+        memory_row.setSpacing(10)
+        memory_row.addWidget(self.memory_summary, 1)
+        self.cleanup_button = QPushButton("清理内存", self)
+        self.cleanup_button.setObjectName("Primary")
+        self.cleanup_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.cleanup_button.clicked.connect(self.cleanup_memory)
+        memory_row.addWidget(self.cleanup_button)
+        self.memory_panel.add_layout(memory_row)
+
+        history_row = QHBoxLayout()
+        history_row.setContentsMargins(0, 0, 0, 0)
+        history_row.setSpacing(10)
+        history_hint = QLabel("K 线历史保留", self)
+        history_hint.setObjectName("FieldLabel")
+        self.keep_days = ComboBox(self)
+        for days in _KEEP_DAYS_CHOICES:
+            self.keep_days.addItem(f"保留 {days} 天", days)
+        self.keep_days.setCurrentIndex(max(self.keep_days.findData(_DEFAULT_KEEP_DAYS), 0))
+        _row_control(self.keep_days)
+        self.prune_button = QPushButton("清理 K 线历史", self)
+        self.prune_button.setObjectName("Ghost")
+        self.prune_button.setProperty("tone", "danger")
+        self.prune_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.prune_button.clicked.connect(self.prune_market_history)
+        history_row.addWidget(history_hint)
+        history_row.addWidget(self.keep_days)
+        history_row.addWidget(self.prune_button)
+        history_row.addStretch(1)
+        self.memory_panel.add_layout(history_row)
+
+        note = QLabel(
+            "清理内存只释放已退订的行情快照与过期缓存，不清当前画面数据；"
+            "清理 K 线历史会删除数据库中的旧 K 线，删除后无法恢复。",
+            self,
+        )
+        note.setObjectName("FieldHint")
+        note.setWordWrap(True)
+        self.memory_panel.add_widget(note)
+        self.content.addWidget(self.memory_panel)
+
+        # 进程状态 ----------------------------------------------------------
+        self.process_panel = Panel(
+            "进程状态",
+            "Supervisor / Agent / Worker 运行信息（Supervisor 需重启程序）",
+            self,
+        )
+        self.processes = DataTable(
+            [
+                Column("进程", resize=QHeaderView.ResizeMode.Fixed, width=160),
+                Column("状态", resize=QHeaderView.ResizeMode.Fixed, width=110),
+                Column("PID", resize=QHeaderView.ResizeMode.Fixed, width=90),
+                Column("重启次数", resize=QHeaderView.ResizeMode.Fixed, width=96),
+                Column("错误"),
+                Column("操作", resize=QHeaderView.ResizeMode.Fixed, width=168),
+            ],
+            self,
+            sortable=False,
+        )
+        self.process_panel.add_widget(self.processes, 1)
+        self.content.addWidget(self.process_panel, 1)
+
+    def change_theme(self, index: int) -> None:
+        """切换并应用主题。"""
+        if self._syncing:
+            return
+        from astra_trade.desktop.theme.theme_manager import ThemeName
+
+        name = str(self.theme.itemData(index) or "light")
+        self.context.theme.set_theme(ThemeName(name))
+        app = QApplication.instance()
+        if app is not None:
+            self.context.theme.apply(app)
+        saved = self.context.call("update_ui_settings", {"theme": name})
+        if isinstance(saved, dict):
+            show_toast(
+                self,
+                f"主题已保存：{'浅色' if name == 'light' else '深色'}",
+                self.context.theme.tokens,
+                level="success",
+            )
+        else:
+            show_toast(
+                self,
+                "主题已应用，但写入 SQLite 失败，请检查后台连接",
+                self.context.theme.tokens,
+                level="error",
+            )
+
+    def change_depth_color(self, index: int) -> None:
+        """切换盘口配色方案并广播给已打开的行情页。"""
+        if self._syncing:
+            return
+        scheme = str(self.depth_color.itemData(index) or "cn")
+        self.context.set_depth_color(scheme)
+        saved = self.context.call("update_ui_settings", {"depth_color": scheme})
+        if isinstance(saved, dict):
+            show_toast(
+                self,
+                f"盘口配色已切换：{self.depth_color.currentText()}",
+                self.context.theme.tokens,
+                level="success",
+            )
+        else:
+            show_toast(
+                self,
+                "盘口配色已应用，但写入 SQLite 失败，请检查后台连接",
+                self.context.theme.tokens,
+                level="error",
+            )
+
+    def toggle_autostart(self, checked: bool) -> None:
+        """按勾选状态启停 Windows 开机自启。"""
+        try:
+            if checked:
+                autostart.enable_autostart()
+            else:
+                autostart.disable_autostart()
+        except Exception as exc:
+            self.autostart.setChecked(not checked)
+            show_toast(self, f"操作失败: {exc}", self.context.theme.tokens, level="error")
+            return
+        show_toast(self, "开机自启已更新", self.context.theme.tokens, level="success")
+
+    def _add_memory_tile(self, row: QHBoxLayout, caption: str) -> QLabel:
+        """在指标行里追加一个进程内存块，返回数值标签。"""
+        tile = QFrame(self)
+        tile.setObjectName("MemoryTile")
+        layout = QVBoxLayout(tile)
+        layout.setContentsMargins(12, 10, 12, 10)
+        layout.setSpacing(4)
+        title = QLabel(caption, tile)
+        title.setObjectName("MemoryCaption")
+        value = QLabel("--", tile)
+        value.setObjectName("MemoryValue")
+        layout.addWidget(title)
+        layout.addWidget(value)
+        row.addWidget(tile, 1)
+        return value
+
+    def cleanup_memory(self) -> None:
+        """清理各进程的内存残留（温和模式，不影响正在查看的行情）。"""
+        # 桌面端自己也有 Qt 图片缓存与循环引用，先在本地清一次。
+        QPixmapCache.clear()
+        gc.collect()
+        self.cleanup_button.setEnabled(False)
+        self.context.fetch_async(
+            lambda client: client.cleanup_memory(),
+            self._on_cleanup_done,
+            self._on_cleanup_failed,
+        )
+
+    def _on_cleanup_done(self, result: Any) -> None:
+        """展示内存清理结果，并刷新看板数字。"""
+        self.cleanup_button.setEnabled(True)
+        data = result if isinstance(result, dict) else {}
+        released = int(data.get("released_bytes") or 0)
+        # 先后台返回的持久化时间，旧版本没有该字段时退回本地时间。
+        cleaned_at = data.get("last_cleanup_ms")
+        self._last_cleanup = (
+            _time_text(cleaned_at)
+            if isinstance(cleaned_at, (int, float))
+            else datetime.now().strftime("%m-%d %H:%M:%S")
+        )
+        if released >= 1024 * 1024:
+            message = f"已清理内存，释放约 {_size_text(released)}"
+        else:
+            message = "已清理内存，未发现明显残留"
+        show_toast(self, message, self.context.theme.tokens, level="success")
+        self.refresh()
+
+    def _on_cleanup_failed(self, message: str) -> None:
+        """内存清理失败时恢复按钮并提示原因。"""
+        self.cleanup_button.setEnabled(True)
+        show_toast(self, f"清理失败：{message}", self.context.theme.tokens, level="error")
+
+    def prune_market_history(self) -> None:
+        """按保留天数删除已收盘 K 线（不可逆，需二次确认）。"""
+        keep_days = int(self.keep_days.currentData() or _DEFAULT_KEEP_DAYS)
+        if not confirm(
+            self,
+            "清理 K 线历史",
+            f"将删除 {keep_days} 天以前的所有已收盘 K 线，删除后无法恢复。确认继续？",
+            danger=True,
+            note="再次查看这些周期时会自动从交易所回补，但需要联网且首次打开稍慢。",
+        ):
+            return
+        self.prune_button.setEnabled(False)
+        self.context.fetch_async(
+            lambda client: client.prune_market_klines(keep_days),
+            self._on_prune_done,
+            self._on_prune_failed,
+        )
+
+    def _on_prune_done(self, result: Any) -> None:
+        """展示 K 线裁剪结果，并刷新库大小。"""
+        self.prune_button.setEnabled(True)
+        data = result if isinstance(result, dict) else {}
+        details = data.get("details") if isinstance(data.get("details"), dict) else {}
+        deleted = int(details.get("deleted_rows") or 0)
+        show_toast(
+            self,
+            f"已删除 {deleted} 根旧 K 线",
+            self.context.theme.tokens,
+            level="success",
+        )
+        self.refresh()
+
+    def _on_prune_failed(self, message: str) -> None:
+        """K 线裁剪失败时恢复按钮并提示原因。"""
+        self.prune_button.setEnabled(True)
+        show_toast(self, f"清理失败：{message}", self.context.theme.tokens, level="error")
+
+    def _render_memory(self, memory: Any) -> None:
+        """渲染各进程内存指标与合计。
+
+        Args:
+            memory: 后台返回的进程名到字节数映射；缺失的进程显示 ``--``。
+        """
+        data = memory if isinstance(memory, dict) else {}
+        values: dict[str, Any] = {"desktop": own_rss()}
+        for name in ("supervisor", "worker", "agent"):
+            values[name] = data.get(name)
+        total = 0
+        for name, value in values.items():
+            label = self.memory_values.get(name)
+            if label is not None:
+                label.setText(_size_text(value))
+            if isinstance(value, (int, float)) and value > 0:
+                total += int(value)
+        self.memory_summary.setText(f"合计 {_size_text(total)} · 上次清理：{self._last_cleanup}")
+
+    def fetch_data(self, client: SupervisorApiClient) -> Any:
+        """后台读取系统信息与 UI 设置。"""
+        return {"system": client.system_info(), "ui": client.ui_settings()}
+
+    def apply_data(self, data: Any) -> None:
+        """更新系统信息与关闭设置。"""
+        if not isinstance(data, dict):
+            return
+        system = data.get("system") if isinstance(data.get("system"), dict) else {}
+        ui = data.get("ui") if isinstance(data.get("ui"), dict) else {}
+        self._syncing = True
+        try:
+            if ui:
+                parsed = parse_ui_settings(ui)
+                self.theme.setCurrentIndex(max(self.theme.findData(parsed["theme"]), 0))
+                self.depth_color.setCurrentIndex(
+                    max(self.depth_color.findData(parsed["depth_color"]), 0)
+                )
+                self.close_prompt.setChecked(parsed["close_prompt"])
+                self.close_action.setCurrentText(
+                    "退出" if parsed["close_action"] == "exit" else "最小化到托盘"
+                )
+                # 同步到运行上下文，保证关闭窗口流程与行情页使用持久化的选择。
+                self.context.close_action = parsed["close_action"]
+                self.context.close_prompt = parsed["close_prompt"]
+                self.context.set_depth_color(parsed["depth_color"])
+        finally:
+            self._syncing = False
+        if system:
+            self.version.setText(str(system.get("version", "--")))
+            parts = [f"{int(system.get('database_size') or 0) / 1024 / 1024:.2f} MB"]
+            wal = int(system.get("database_wal_size") or 0)
+            if wal > 0:
+                # WAL 不计入主库文件大小，单独标注避免低估磁盘占用。
+                parts.append(f"WAL {wal / 1024 / 1024:.2f} MB")
+            self.database.setText(f"{system.get('database_path', '--')}（{'，'.join(parts)}）")
+            _elide_path(self.data_dir, str(system.get("data_dir") or "--"))
+            _elide_path(self.logs_dir, str(system.get("logs_dir") or "--"))
+            # 上次清理时间来自 sys_config，重开程序后仍能回显。
+            self._last_cleanup = _time_text(system.get("last_cleanup_ms"))
+            self._render_memory(system.get("memory"))
+            processes = system.get("processes") if isinstance(system.get("processes"), list) else []
+            self._render_processes([item for item in processes if isinstance(item, dict)])
+        with contextlib.suppress(Exception):
+            self.autostart.setChecked(autostart.is_autostart_enabled())
+
+    def _render_processes(self, processes: list[dict[str, Any]]) -> None:
+        """渲染进程状态表，状态列使用语义徽章。"""
+        self.processes.setRowCount(len(processes))
+        for row, item in enumerate(processes):
+            state = str(item.get("state") or "--")
+            name = str(item.get("name") or "")
+            # 进程名用规范展示名，与顶栏状态灯、启动页、退出提示保持一致。
+            display = PROCESS_NAME.get(name, name)
+            tone = "neutral"
+            if state in _OK_STATES:
+                tone = "success"
+            elif state in _ERROR_STATES:
+                tone = "danger"
+            state_label = code_label(PROCESS_STATE, state)
+            self.processes.set_cell_widget(
+                row, 1, StatusBadge(state_label, tone, self.processes), text=state_label
+            )
+            self.processes.setItem(row, 0, QTableWidgetItem(display))
+            self.processes.setItem(row, 2, QTableWidgetItem(str(item.get("pid") or "")))
+            self.processes.setItem(row, 3, QTableWidgetItem(str(item.get("restarts") or 0)))
+            self.processes.setItem(row, 4, QTableWidgetItem(str(item.get("last_error") or "")))
+            stopped = state in _STOPPED_STATES
+            actions = InlineActionsCell(
+                [
+                    InlineAction("启动", f"start|{name}", enabled=stopped),
+                    InlineAction("停止", f"stop|{name}", "danger", enabled=not stopped),
+                    InlineAction("重启", f"restart|{name}", "danger"),
+                ],
+                self.processes,
+            )
+            actions.action_triggered.connect(self._on_process_action)
+            self.processes.set_cell_widget(row, 5, actions)
+        self.processes._empty.setVisible(not processes)
+        self.processes._empty.setGeometry(self.processes.viewport().rect())
+
+    def _on_process_action(self, key: str) -> None:
+        """分发进程行内操作：启动 / 停止 / 重启。"""
+        action, _, name = key.partition("|")
+        label = _PROCESS_ACTION_LABELS.get(action)
+        if not name or label is None:
+            return
+        if action in {"stop", "restart"} and not confirm(
+            self,
+            f"{label}进程",
+            f"将{label} {name}，运行中的策略与止损监控会短暂中断。确认？",
+            danger=True,
+        ):
+            return
+        result = self.context.call(f"{action}_process", name)
+        if result is None:
+            error(self, f"{label}失败", self.context.last_error_exc or self.context.last_error)
+            return
+        message = str(getattr(result, "message", "") or f"{name} 已{label}")
+        show_toast(self, message, self.context.theme.tokens, level="success")
+        self.refresh()
+
+    def _open_dir(self, label: QLabel) -> None:
+        """在系统文件管理器中打开目录。"""
+        path = label.text()
+        if path and path != "--":
+            QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+
+    def save_close_settings(self) -> None:
+        """保存关闭提醒与默认关闭行为。"""
+        if self._syncing:
+            return
+        action = "exit" if self.close_action.currentText() == "退出" else "background"
+        self.context.close_action = action
+        self.context.close_prompt = self.close_prompt.isChecked()
+        result = self.context.call(
+            "update_ui_settings",
+            {
+                "close_action": action,
+                "close_prompt": self.close_prompt.isChecked(),
+            },
+        )
+        if isinstance(result, dict):
+            show_toast(self, "关闭设置已保存", self.context.theme.tokens, level="success")
+        else:
+            show_toast(
+                self,
+                "关闭设置保存失败，请检查后台连接",
+                self.context.theme.tokens,
+                level="error",
+            )
+
+
+__all__ = ["SettingsPage"]

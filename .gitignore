@@ -1,0 +1,40 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+build/
+dist/
+
+# Tooling
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Runtime data
+data/*.db
+data/*.db-*
+data/*.db-wal
+data/*.db-shm
+data/.secret.key
+data/supervisor.token
+data/demo/
+logs/*.log*
+*.pid
+
+# Local scratch / audit dirs
+.astra_tmp/
+
+# Local secrets and environment
+.env
+.env.local
+
+# IDE
+.idea/
+.vscode/
+
+# OS
+Thumbs.db
+Desktop.ini

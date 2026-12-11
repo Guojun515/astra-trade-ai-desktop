@@ -1,0 +1,1016 @@
+"""Trading Worker 侧的 Agent 工具后端实现。
+
+Agent 只能通过这里访问行情、账户、策略与交易；所有交易调用最终落到
+统一 Trading Engine 与 Risk Manager。
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import replace
+from decimal import Decimal
+from typing import Any
+
+import structlog
+
+from astra_trade.storage.repositories.leverage import LeverageRepository
+from astra_trade.storage.repositories.strategy import StrategyRepository
+from astra_trade.storage.repositories.trading import TradingRepository
+from astra_trade.strategy.direct.planner import build_direct_plan
+from astra_trade.strategy.dispatcher import StrategyEngine
+from astra_trade.strategy.grid.calculator import calculate_grid, round_to_tick
+from astra_trade.strategy.models import (
+    DirectConfig,
+    GridConfig,
+    GridMode,
+    StrategyEventType,
+    StrategyMode,
+    StrategySource,
+    StrategyStatus,
+    StrategyValidationError,
+    decimal_or_none,
+)
+from astra_trade.strategy.protocols import MarketData
+from astra_trade.trading.domain import (
+    OrderRequest,
+    OrderSide,
+    OrderType,
+    PositionSide,
+    PositionSnapshot,
+)
+from astra_trade.trading.engine.engine import TradingEngine
+from astra_trade.trading.risk.config import TakeProfitMode
+from astra_trade.trading.risk.limits import (
+    amount_text,
+    margin_cap,
+    margins_by_leverage,
+    reduce_to_order_cap,
+)
+from astra_trade.trading.risk.manager import RiskManager
+
+logger = structlog.get_logger(__name__)
+
+
+def _decimal(value: Any, default: Decimal | None = None) -> Decimal:
+    """把参数转换为 Decimal。"""
+    if value is None:
+        if default is None:
+            raise ValueError("缺少数字参数")
+        return default
+    return Decimal(str(value))
+
+
+def _contract_value(rule: Mapping[str, Any], key: str, default: Decimal) -> Decimal:
+    """优先读取交易所合约规则，缺失时使用调用方提供的兜底值。"""
+    value = rule.get(key)
+    if value is None or value == "":
+        return default
+    return _decimal(value)
+
+
+def _suggest_grid_band(
+    *, price: Decimal, atr: Decimal, multiplier: Decimal, price_tick: Decimal
+) -> tuple[Decimal, Decimal]:
+    """按当前价 ± ``multiplier``×ATR 给出建议网格区间（对齐价格步长）。
+
+    Args:
+        price: 当前价，同时作为网格参考价。
+        atr: 风控选定周期的 ATR。
+        multiplier: 区间宽度乘数；非正时退化为 1×ATR。
+        price_tick: 价格步长。
+
+    Returns:
+        ``(下限, 上限)``；下限一定小于当前价、上限一定大于当前价，
+        否则网格一层都挂不出来。
+    """
+    distance = atr * multiplier if multiplier > 0 else atr
+    lower = round_to_tick(price - distance, price_tick)
+    upper = round_to_tick(price + distance, price_tick, up=True)
+    # 剧烈波动时 price - N×ATR 可能贴零甚至为负，下限兜底到当前价的一半。
+    if lower <= 0 or lower >= price:
+        lower = round_to_tick(price / Decimal("2"), price_tick, up=True)
+    if upper <= price or upper <= lower:
+        upper = round_to_tick(price + distance, price_tick, up=True)
+    return lower, upper
+
+
+class WorkerToolBackend:
+    """实现 :class:`ToolBackend` 的 Worker 后端。"""
+
+    def __init__(
+        self,
+        *,
+        market: MarketData,
+        trading: TradingEngine,
+        strategies: StrategyEngine,
+        strategy_repository: StrategyRepository,
+        trading_repository: TradingRepository,
+        risk: RiskManager,
+        leverage: LeverageRepository | None = None,
+        exchange_id: int = 0,
+        account_id: int = 0,
+    ) -> None:
+        """绑定 Worker 内部服务。
+
+        Args:
+            market: 行情来源。
+            trading: 统一交易引擎。
+            strategies: 策略分发引擎。
+            strategy_repository: 策略仓储。
+            trading_repository: 交易仓储。
+            risk: 风控管理器。
+            leverage: 账户-合约杠杆配置；策略杠杆以它为准。
+            exchange_id: 新建策略归属的交易所 ID，用于账户隔离。
+            account_id: 新建策略归属的账户 ID；仓储按账户过滤时缺了它就查不到。
+        """
+        self._market = market
+        self._trading = trading
+        self._strategies = strategies
+        self._strategy_repository = strategy_repository
+        self._trading_repository = trading_repository
+        self._risk = risk
+        self._leverage = leverage
+        self._exchange_id = exchange_id
+        self._account_id = account_id
+
+    async def _leverage_rate(self, symbol: str, fallback: int) -> int:
+        """读取账户-合约杠杆；未配置时回退调用方给的属性值。"""
+        if self._leverage is None:
+            return max(1, int(fallback))
+        return await self._leverage.rate(symbol, fallback=fallback)
+
+    async def get_market_data(self, symbol: str) -> dict[str, Any]:
+        """获取行情。"""
+        if hasattr(self._market, "ticker"):
+            data = await self._market.ticker(symbol)
+            return dict(data)
+        return {"symbol": symbol, "last_price": str(await self._market.price(symbol))}
+
+    async def get_kline(self, symbol: str, timeframe: str, limit: int) -> list[dict[str, Any]]:
+        """获取 K 线。"""
+        if hasattr(self._market, "klines"):
+            items = await self._market.klines(symbol, timeframe, limit)
+            return [dict(item) for item in items]
+        return []
+
+    async def get_account_info(self) -> dict[str, Any]:
+        """获取账户快照。"""
+        account = await self._trading.account()
+        if account is None:
+            return {"available": "0", "equity": "0", "currency": "USDT"}
+        return {
+            "exchange_id": account.exchange_id,
+            "account_id": account.account_id,
+            "currency": account.currency,
+            "equity": str(account.equity),
+            "available": str(account.available),
+            "margin": str(account.margin),
+            "unrealized_pnl": str(account.unrealized_pnl),
+            "updated_at_ms": account.updated_at_ms,
+        }
+
+    async def get_position(self, symbol: str | None = None) -> list[dict[str, Any]]:
+        """获取持仓。"""
+        positions = await self._trading.positions()
+        return [
+            {
+                "symbol": item.symbol,
+                "position_side": item.position_side.value,
+                "volume": str(item.volume),
+                "available": str(item.available),
+                "entry_price": str(item.entry_price),
+                "mark_price": str(item.mark_price),
+                "unrealized_pnl": str(item.unrealized_pnl),
+                "leverage": item.leverage,
+            }
+            for item in positions
+            if symbol is None or item.symbol == symbol
+        ]
+
+    async def get_risk_config(self) -> dict[str, Any]:
+        """获取策略生成必须遵守的风控上限（含按币种覆盖）。"""
+        payload = (await self._risk.config()).to_dict()
+        payload["symbol_overrides"] = await self._risk.symbol_overrides()
+        return payload
+
+    async def get_strategies(self) -> list[dict[str, Any]]:
+        """获取策略运行状态、最近事件与止损保护，供 Agent 持续监控。"""
+        result: list[dict[str, Any]] = []
+        for strategy in await self._strategies.list_strategies():
+            executions = await self._strategy_repository.list_executions(strategy.strategy_id)
+            protection = await self._risk.latest_protection(strategy.strategy_id)
+            payload = _strategy_dict(strategy)
+            engine_loaded = (
+                strategy.strategy_id in self._strategies.grid.plans
+                if strategy.mode is StrategyMode.GRID and strategy.status is StrategyStatus.RUNNING
+                else None
+            )
+            grid_monitoring = self._strategies.grid.monitoring(strategy.strategy_id)
+            last_fill_at = grid_monitoring["last_fill_at"]
+            if last_fill_at is None:
+                last_fill_at = next(
+                    (
+                        item["created_at_ms"]
+                        for item in executions
+                        if item.get("event_type") == StrategyEventType.FILLED.value
+                    ),
+                    None,
+                )
+            payload.update(
+                {
+                    "engine_loaded": engine_loaded,
+                    "open_order_count": len(self._strategies.grid.orders(strategy.strategy_id)),
+                    "health": _strategy_health(strategy, engine_loaded=engine_loaded),
+                    "generation": grid_monitoring["generation"],
+                    "last_fill_at": last_fill_at,
+                    "agent_monitored": strategy.agent_monitored,
+                }
+            )
+            payload.update(
+                {
+                    "updated_at_ms": strategy.updated_at_ms,
+                    "last_event": executions[0] if executions else None,
+                    "protection": (
+                        {
+                            "status": protection.status.value,
+                            "stop_loss_price": str(protection.stop_loss_price),
+                            "take_profit_price": (
+                                str(protection.take_profit_price)
+                                if protection.take_profit_price is not None
+                                else None
+                            ),
+                        }
+                        if protection is not None
+                        else None
+                    ),
+                }
+            )
+            result.append(payload)
+        return result
+
+    async def check_strategy_risk(self, params: Mapping[str, Any]) -> dict[str, Any]:
+        """在创建策略前预检 DIRECT 计划或 GRID 整体敞口。"""
+        mode, symbol, direct, grid = _strategy_configs(
+            params,
+            await self._contract_rule(str(params.get("symbol") or "BTC-USDT")),
+            await self._risk.config_for(str(params.get("symbol") or "BTC-USDT")),
+        )
+        risk_config = await self._risk.config_for(symbol)
+        # 杠杆以账户-合约配置为准：Agent/用户传入的 leverage 只作无配置时的兜底。
+        fallback_leverage = (
+            direct.leverage if direct is not None else _grid_leverage_for(grid)  # type: ignore[arg-type]
+        )
+        leverage = await self._leverage_rate(symbol, fallback_leverage)
+        if direct is not None:
+            direct = replace(direct, leverage=leverage)
+        account = await self._trading.account()
+        positions = await self._trading.positions()
+        atr = await self._market.atr(symbol, risk_config.atr_timeframe, risk_config.atr_period)
+        price = await self._market.price(symbol)
+        existing = sum(
+            (_position_notional(item) for item in positions if item.symbol == symbol),
+            Decimal("0"),
+        )
+        adjusted: dict[str, Any] = {}
+        if mode is StrategyMode.DIRECT:
+            assert direct is not None
+            direct_plan = build_direct_plan(
+                strategy_id="agent-preflight",
+                symbol=symbol,
+                config=direct,
+                entry_price=price,
+                atr=atr,
+                atr_multiplier=risk_config.atr_multiplier,
+                atr_timeframe=risk_config.atr_timeframe,
+                atr_period=risk_config.atr_period,
+            )
+            plan_volume = direct_plan.volume
+            plan_notional = direct_plan.notional
+            requested_notional = plan_notional
+            if plan_notional > risk_config.max_order_amount:
+                reduced = reduce_to_order_cap(
+                    volume=plan_volume,
+                    notional=plan_notional,
+                    cap=risk_config.max_order_amount,
+                    min_volume=direct.min_volume,
+                )
+                if reduced is not None:
+                    plan_volume, plan_notional = reduced
+                    adjusted = {"amount": amount_text(plan_notional / Decimal(leverage))}
+                    logger.warning(
+                        "worker.preflight_amount_reduced",
+                        symbol=symbol,
+                        notional_requested=str(requested_notional),
+                        notional=str(plan_notional),
+                        volume=str(plan_volume),
+                        max_order_amount=str(risk_config.max_order_amount),
+                    )
+            request = OrderRequest(
+                symbol=symbol,
+                side=OrderSide.BUY if direct_plan.side == "buy" else OrderSide.SELL,
+                volume=plan_volume,
+                order_type=OrderType.MARKET,
+                position_side=PositionSide(direct_plan.position_side),
+                reduce_only=False,
+                strategy_id="agent-preflight",
+                leverage=direct_plan.leverage,
+                notional=plan_notional,
+                stop_loss_price=direct_plan.stop_loss_price,
+                metadata=dict(direct_plan.metadata),
+            )
+            decision = await self._risk.evaluate(request, account=account, positions=positions)
+            checks = list(decision.checks)
+            summary = {
+                "notional": str(plan_notional),
+                "volume": str(plan_volume),
+                "stop_loss_price": str(direct_plan.stop_loss_price),
+                "leverage": direct_plan.leverage,
+            }
+            if requested_notional != plan_notional:
+                summary["requested_notional"] = str(requested_notional)
+        else:
+            assert grid is not None
+            contract_size = grid.contract_size
+            grid_plan = calculate_grid(grid, reference_price=price, atr=atr)
+            level = max(
+                grid_plan.levels,
+                key=lambda item: abs(item.price * item.volume * contract_size),
+            )
+            level_notional = abs(level.price * level.volume * contract_size)
+            requested_notional = level_notional
+            if level_notional > risk_config.max_order_amount:
+                reduced = reduce_to_order_cap(
+                    volume=grid.quantity_per_grid,
+                    notional=level_notional,
+                    cap=risk_config.max_order_amount,
+                )
+                if reduced is not None:
+                    quantity, _ = reduced
+                    capped_grid = replace(grid, quantity_per_grid=quantity)
+                    grid_plan = calculate_grid(capped_grid, reference_price=price, atr=atr)
+                    level = max(
+                        grid_plan.levels,
+                        key=lambda item: abs(item.price * item.volume * contract_size),
+                    )
+                    level_notional = abs(level.price * level.volume * contract_size)
+                    adjusted = {"quantity_per_grid": str(quantity)}
+                    logger.warning(
+                        "worker.preflight_grid_quantity_reduced",
+                        symbol=symbol,
+                        level_notional_requested=str(requested_notional),
+                        level_notional=str(level_notional),
+                        quantity_per_grid=str(quantity),
+                        max_order_amount=str(risk_config.max_order_amount),
+                    )
+            request = OrderRequest(
+                symbol=symbol,
+                side=OrderSide.BUY if level.side == "buy" else OrderSide.SELL,
+                volume=level.volume,
+                order_type=OrderType.LIMIT,
+                price=level.price,
+                position_side=PositionSide(level.position_side),
+                reduce_only=False,
+                strategy_id="agent-preflight",
+                leverage=leverage,
+                notional=level_notional,
+                metadata={
+                    # 与 ``EngineGridPort.place`` 下单口径保持一致：网格不带逐单止损价，
+                    # 风控只认整体止损元数据，避免预检靠 ``atr`` 蒙对而启动被拒。
+                    "grid_order": True,
+                    "grid_overall_stop_price": str(grid_plan.overall_stop_price),
+                },
+            )
+            decision = await self._risk.evaluate(request, account=account, positions=positions)
+            checks = list(decision.checks)
+            exposure_ok = (
+                grid_plan.max_exposure <= grid.max_position_amount
+                and grid.max_position_amount <= risk_config.max_position_amount
+                and existing + grid_plan.max_exposure <= risk_config.max_position_amount
+            )
+            margin_ok = (
+                account is not None
+                and account.available >= grid_plan.max_exposure / Decimal(leverage)
+            )
+            checks.extend(
+                [
+                    ("grid_max_exposure", exposure_ok),
+                    ("grid_available_margin", margin_ok),
+                ]
+            )
+            if decision.approved and not exposure_ok:
+                decision = type(decision)(
+                    False,
+                    f"网格整体敞口 {existing + grid_plan.max_exposure} 超过持仓上限 "
+                    f"{risk_config.max_position_amount}",
+                    tuple(checks),
+                )
+            elif decision.approved and not margin_ok:
+                decision = type(decision)(
+                    False, "可用保证金不足，无法承接网格整体敞口", tuple(checks)
+                )
+            summary = {
+                "max_exposure": str(grid_plan.max_exposure),
+                "level_count": len(grid_plan.levels),
+                "overall_stop_price": str(grid_plan.overall_stop_price),
+                "leverage": leverage,
+            }
+            if requested_notional != level_notional:
+                summary["requested_level_notional"] = str(requested_notional)
+        if mode is StrategyMode.DIRECT:
+            assert direct is not None
+            leverage = direct.leverage
+        available = account.available if account is not None else None
+        limits = {
+            "max_order_amount": amount_text(risk_config.max_order_amount),
+            "max_position_amount": amount_text(risk_config.max_position_amount),
+            "max_leverage": risk_config.max_leverage,
+            "leverage": leverage,
+            "max_margin": amount_text(
+                margin_cap(
+                    risk_config,
+                    leverage,
+                    existing_notional=existing,
+                    available_margin=available,
+                )
+            ),
+        }
+        if mode is StrategyMode.DIRECT:
+            assert direct is not None
+            limits["min_margin"] = amount_text(
+                direct.min_volume * price * direct.contract_size / Decimal(leverage)
+            )
+            limits["max_margin_by_leverage"] = margins_by_leverage(
+                risk_config,
+                existing_notional=existing,
+                available_margin=available,
+            )
+        summary.update({"leverage": leverage, "max_margin": limits["max_margin"]})
+        await self._risk.record_strategy_preflight(
+            symbol=symbol,
+            position_side=request.position_side.value,
+            decision=decision,
+            checks=checks,
+            plan=summary,
+        )
+        result: dict[str, Any] = {
+            "approved": decision.approved,
+            "reason": decision.reason,
+            "checks": dict(checks),
+            "mode": mode.value,
+            "symbol": symbol,
+            "plan": summary,
+            "limits": limits,
+            "risk": risk_config.to_dict(),
+        }
+        if adjusted:
+            result["adjusted"] = adjusted
+        return result
+
+    async def get_order(self, order_id: str) -> dict[str, Any] | None:
+        """按本地订单 ID 查询。"""
+        order = await self._trading_repository.get_order(order_id)
+        if order is None:
+            return None
+        return {
+            "local_order_id": order.local_order_id,
+            "exchange_order_id": order.exchange_order_id,
+            "symbol": order.symbol,
+            "side": order.side.value,
+            "status": order.status.value,
+            "price": str(order.price) if order.price is not None else None,
+            "volume": str(order.volume),
+            "filled_volume": str(order.filled_volume),
+            "avg_price": str(order.avg_price),
+            "strategy_id": order.strategy_id,
+        }
+
+    async def calculate_atr(self, symbol: str, timeframe: str, period: int) -> dict[str, Any]:
+        """计算 ATR。"""
+        value = await self._market.atr(symbol, timeframe, period)
+        return {"symbol": symbol, "timeframe": timeframe, "period": period, "atr": str(value)}
+
+    async def calculate_grid(self, symbol: str, **params: Any) -> dict[str, Any]:
+        """计算网格参数；面值与步长取自交易所合约规则。
+
+        工具调用方经常只带 ``symbol``（模型还拿不到区间时的预检），
+        此时按当前价±N×ATR 给出建议区间，而不是报「缺少数字参数」，
+        否则该工具对模型永远失败。返回体中的 ``band_source`` 用于区分
+        区间是调用方指定的还是后台推导的。
+        """
+        risk_config = await self._risk.config_for(symbol)
+        rule = await self._contract_rule(symbol)
+        atr = await self._market.atr(symbol, risk_config.atr_timeframe, risk_config.atr_period)
+        price = await self._market.price(symbol)
+        price_tick = _contract_value(
+            rule, "price_tick", _decimal(params.get("price_tick"), Decimal("0.01"))
+        )
+        stop_atr_multiplier = _decimal(
+            params.get("stop_atr_multiplier"), risk_config.atr_multiplier
+        )
+        requested_lower = decimal_or_none(params.get("lower_price"))
+        requested_upper = decimal_or_none(params.get("upper_price"))
+        if requested_lower is None or requested_upper is None:
+            # 区间缺失或不完整：只给一侧无法保证网格宽度，干脆按行情重算。
+            if atr <= 0:
+                raise StrategyValidationError(
+                    "行情 ATR 无效，无法推导建议网格区间，请显式传入 lower_price 与 upper_price"
+                )
+            lower_price, upper_price = _suggest_grid_band(
+                price=price,
+                atr=atr,
+                multiplier=stop_atr_multiplier,
+                price_tick=price_tick,
+            )
+            band_source = "derived"
+        else:
+            lower_price, upper_price = requested_lower, requested_upper
+            band_source = "requested"
+        config = GridConfig(
+            grid_mode=GridMode(str(params.get("grid_mode") or "NEUTRAL").upper()),
+            lower_price=lower_price,
+            upper_price=upper_price,
+            grid_count=int(params.get("grid_count") or 10),
+            quantity_per_grid=_decimal(params.get("quantity_per_grid"), Decimal("1")),
+            contract_size=_contract_value(
+                rule, "contract_size", _decimal(params.get("contract_size"), Decimal("1"))
+            ),
+            price_tick=price_tick,
+            stop_atr_multiplier=stop_atr_multiplier,
+            max_position_amount=_decimal(
+                params.get("max_position_amount"), risk_config.max_position_amount
+            ),
+        )
+        plan = calculate_grid(config, reference_price=price, atr=atr)
+        leverage = await self._leverage_rate(symbol, _grid_leverage_for(config))
+        level_notional = max(
+            (abs(level.price * level.volume * config.contract_size) for level in plan.levels),
+            default=Decimal("0"),
+        )
+        return {
+            "symbol": symbol,
+            "grid_mode": config.grid_mode.value,
+            "reference_price": str(plan.reference_price),
+            "lower_price": str(config.lower_price),
+            "upper_price": str(config.upper_price),
+            "grid_count": config.grid_count,
+            "quantity_per_grid": str(config.quantity_per_grid),
+            "band_source": band_source,
+            "spacing": str(plan.spacing),
+            "overall_stop_price": str(plan.overall_stop_price),
+            "max_exposure": str(plan.max_exposure),
+            "level_notional": str(level_notional),
+            "contract_size": str(config.contract_size),
+            "price_tick": str(config.price_tick),
+            "leverage": leverage,
+            "levels": [
+                {
+                    "index": level.index,
+                    "price": str(level.price),
+                    "side": level.side,
+                    "volume": str(level.volume),
+                    "take_profit_price": str(level.take_profit_price),
+                }
+                for level in plan.levels
+            ],
+        }
+
+    async def create_strategy(self, params: Mapping[str, Any]) -> dict[str, Any]:
+        """创建策略，可选择立即启动。"""
+        mode = StrategyMode(str(params.get("mode") or "DIRECT").upper())
+        symbol = str(params.get("symbol") or "BTC-USDT").upper()
+        rule = await self._contract_rule(symbol)
+        risk_config = await self._risk.config_for(symbol)
+        mode, symbol, direct, grid = _strategy_configs(params, rule, risk_config)
+        if direct is not None:
+            # 杠杆统一由账户-合约配置决定，忽略调用方传入值。
+            direct = replace(direct, leverage=await self._leverage_rate(symbol, direct.leverage))
+        source = StrategySource(str(params.get("source") or StrategySource.MANUAL.value).upper())
+        execution_id = params.get("source_execution_id")
+        decision_id = params.get("source_decision_id")
+        idempotency_key = str(params.get("idempotency_key") or "").strip() or None
+        if source is StrategySource.AGENT and not (execution_id and decision_id):
+            raise StrategyValidationError("Agent 策略必须关联运行 ID 与决策 ID")
+        strategy = await self._strategies.create(
+            name=str(params.get("name") or f"AI {mode.value}"),
+            symbol=symbol,
+            mode=mode,
+            direct=direct,
+            grid=grid,
+            budget=risk_config.max_position_amount,
+            exchange_id=self._exchange_id,
+            account_id=self._account_id,
+            source=source,
+            source_execution_id=str(execution_id) if execution_id else None,
+            source_decision_id=str(decision_id) if decision_id else None,
+            idempotency_key=idempotency_key,
+        )
+        if bool(params.get("auto_start")) and strategy.status is StrategyStatus.DRAFT:
+            await self._strategies.start(strategy.strategy_id)
+            refreshed = await self._strategies.get(strategy.strategy_id)
+            return _strategy_dict(refreshed)
+        return _strategy_dict(strategy)
+
+    async def update_strategy(self, params: Mapping[str, Any]) -> dict[str, Any]:
+        """更新策略参数。"""
+        strategy_id = str(params.get("strategy_id") or "")
+        strategy = await self._strategies.get(strategy_id)
+        risk_config = await self._risk.config_for(strategy.symbol)
+        if strategy.mode is StrategyMode.GRID and params.get("lower_price") is not None:
+            current_grid = strategy.grid
+            if current_grid is None:
+                raise ValueError("GRID 配置缺失")
+            take_profit_mode, take_profit_distance = _take_profit_params(
+                params,
+                current_grid,
+                source=strategy.source,
+                risk_config=risk_config,
+            )
+            new_grid = GridConfig(
+                grid_mode=GridMode(str(params.get("grid_mode") or current_grid.grid_mode.value)),
+                lower_price=_decimal(params.get("lower_price"), current_grid.lower_price),
+                upper_price=_decimal(params.get("upper_price"), current_grid.upper_price),
+                grid_count=int(params.get("grid_count") or current_grid.grid_count),
+                quantity_per_grid=_decimal(
+                    params.get("quantity_per_grid"), current_grid.quantity_per_grid
+                ),
+                contract_size=current_grid.contract_size,
+                price_tick=current_grid.price_tick,
+                take_profit_mode=take_profit_mode,
+                take_profit_distance=take_profit_distance,
+                stop_atr_multiplier=current_grid.stop_atr_multiplier,
+                max_position_amount=current_grid.max_position_amount,
+            )
+            await self._strategies.update_grid(strategy_id, new_grid)
+            # 策略预算统一由风控单策略最大名义仓位决定。
+            return _strategy_dict(
+                await self._strategy_repository.update_config(
+                    strategy_id, budget=risk_config.max_position_amount
+                )
+            )
+        if strategy.status not in {
+            StrategyStatus.DRAFT,
+            StrategyStatus.STOPPED,
+            StrategyStatus.ERROR,
+        }:
+            raise StrategyValidationError("运行中或暂停的策略不能直接调整参数")
+        await self._ensure_strategy_editable(strategy)
+        direct: DirectConfig | None = None
+        if strategy.mode is StrategyMode.DIRECT:
+            current_direct = strategy.direct
+            if current_direct is None:
+                raise StrategyValidationError("DIRECT 配置缺失")
+            rule = await self._contract_rule(strategy.symbol)
+            take_profit_mode, take_profit_distance = _take_profit_params(
+                params,
+                current_direct,
+                source=strategy.source,
+                risk_config=risk_config,
+            )
+            direct = DirectConfig(
+                direction=str(params.get("direction") or current_direct.direction).lower(),
+                amount=_decimal(params.get("amount"), current_direct.amount),
+                leverage=await self._leverage_rate(strategy.symbol, current_direct.leverage),
+                contract_size=_contract_value(
+                    rule,
+                    "contract_size",
+                    _decimal(params.get("contract_size"), current_direct.contract_size),
+                ),
+                take_profit_mode=take_profit_mode,
+                take_profit_distance=take_profit_distance,
+                price_tick=_contract_value(
+                    rule,
+                    "price_tick",
+                    _decimal(params.get("price_tick"), current_direct.price_tick),
+                ),
+                min_volume=_contract_value(
+                    rule,
+                    "min_volume",
+                    _decimal(params.get("min_volume"), current_direct.min_volume),
+                ),
+            )
+        updated = await self._strategy_repository.update_config(
+            strategy_id,
+            name=params.get("name"),
+            budget=risk_config.max_position_amount,
+            direct=direct,
+        )
+        return _strategy_dict(updated)
+
+    async def edit_strategy(self, params: Mapping[str, Any]) -> dict[str, Any]:
+        """编辑未启动或已停止且无持仓、无挂单的策略。"""
+        strategy_id = str(params.get("strategy_id") or "")
+        strategy = await self._strategies.get(strategy_id)
+        await self._ensure_strategy_editable(strategy)
+
+        symbol = str(params.get("symbol") or strategy.symbol).upper()
+        mode = StrategyMode(str(params.get("mode") or strategy.mode.value).upper())
+        if symbol != strategy.symbol or mode is not strategy.mode:
+            raise StrategyValidationError("交易对和策略模式不可修改")
+        rule = await self._contract_rule(symbol)
+        risk_config = await self._risk.config_for(symbol)
+
+        name = str(params.get("name") or "").strip()
+        if not name:
+            raise StrategyValidationError("策略名称不能为空")
+        # 策略预算统一由风控单策略最大名义仓位决定，不接受手工值。
+        budget = risk_config.max_position_amount
+
+        direct: DirectConfig | None = None
+        grid: GridConfig | None = None
+        if strategy.mode is StrategyMode.DIRECT:
+            current_direct = strategy.direct
+            if current_direct is None:
+                raise StrategyValidationError("DIRECT 配置缺失")
+            take_profit_mode, take_profit_distance = _take_profit_params(
+                params,
+                current_direct,
+                source=strategy.source,
+                risk_config=risk_config,
+            )
+            direct = DirectConfig(
+                direction=str(params.get("direction") or current_direct.direction).lower(),
+                amount=_decimal(params.get("amount"), current_direct.amount),
+                leverage=await self._leverage_rate(symbol, current_direct.leverage),
+                contract_size=_contract_value(
+                    rule,
+                    "contract_size",
+                    _decimal(params.get("contract_size"), current_direct.contract_size),
+                ),
+                take_profit_mode=take_profit_mode,
+                take_profit_distance=take_profit_distance,
+                price_tick=_contract_value(
+                    rule,
+                    "price_tick",
+                    _decimal(params.get("price_tick"), current_direct.price_tick),
+                ),
+                min_volume=_contract_value(
+                    rule,
+                    "min_volume",
+                    _decimal(params.get("min_volume"), current_direct.min_volume),
+                ),
+            )
+        else:
+            current_grid = strategy.grid
+            if current_grid is None:
+                raise StrategyValidationError("GRID 配置缺失")
+            take_profit_mode, take_profit_distance = _take_profit_params(
+                params,
+                current_grid,
+                source=strategy.source,
+                risk_config=risk_config,
+            )
+            grid = GridConfig(
+                grid_mode=GridMode(
+                    str(params.get("grid_mode") or current_grid.grid_mode.value).upper()
+                ),
+                lower_price=_decimal(params.get("lower_price"), current_grid.lower_price),
+                upper_price=_decimal(params.get("upper_price"), current_grid.upper_price),
+                grid_count=int(params.get("grid_count") or current_grid.grid_count),
+                quantity_per_grid=_decimal(
+                    params.get("quantity_per_grid"), current_grid.quantity_per_grid
+                ),
+                contract_size=_contract_value(
+                    rule,
+                    "contract_size",
+                    _decimal(params.get("contract_size"), current_grid.contract_size),
+                ),
+                price_tick=_contract_value(
+                    rule,
+                    "price_tick",
+                    _decimal(params.get("price_tick"), current_grid.price_tick),
+                ),
+                take_profit_mode=take_profit_mode,
+                take_profit_distance=take_profit_distance,
+                stop_atr_multiplier=_decimal(
+                    params.get("stop_atr_multiplier"), current_grid.stop_atr_multiplier
+                ),
+                max_position_amount=current_grid.max_position_amount,
+            )
+
+        await self._ensure_strategy_editable(await self._strategies.get(strategy_id))
+        updated = await self._strategy_repository.update_config(
+            strategy_id,
+            name=name,
+            budget=budget,
+            direct=direct,
+            grid=grid,
+        )
+        if updated.status is StrategyStatus.ERROR:
+            updated = await self._strategy_repository.update_status(
+                strategy_id, StrategyStatus.DRAFT
+            )
+        await self._strategy_repository.append_execution(
+            strategy_id,
+            StrategyEventType.ADJUSTED,
+            status=updated.status.value,
+            message="策略参数已更新",
+        )
+        return _strategy_dict(updated)
+
+    async def _contract_rule(self, symbol: str) -> dict[str, Any]:
+        """读取交易所合约规则；离线行情源允许退回客户端参数。"""
+        loader = getattr(self._market, "contract_info", None)
+        if loader is None:
+            return {}
+        try:
+            rule = dict(await loader(symbol))
+        except NotImplementedError:
+            return {}
+        if rule.get("tradable") is False:
+            raise StrategyValidationError(f"{symbol} 当前不可交易")
+        return rule
+
+    async def _ensure_strategy_editable(self, strategy: Any) -> None:
+        """确认策略当前没有运行风险，允许安全修改配置。"""
+        if strategy.status not in {
+            StrategyStatus.DRAFT,
+            StrategyStatus.STOPPED,
+            StrategyStatus.ERROR,
+        }:
+            raise StrategyValidationError("只有未启动或已停止的策略可以编辑")
+        positions = await self._trading.positions()
+        if any(item.symbol == strategy.symbol and item.volume > 0 for item in positions):
+            raise StrategyValidationError("策略交易对仍有持仓，请先平仓后再编辑")
+        orders = await self._trading_repository.list_open_orders()
+        if any(item.symbol == strategy.symbol for item in orders):
+            raise StrategyValidationError("策略交易对仍有未完成委托，请先撤单后再编辑")
+
+    async def stop_strategy(self, strategy_id: str) -> dict[str, Any]:
+        """停止策略。"""
+        updated = await self._strategies.stop(strategy_id, reason="agent")
+        return _strategy_dict(updated)
+
+    async def execute_trade(self, params: Mapping[str, Any]) -> dict[str, Any]:
+        """启动/恢复策略，由 Trading Engine 完成实际下单。"""
+        strategy_id = str(params.get("strategy_id") or "")
+        strategy = await self._strategies.get(strategy_id)
+        if strategy.status in {StrategyStatus.DRAFT, StrategyStatus.STOPPED, StrategyStatus.ERROR}:
+            result = await self._strategies.start(strategy_id)
+            if hasattr(result, "strategy"):
+                return _strategy_dict(result.strategy)
+            return _strategy_dict(result)
+        if strategy.status is StrategyStatus.PAUSED:
+            return _strategy_dict(await self._strategies.resume(strategy_id))
+        return _strategy_dict(strategy)
+
+    async def close_position(self, params: Mapping[str, Any]) -> dict[str, Any]:
+        """平仓或 AI 提前止损。"""
+        strategy_id = str(params.get("strategy_id") or "")
+        reason = str(params.get("reason") or "agent")
+        strategy = await self._strategies.get(strategy_id)
+        if not strategy.agent_monitored:
+            raise StrategyValidationError("不启用止盈的策略不允许 Agent 提前退出")
+        if bool(params.get("early")):
+            result = await self._strategies.early_exit(strategy_id, reason=reason)
+        else:
+            result = await self._strategies.close(strategy_id, reason=reason)
+        return {
+            "strategy_id": strategy_id,
+            "orders": (
+                [item.local_order_id for item in result]
+                if isinstance(result, list)
+                else [result.local_order_id]
+                if result is not None
+                else []
+            ),
+        }
+
+
+def _strategy_configs(
+    params: Mapping[str, Any], rule: Mapping[str, Any], risk_config: Any
+) -> tuple[StrategyMode, str, DirectConfig | None, GridConfig | None]:
+    """按交易所合约规则构建策略配置，供创建与预检共用。"""
+    mode = StrategyMode(str(params.get("mode") or "DIRECT").upper())
+    symbol = str(params.get("symbol") or "BTC-USDT").upper()
+    contract_size = _contract_value(
+        rule, "contract_size", _decimal(params.get("contract_size"), Decimal("1"))
+    )
+    price_tick = _contract_value(
+        rule, "price_tick", _decimal(params.get("price_tick"), Decimal("0.01"))
+    )
+    min_volume = _contract_value(
+        rule, "min_volume", _decimal(params.get("min_volume"), Decimal("1"))
+    )
+    source = StrategySource(str(params.get("source") or StrategySource.MANUAL.value).upper())
+    if source is StrategySource.AGENT:
+        take_profit_mode = risk_config.take_profit_mode
+        take_profit_distance = (
+            risk_config.take_profit
+            if risk_config.take_profit_mode is TakeProfitMode.MANUAL
+            else None
+        )
+    else:
+        take_profit_mode = TakeProfitMode(str(params.get("take_profit_mode") or "NONE"))
+        take_profit_distance = (
+            _decimal(params["take_profit_distance"])
+            if params.get("take_profit_distance") is not None
+            else None
+        )
+    if mode is StrategyMode.DIRECT:
+        return (
+            mode,
+            symbol,
+            DirectConfig(
+                direction=str(params.get("direction") or "long"),
+                amount=_decimal(params.get("amount"), Decimal("100")),
+                leverage=int(params.get("leverage") or 3),
+                contract_size=contract_size,
+                take_profit_mode=take_profit_mode,
+                take_profit_distance=take_profit_distance,
+                price_tick=price_tick,
+                min_volume=min_volume,
+            ),
+            None,
+        )
+    return (
+        mode,
+        symbol,
+        None,
+        GridConfig(
+            grid_mode=GridMode(str(params.get("grid_mode") or "NEUTRAL").upper()),
+            lower_price=_decimal(params.get("lower_price")),
+            upper_price=_decimal(params.get("upper_price")),
+            grid_count=int(params.get("grid_count") or 10),
+            quantity_per_grid=_decimal(params.get("quantity_per_grid"), Decimal("1")),
+            contract_size=contract_size,
+            price_tick=price_tick,
+            take_profit_mode=take_profit_mode,
+            take_profit_distance=take_profit_distance,
+            stop_atr_multiplier=_decimal(
+                params.get("stop_atr_multiplier"), risk_config.atr_multiplier
+            ),
+            max_position_amount=_decimal(
+                params.get("max_position_amount"), risk_config.max_position_amount
+            ),
+        ),
+    )
+
+
+def _grid_leverage_for(config: GridConfig) -> int:
+    """网格默认杠杆；最终订单仍由 Trading Engine 再次校验。"""
+    return 3
+
+
+def _position_notional(position: PositionSnapshot) -> Decimal:
+    """估算已有持仓名义金额，与风控检查使用同一口径。"""
+    if position.notional > 0:
+        return abs(position.notional)
+    price = position.mark_price or position.entry_price
+    return abs(price * position.volume)
+
+
+def _take_profit_params(
+    params: Mapping[str, Any],
+    current: DirectConfig | GridConfig,
+    *,
+    source: StrategySource,
+    risk_config: Any,
+) -> tuple[TakeProfitMode, Decimal | None]:
+    """解析止盈参数；Agent 策略始终继承风控管理模式。"""
+    if source is StrategySource.AGENT:
+        return (
+            risk_config.take_profit_mode,
+            risk_config.take_profit
+            if risk_config.take_profit_mode is TakeProfitMode.MANUAL
+            else None,
+        )
+    mode = TakeProfitMode(
+        str(params.get("take_profit_mode") or current.take_profit_mode.value).upper()
+    )
+    raw_distance = params.get("take_profit_distance")
+    if raw_distance is None:
+        distance = current.take_profit_distance if current.take_profit_mode is mode else None
+    elif raw_distance == "":
+        distance = None
+    else:
+        distance = _decimal(raw_distance)
+    return mode, distance
+
+
+def _strategy_health(strategy: Any, *, engine_loaded: bool | None = None) -> str:
+    """返回策略可观测健康状态，区分数据库状态与引擎实际状态。"""
+    if strategy.status is StrategyStatus.ERROR:
+        return "error"
+    if engine_loaded is False:
+        return "unavailable"
+    return "healthy"
+
+
+def _strategy_dict(strategy: Any) -> dict[str, Any]:
+    """把策略对象转换为工具返回值。"""
+    return {
+        "strategy_id": strategy.strategy_id,
+        "name": strategy.name,
+        "source": strategy.source.value,
+        "source_execution_id": strategy.source_execution_id,
+        "source_decision_id": strategy.source_decision_id,
+        "agent_monitored": strategy.agent_monitored,
+        "symbol": strategy.symbol,
+        "mode": strategy.mode.value,
+        "status": strategy.status.value,
+        "budget": str(strategy.budget),
+        "error": strategy.error,
+    }
+
+
+__all__ = ["WorkerToolBackend"]
