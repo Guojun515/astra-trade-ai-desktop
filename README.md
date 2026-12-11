@@ -2,12 +2,7 @@
 
 AstraTrade AI 是一个基于 Python 的本地桌面 AI 自动交易系统。默认对接 HTX USDT 本位永续合约，模型与交易所均支持多 Provider/多账户扩展；交易执行、持仓管理和强制止损由独立的 Trading Worker 负责。
 
-## 当前阶段
-
-Phase 5–8 核心链路已完成：基础风控与强制止损、DIRECT、GRID、AI Agent 工作流与工具审计；
-Phase 9 桌面 UI 八个页面与系统托盘；Phase 10 单元/集成测试、数据库备份恢复与 PyInstaller 配置。
-Phase 11 增加多模型 Provider、多交易所账户、凭证加密与账户维度交易运行时。
-真实 HTX / 模型凭证联调与 Windows 安装包实测仍待执行。
+> **免责声明**：本软件仅供学习与研究，涉及真实资金的自动化交易。AI 模型输出、交易所接口与网络环境均可能异常，可能导致资金损失；使用者需自行承担实盘风险与盈亏，作者不对任何直接或者间接损失负责。请先在模拟环境充分验证。
 
 ## 本地配置存储
 
@@ -15,16 +10,15 @@ Phase 11 增加多模型 Provider、多交易所账户、凭证加密与账户�
 
 - 模型 Provider：`ai_provider`
 - Agent 配置：`agent_config`
-- 交易所账户：`exchange_info`
-- 交易所凭证：`exchange_api_key`（Fernet 密文）
+- 交易所对接与账户：`exchange_info`、`exchange_account`（API Key/Secret 以 Fernet 密文存在 `exchange_info`）
 - UI 设置：`sys_config`，例如 `ui.theme`、`ui.close_action`、`ui.close_prompt`
 - 风控与策略：`risk_config`、`strategy_*`
 
 API Key/Secret 不明文入库。加密主密钥优先取 `ASTRA_SECRET_KEY`，否则自动生成 `data/.secret.key`。
 
-HTX 与模型凭证不再从 `.env` 读取；没有配置时 Worker/Agent 保持待配置状态，不执行交易或模型分析，等待用户在 UI 中填写。
+HTX 与模型凭证统一从 SQLite 读取，不从 `.env` 配置；没有配置时 Worker/Agent 保持待配置状态，不执行交易或模型分析，等待用户在 UI 中填写。
 
-当前运行时已支持多个 HTX 账户；其他交易所账户可以先保存到 SQLite，但需要实现对应 Adapter 后才会被 Worker 加载。模型侧支持 DeepSeek、OpenAI、Ollama、自定义中转等 OpenAI Chat Completions 兼容协议。
+支持多个 HTX 账户；接入其他交易所需实现对应 Adapter 后才会被 Worker 加载。模型侧支持 DeepSeek、OpenAI、Ollama、自定义中转等 OpenAI Chat Completions 兼容协议。
 
 ## 初始化环境
 
@@ -129,8 +123,7 @@ uv sync --extra ai
 - `docs/设计文档.md`：系统架构与功能规划。
 - `docs/HTX接口说明.md`：HTX V5 私有接口、签名、行情与 WebSocket 约定。
 - `docs/UI布局设计.md`：桌面 UI 布局与交互规范。
-- `docs/开发计划.md`：Phase 1–10 开发计划、验收标准与质量门禁。
-- `docs/发布与实盘检查清单.md`：打包、安装、恢复与实盘前安全门禁。
+- `docs/发布检查清单.md`：发布前的数据库、进程、风控、模拟盘、UI 与打包验收。
 
 ## 安全说明
 

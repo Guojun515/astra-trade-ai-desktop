@@ -200,7 +200,7 @@ Ticker 字段：`close`、`open`、`high`、`low`、`amount`、`vol`、
 
 ### 5.3 V5 公共行情
 
-以下接口存在且仍可用：
+以下公共接口可用：
 
 - `GET /v5/market/funding_rate`；
 - `GET /v5/market/open_interest`；
@@ -340,8 +340,8 @@ AccessKeyId=...&SignatureMethod=HmacSHA256&SignatureVersion=2&Timestamp=...
 
 ## 9. 安全约束
 
-- API Key / Secret 只从环境变量或 `.env` 读取，禁止硬编码；
-- 下单与撤单受 `ASTRA_HTX_TRADING_ENABLED` 控制，默认关闭；
+- API Key / Secret 通过交易所管理页面录入，以 Fernet 密文存储在 SQLite `exchange_info`，不写入 `.env`、日志或代码；
+- 下单与撤单受账户级交易开关控制（`exchange_account.trading_enabled`，交易所管理页面配置），默认关闭；
 - 关闭时调用交易方法会抛出 `HtxTradingDisabledError`；
 - 交易类 `POST` 不自动重试；
 - 不在未经确认的情况下自动修改资产模式、持仓模式或杠杆。

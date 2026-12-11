@@ -71,7 +71,8 @@ class Settings(BaseSettings):
     supervisor_start_timeout_seconds: float = 20.0  # Launcher 等待 Supervisor 启动上限
 
     # ---------- HTX 交易所配置（非敏感连接参数）----------
-    # API Key/Secret 只保存在 SQLite exchange_api_key，不读取环境变量。
+    # API Key/Secret 只以密文保存在 SQLite exchange_info，不读取环境变量。
+    # 下单开关是账户级的（exchange_account.trading_enabled），不在环境变量中配置。
     # V5 私有接口与旧版行情接口共用同一个域名；如需切换线路可用环境变量覆盖。
     htx_rest_host: str = "https://api.btcgateway.pro"
     htx_ws_public_url: str = "wss://api.btcgateway.pro/linear-swap-ws"

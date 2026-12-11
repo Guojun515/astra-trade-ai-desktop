@@ -1,10 +1,9 @@
 # AstraTrade AI — 桌面 UI 布局设计（第一阶段）
 
-> 状态：v0.3，与实现同步
 > 技术：PySide6（Qt Widgets）+ QSS + pyqtgraph
 > 默认窗口：1440 × 900，最小 1280 × 800
 
-## 一、已确认决策
+## 一、设计决策
 
 | 项目 | 决策 |
 |---|---|
@@ -238,11 +237,11 @@
 - 左侧主栏固定 `270px`：交易所卡片列出名称、连接状态 `StatusBadge`（绿 `已连接` / 橙 `未配置密钥` / 灰 `未启用`）与交易模式标签；选中态浅蓝底 + 左侧 3px 蓝条。
 - 右上 `CollapsibleCard`：未配置密钥或未启用时默认展开；已配置则收起为单行摘要（状态徽章 + 模式标签 + `测试连接` + `展开配置`）；头部右侧红色 `删除` 按钮删除当前交易所对接（二次确认）。
 - 展开表单：交易所编号与名称、API Key（复制）、API Secret（掩码 + 显隐切换）、REST 地址、交易对、交易模式胶囊多选（`直接交易 DIRECT` / `网格交易 GRID`）、模拟盘与默认交易所选择，高级设置含本地限频；底部 `保存配置`，头部提供 `测试连接` 与 `展开配置`。
-- 交易模式多选保存在 `exchange_info.extra_json` 的 `trade_modes`；模拟标记保存在 `exchange_info.demo`；`account_type` 当前仅 `futures`。
+- 交易模式多选保存在 `exchange_info.extra_json` 的 `trade_modes`；模拟标记保存在 `exchange_info.demo`；`account_type` 仅支持 `futures`。
 - 右下「下属账户」：账户行展示类型徽章（`合约账户` / `模拟合约账户`）、默认与允许交易徽章、账户模式与模拟资金/余额；操作列 `InlineActionsCell`（编辑 / 杠杆 / 切换 / 设为默认 / 充入金额 / 删除），`充入金额` 仅模拟账户可见。
 - 模拟账户无需真实密钥，余额与交易全部在本地撮合。
 - 「杠杆」入口打开账户杠杆弹窗：按合约维护期望杠杆，展示交易所实际值与同步状态；有持仓或挂单时下发需二次确认。
-- 新增账户弹窗：交易所固定为 HTX（当前唯一已实现的适配器）；账户类型仅合约，需选择保证金模式、持仓模式与允许交易开关；是否模拟继承所属交易所。
+- 新增账户弹窗：交易所固定为 HTX；账户类型仅合约，需选择保证金模式、持仓模式与允许交易开关；是否模拟继承所属交易所。
 - 删除账户只移除该账户及其杠杆配置；删除交易所对接会一并移除其下账户与凭证，两者均需二次确认。
 
 ## 九、大模型管理
@@ -285,10 +284,10 @@
 ┌ 系统设置 ───────────────────────────────────────────────────────────────────┐
 │ ┌ 常规设置 ─────────────────────┐ ┌ 运行环境与目录 ───────────────────────┐ │
 │ │ 主题         [浅色 ▾]         │ │ 版本     0.1.0                        │ │
-│ │ 开机自启     [✓] 自动启动后台 │ │ 数据库   C:\AstraTrade\data\astra.db  │ │
-│ │ 关闭窗口提醒 [✓]              │ │          （18.00 MB）                 │ │
-│ │ 默认关闭行为 [最小化到托盘 ▾] │ │ 数据目录 C:\AstraTrade\data [打开目录]│ │
-│ └───────────────────────────────┘ │ 日志目录 C:\AstraTrade\logs [打开目录]│ │
+│ │ 开机自启     [✓] 自动启动后台 │ │ 数据库   …\AstraTrade\data\          │ │
+│ │ 关闭窗口提醒 [✓]              │ │          astra_trade.db（18.00 MB） │ │
+│ │ 默认关闭行为 [最小化到托盘 ▾] │ │ 数据目录 …\AstraTrade\data [打开目录]│ │
+│ └───────────────────────────────┘ │ 日志目录 …\AstraTrade\logs [打开目录]│ │
 │                                   └───────────────────────────────────────┘ │
 ├─ 进程状态 ───────────────────────────────────────────────────────────────────┤
 │ 进程  状态        PID    重启次数  错误                                      │
@@ -296,7 +295,7 @@
 └──────────────────────────────────────────────────────────────────────────────┘
 ```
 
-- 上半区左右对称双卡：左卡「常规设置」（主题 `ComboBox`、开机自启、关闭窗口提醒、默认关闭行为），右卡「运行环境与目录」（版本、数据库路径与大小、数据目录、日志目录）。
+- 上半区左右对称双卡：左卡「常规设置」（主题 `ComboBox`、开机自启、关闭窗口提醒、默认关闭行为），右卡「运行环境与目录」（版本、数据库路径与大小、数据目录、日志目录）。打包版目录位于 `%LOCALAPPDATA%\AstraTrade`，开发环境为仓库下 `data/`、`logs/`。
 - 数据目录与日志目录右侧「打开目录」按钮调用 `QDesktopServices.openUrl(QUrl.fromLocalFile(...))`。
 - 下半区「进程状态」使用 `DataTable`（进程 / 状态 / PID / 重启次数 / 错误），状态列绿色 `StatusBadge` 展示 `healthy`，异常显示红色。
 
@@ -327,7 +326,7 @@ UI 不直接写红色/绿色，统一使用语义 token：
 | `danger` | 危险操作 | `#E5484D` | `#D92D20` |
 | `danger_soft` | 错误横幅背景 | `#3A1D22` | `#FEECEC` |
 
-**注意**：红涨绿跌是用户确认的规则；同时配合 `▲ / ▼` 和 `+ / -` 符号，避免只靠颜色传达信息。
+**注意**：红涨绿跌；同时配合 `▲ / ▼` 和 `+ / -` 符号，避免只靠颜色传达信息。
 
 ### 视觉原则
 
@@ -377,6 +376,7 @@ desktop/
 │   ├── tokens.py          # 深色/浅色语义 token
 │   ├── styles.py          # 由 token 生成全局 QSS
 │   ├── icons.py           # QPainter 线性图标与品牌 Logo
+│   ├── app_icon.py        # Windows 图标与任务栏 AppUserModelID
 │   ├── assets.py          # 运行时绘制 QSS 所需对勾/箭头 PNG
 │   └── theme_manager.py   # 切换主题、保存设置、通知自绘控件
 ├── widgets/
@@ -394,6 +394,7 @@ desktop/
 │   ├── master_list.py     # 左侧主列表项：标题 + 状态徽章 + 标签，选中态蓝条
 │   ├── structured_row_card.py  # 列表复合行（左中右三段式）
 │   ├── strategy_row_card.py    # 策略列表复合行
+│   ├── position_row_card.py    # 持仓列表复合行
 │   ├── alert_banner.py    # 浅蓝/浅黄/浅红提示横幅
 │   ├── chip_group.py      # 胶囊复选框组（交易模式 / 能力模式多选）
 │   ├── forms.py           # Field / FieldGrid / SwitchRow / ToggleSwitch
@@ -415,6 +416,7 @@ desktop/
 │   ├── market_chart.py    # pyqtgraph 蜡烛图与成交量
 │   └── countdown.py       # 下一根 K 线倒计时
 ├── views/
+│   ├── base.py            # 页面基类与公共辅助
 │   ├── dashboard.py
 │   ├── market.py
 │   ├── strategy.py
@@ -438,7 +440,9 @@ desktop/
 └── services/
     ├── api_client.py      # 调用 Supervisor HTTP API
     ├── api_task.py        # 后台任务封装（线程池 + 回调）
-    └── ws_client.py       # 订阅 Supervisor WebSocket
+    ├── ws_client.py       # 订阅 Supervisor WebSocket 连接基础层
+    ├── status_ws.py       # 进程/系统状态推送订阅
+    └── market_ws.py       # 行情推送订阅（/ws/market）
 ```
 
 另有 `utils/error_formatter.py`：`format_api_error(exc)` 把 httpx 异常解析为
@@ -456,18 +460,7 @@ desktop/
 - 枚举编码（订单状态、买卖方向、策略模式、止盈模式、风控记录、进程状态、Agent 动作等）在界面统一转换为中文展示；存储与 API 请求体保留英文编码。映射集中在 `viewmodels/labels.py`，下拉框用 `itemData` 携带编码（`combo.current_value()` 取值），未收录编码原样显示。
 - 错误提示与确认弹窗统一使用 `widgets/message_dialog.py` 的 `MessageDialog`（无边框圆角卡片、语义图标、可折叠技术详情、全中文按钮），禁止直接使用 `QMessageBox` 或打印 httpx 异常原文；API 异常一律经 `utils/error_formatter.py` 的 `format_api_error` 解析，`DesktopContext.call` 失败时 `last_error` 保存人话提示、`last_error_exc` 保留原始异常供弹窗展开技术详情。
 
-## 十四、实现顺序
-
-1. **UI 骨架**：QApplication、主窗口、侧边栏、顶部状态栏、8 个页面占位、主题切换、托盘。
-2. **仪表盘**：KPI 卡片、持仓/策略表格、模拟数据。
-3. **交易所管理 + 行情中心**：API 配置、连接测试、余额、K 线只读。
-4. **策略管理 + 交易管理**：列表、详情抽屉、创建向导、平仓/撤单。
-5. **风控管理 + 大模型管理 + 系统设置**：参数表单、状态展示、记录列表。
-6. **实时更新与异常状态**：WebSocket、断线横幅、Toast、通知中心。
-7. **打包**：PyInstaller，托盘、开机自启、用户数据目录。
-8. **迭代**：多账户与模拟盘、杠杆配置弹窗、币种风控覆盖、盈亏分析页签、多模型管理与调用日志。
-
-## 十五、启动页
+## 十四、启动页
 
 ```text
 ┌ 580 × 300 透明窗口 ─────────────────────────────────────────────┐
@@ -489,15 +482,15 @@ desktop/
 - 状态：`Core Engine` / `AI Agent` / `Trading Worker` 三枚玻璃胶囊，支持 `pending` / `loading` / `ready`，loading 有扩散脉冲环。
 - 进度：单 QTimer 16ms 驱动，数值平滑逼近目标；自绘蓝青渐变进度条、右端发光与 1.8s 流光。
 - 动效：入场 280ms OutCubic；呼吸光晕 2.6s；所有服务 ready 且进度 100% 后停顿 150ms，再以 200ms 淡出并关闭。
-- 接口：`set_module_status` / `set_progress` / `finish_and_close`；`StartupLoading` 保留 `set_status` / `show_error` / `pump` / `finish` 兼容 launcher。
+- 接口：`set_module_status` / `set_progress` / `finish_and_close`；另有 `set_status` / `show_error` / `pump` / `finish` 供 Launcher 以纯文本状态驱动。
 - 启动链路：launcher 显示启动页并等待 Supervisor；启动桌面进程时设置 `ASTRA_SKIP_SPLASH=1`，避免重复启动页。直接运行 `astra-desktop` 时由 `desktop.app` 显示并淡出到主窗口。
 - 打包：`packaging/astra_trade.spec` 包含 `desktop/assets` 并设置 `app_icon.ico` 为 exe 图标；图标由 `packaging/build_app_icon.py` 从 PNG 生成多尺寸 ico。
 
-## 十六、实现假设与后续扩展
+## 十五、设计边界与扩展方向
 
 - 默认主题为浅色（白色），用户可在系统设置切换深色；选择写入 SQLite `sys_config`（`ui.theme`）并在下次启动时恢复。
-- 支持同一交易所下多个合约账户；模拟由交易所标记开启（本地虚拟资金）；顶部账户选择器会联动仪表盘、行情、策略、交易、风控与交易所页面。
+- 支持同一交易所下多个合约账户；模拟由交易所标记开启（本地虚拟资金）；顶部账户选择器联动仪表盘、行情、策略、交易、风控与交易所页面。
 - 不提供手动开仓，仅支持手动平仓和撤单。
-- 盈亏分析已按成交维度实现，并合并实时未实现盈亏；权益曲线仍可继续扩展。
-- 图表当前包含蜡烛图、成交量副图、最新价价签与倒计时；ATR 用于风控与策略计算，不作为图表副图绘制。
+- 盈亏分析按成交维度汇总，并合并实时未实现盈亏；权益曲线为后续扩展方向。
+- 图表包含蜡烛图、成交量副图、最新价价签与倒计时；ATR 用于风控与策略计算，不作为图表副图绘制。
 - 若后续需要手动开仓或更多指标，再扩展 UI。
