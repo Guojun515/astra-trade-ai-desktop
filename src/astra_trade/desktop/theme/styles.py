@@ -1109,23 +1109,6 @@ QFrame#ChatAvatar {{
     border: 1px solid {tokens.border};
     border-radius: 14px;
 }}
-QFrame#ChatComposer {{
-    background-color: {tokens.surface};
-    border: 1px solid {tokens.border_strong};
-    border-radius: 14px;
-}}
-QFrame#ChatComposer[disabled="true"] {{
-    background-color: {tokens.surface_alt};
-    border: 1px dashed {tokens.border_strong};
-}}
-QPlainTextEdit#ChatInput, QPlainTextEdit#ChatInput:disabled {{
-    background: transparent;
-    border: none;
-    padding: 2px 4px;
-    font-family: "Microsoft YaHei UI", "Segoe UI", "PingFang SC", sans-serif;
-    font-size: 13px;
-    color: {tokens.muted};
-}}
 QFrame#ChatToolDetail {{
     background-color: {tokens.surface_alt};
     border: 1px solid {tokens.border};
@@ -1203,26 +1186,6 @@ QFrame#DecisionFooter {{
     background: transparent;
     border: none;
     border-top: 1px solid {tokens.row_line};
-}}
-QFrame#AutoCommandBar {{
-    background-color: {tokens.surface};
-    border: none;
-    border-top: 1px solid {tokens.border};
-}}
-QPushButton#AutoQuickChip {{
-    background-color: {tokens.surface_alt};
-    color: {tokens.muted};
-    border: 1px solid {tokens.border};
-    border-radius: 10px;
-    padding: 2px 10px;
-    min-height: 18px;
-    font-size: 11px;
-    font-weight: 500;
-}}
-QPushButton#AutoQuickChip:hover {{
-    border-color: {tokens.accent};
-    color: {tokens.accent};
-    background-color: {tokens.accent_soft};
 }}
 QPushButton#SidebarSectionToggle {{
     background: transparent;

@@ -1,4 +1,4 @@
-"""AI Agent 研判与对话工作台页面：自动研判流、真实工具调用详情与未实现功能禁用提示。"""
+"""AI Agent 研判工作台页面：自动研判流、真实工具调用详情与策略建议展示。"""
 
 from __future__ import annotations
 
@@ -14,10 +14,8 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QPlainTextEdit,
     QPushButton,
     QScrollArea,
-    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -37,16 +35,6 @@ from astra_trade.desktop.widgets.panel import Panel
 from astra_trade.desktop.widgets.status_badge import StatusBadge
 from astra_trade.desktop.widgets.toast import show_toast
 
-_QUICK_PROMPTS: tuple[str, ...] = (
-    "分析当前持仓风险",
-    "扫描监控币种机会",
-    "复盘今日盈亏",
-)
-_AUTO_QUICK_PROMPTS: tuple[str, ...] = (
-    "立即复盘当前持仓",
-    "评估 BTC-USDT 盘面",
-    "检查策略风控状态",
-)
 _PAGE_SIZE = 20
 _MAX_LOADED_DECISIONS = 100
 _MAX_TOOL_PREVIEW_CHARS = 240
@@ -248,12 +236,10 @@ class _ToolToggleButton(QPushButton):
 
 
 class AiAgentPage(BasePage):
-    """AI Agent 研判与对话工作台。
+    """AI Agent 自动研判工作台。
 
-    左侧区分「自动化」与「对话」两类工作流：
-    1. 自动化视图展示「自动研判分析流」、按币种与动作筛选、真实决策流及工具调用详情；
-    2. 对话视图提供可点击预览的「交互式对话（规划中）」占位工作台，
-       多会话创建、自由文本对话、快捷指令、单轮模型与多 Skill 切换统一置为禁用态并附带说明。
+    左侧展示「自动研判分析流」入口；右侧支持按币种、动作与时间范围筛选，
+    展示真实决策流、工具调用详情与策略建议卡片。
     """
 
     requires_account = False
@@ -262,7 +248,7 @@ class AiAgentPage(BasePage):
         """创建 AI Agent 工作台页面。"""
         super().__init__(
             "AI Agent",
-            "自动化研判监控流与交互式 AI 对话工作台。",
+            "自动化研判监控流与 AI 决策工作台。",
             context,
             parent,
         )
@@ -272,7 +258,6 @@ class AiAgentPage(BasePage):
         self._models: list[dict[str, Any]] = []
         self._decisions: list[dict[str, Any]] = []
         self._tool_calls: list[dict[str, Any]] = []
-        self._active_mode: str = "automation"
         self._selected_symbol: str = ""
         self._selected_action: str = ""
         self._selected_time_range: str = ""
@@ -318,8 +303,8 @@ class AiAgentPage(BasePage):
         body.setContentsMargins(0, 0, 0, 0)
         body.setSpacing(14)
 
-        # 左侧：搜索 + 可折叠独立滚动「自动化 / 对话」分区（252px）-----------
-        self.history_panel = Panel("工作流与对话", "区分自动化研判与自由对话", self)
+        # 左侧：搜索 + 可折叠独立滚动「自动化」分区（252px）-----------------------
+        self.history_panel = Panel("工作流", "自动化研判任务", self)
         self.history_panel.setFixedWidth(252)
 
         self.sidebar_search = QLineEdit(self.history_panel)
@@ -350,71 +335,23 @@ class AiAgentPage(BasePage):
         self.stream_item.set_selected(True)
         self.stream_item.set_status("等待同步", "neutral")
         self.stream_item.set_chips([("等待首次研判", "neutral")])
-        self.stream_item.clicked.connect(lambda _key: self._switch_mode("automation"))
         self._automation_list_layout.addWidget(self.stream_item)
         self._automation_list_layout.addStretch(1)
         self.auto_scroll.setWidget(auto_container)
         self.history_panel.add_widget(self.auto_scroll)
 
-        section_divider = QFrame(self.history_panel)
-        section_divider.setObjectName("HLine")
-        section_divider.setFixedHeight(1)
-        self.history_panel.add_widget(section_divider)
-
-        chat_header = QHBoxLayout()
-        chat_header.setContentsMargins(0, 2, 0, 0)
-        chat_header.setSpacing(6)
-        self.chat_section_toggle = QPushButton("▾ 对话", self.history_panel)
-        self.chat_section_toggle.setObjectName("SidebarSectionToggle")
-        self.chat_section_toggle.setFixedHeight(26)
-        self.chat_section_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.chat_section_toggle.clicked.connect(self._toggle_chat_section)
-        self.new_chat_button = QPushButton("+ 新建", self.history_panel)
-        self.new_chat_button.setObjectName("Ghost")
-        self.new_chat_button.setFixedHeight(26)
-        self.new_chat_button.setEnabled(False)
-        self.new_chat_button.setToolTip("暂未实现：多会话创建与历史持久化将在后续版本开放")
-        chat_header.addWidget(self.chat_section_toggle, 1, Qt.AlignmentFlag.AlignVCenter)
-        chat_header.addWidget(self.new_chat_button, 0, Qt.AlignmentFlag.AlignVCenter)
-        self.history_panel.add_layout(chat_header)
-
-        self.chat_scroll = QScrollArea(self.history_panel)
-        self.chat_scroll.setWidgetResizable(True)
-        self.chat_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self.chat_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        chat_container = QWidget(self.chat_scroll)
-        self._chat_list_layout = QVBoxLayout(chat_container)
-        self._chat_list_layout.setContentsMargins(0, 2, 0, 2)
-        self._chat_list_layout.setSpacing(6)
-        self.chat_preview_item = MasterListItem("chat-preview", "交互式对话", chat_container)
-        self.chat_preview_item.set_selected(False)
-        self.chat_preview_item.set_status("规划中", "neutral")
-        self.chat_preview_item.set_chips([("持仓诊断", "neutral"), ("复盘问答", "neutral")])
-        self.chat_preview_item.setToolTip("点击预览交互式对话工作台（功能规划中）")
-        self.chat_preview_item.clicked.connect(lambda _key: self._switch_mode("chat"))
-        self._chat_list_layout.addWidget(self.chat_preview_item)
-
-        self.history_hint = QLabel("多会话存档与流式问答暂未开放", chat_container)
-        self.history_hint.setObjectName("FieldHint")
-        self.history_hint.setWordWrap(True)
-        self._chat_list_layout.addWidget(self.history_hint)
-        self._chat_list_layout.addStretch(1)
-        self.chat_scroll.setWidget(chat_container)
-        self.history_panel.add_widget(self.chat_scroll, 1)
+        self.history_panel.add_stretch(1)
         body.addWidget(self.history_panel)
 
-        # 右侧：双模式主工作台卡片（自动化视图 / 对话预览视图）----------------
-        self.chat_card = QFrame(self)
-        self.chat_card.setObjectName("Card")
-        card_layout = QVBoxLayout(self.chat_card)
+        # 右侧：自动研判流工作台卡片 ------------------------------------
+        self.workspace_card = QFrame(self)
+        self.workspace_card.setObjectName("Card")
+        card_layout = QVBoxLayout(self.workspace_card)
         card_layout.setContentsMargins(16, 12, 16, 12)
         card_layout.setSpacing(0)
 
-        self.workspace_stack = QStackedWidget(self.chat_card)
-        card_layout.addWidget(self.workspace_stack, 1)
-
-        # 视图 1：自动化研判流（紧凑头部 + 消息流 + 底部快捷研判栏）
-        self.automation_view = QWidget(self.workspace_stack)
+        # 自动化研判流（紧凑头部 + 筛选栏 + 消息流）
+        self.automation_view = QWidget(self.workspace_card)
         auto_layout = QVBoxLayout(self.automation_view)
         auto_layout.setContentsMargins(0, 0, 0, 0)
         auto_layout.setSpacing(8)
@@ -556,168 +493,12 @@ class AiAgentPage(BasePage):
         self.new_results_button.clicked.connect(self._apply_pending_refresh)
         auto_layout.addWidget(self.new_results_button)
 
-        # 底部固定吸附快捷指令 / 单次研判输入栏（形成工作台闭环）
-        self.auto_command_bar = QFrame(self.automation_view)
-        self.auto_command_bar.setObjectName("AutoCommandBar")
-        cmd_layout = QVBoxLayout(self.auto_command_bar)
-        cmd_layout.setContentsMargins(0, 8, 0, 0)
-        cmd_layout.setSpacing(6)
+        card_layout.addWidget(self.automation_view, 1)
 
-        cmd_quick_row = QHBoxLayout()
-        cmd_quick_row.setContentsMargins(0, 0, 0, 0)
-        cmd_quick_row.setSpacing(6)
-        self.auto_quick_buttons: list[QPushButton] = []
-        for prompt in _AUTO_QUICK_PROMPTS:
-            chip = QPushButton(prompt, self.auto_command_bar)
-            chip.setObjectName("AutoQuickChip")
-            chip.setCursor(Qt.CursorShape.PointingHandCursor)
-            chip.setToolTip(f"快捷触发单次研判（关注：{prompt}）")
-            chip.clicked.connect(lambda _checked=False, text=prompt: self._submit_auto_command(text))
-            self.auto_quick_buttons.append(chip)
-            cmd_quick_row.addWidget(chip)
-        cmd_quick_row.addStretch(1)
-        cmd_hint = QLabel("快捷研判 · 自由对话开发中", self.auto_command_bar)
-        cmd_hint.setObjectName("FieldHint")
-        cmd_quick_row.addWidget(cmd_hint)
-        cmd_layout.addLayout(cmd_quick_row)
-
-        cmd_input_row = QHBoxLayout()
-        cmd_input_row.setContentsMargins(0, 0, 0, 0)
-        cmd_input_row.setSpacing(8)
-        self.auto_input_box = QLineEdit(self.auto_command_bar)
-        self.auto_input_box.setFixedHeight(32)
-        self.auto_input_box.setPlaceholderText(
-            "输入补充研判关注点，或点击上方快捷指令触发单次研判（自由对话开发中）…"
-        )
-        self.auto_input_box.returnPressed.connect(self._submit_auto_command)
-        self.auto_send_button = QPushButton("立即研判", self.auto_command_bar)
-        self.auto_send_button.setObjectName("Primary")
-        self.auto_send_button.setProperty("compact", "true")
-        self.auto_send_button.setFixedHeight(32)
-        self.auto_send_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.auto_send_button.setToolTip("以当前指令意图触发一次实时 Agent 分析")
-        self.auto_send_button.clicked.connect(lambda: self._submit_auto_command())
-        cmd_input_row.addWidget(self.auto_input_box, 1)
-        cmd_input_row.addWidget(self.auto_send_button, 0)
-        cmd_layout.addLayout(cmd_input_row)
-        auto_layout.addWidget(self.auto_command_bar)
-
-        # 视图 2：交互式对话预览（规划中占位 + 快捷指令 + 禁用输入区）
-        self.chat_view = QWidget(self.workspace_stack)
-        chat_view_layout = QVBoxLayout(self.chat_view)
-        chat_view_layout.setContentsMargins(0, 0, 0, 0)
-        chat_view_layout.setSpacing(12)
-
-        chat_top = QHBoxLayout()
-        chat_top.setContentsMargins(0, 0, 0, 0)
-        chat_top.setSpacing(10)
-        chat_title = QLabel("交互式对话", self.chat_view)
-        chat_title.setObjectName("SectionTitle")
-        self.chat_status_badge = StatusBadge("规划中 · 暂未开放", "neutral", self.chat_view)
-        self.chat_status_badge.setToolTip(
-            "自由文本对话、快捷指令、多会话与单轮模型/Skill 切换正在规划开发中"
-        )
-        self.back_to_auto_button = QPushButton("返回自动研判流 →", self.chat_view)
-        self.back_to_auto_button.setObjectName("LinkButton")
-        self.back_to_auto_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.back_to_auto_button.clicked.connect(lambda: self._switch_mode("automation"))
-        chat_top.addWidget(chat_title, 0, Qt.AlignmentFlag.AlignVCenter)
-        chat_top.addWidget(self.chat_status_badge, 0, Qt.AlignmentFlag.AlignVCenter)
-        chat_top.addStretch(1)
-        chat_top.addWidget(self.back_to_auto_button, 0, Qt.AlignmentFlag.AlignVCenter)
-        chat_view_layout.addLayout(chat_top)
-
-        chat_divider = QFrame(self.chat_view)
-        chat_divider.setObjectName("HLine")
-        chat_divider.setFixedHeight(1)
-        chat_view_layout.addWidget(chat_divider)
-
-        self.chat_preview_empty = EmptyStateWidget(
-            "交互式自由对话规划中",
-            "即将支持围绕当前持仓、行情 K 线与历史盈亏进行多轮问答、快捷指令诊断与自然语言草拟策略。\n"
-            "当前可返回「自动化 → 自动研判分析流」查看定时研判或触发「立即分析」。",
-            self.chat_view,
-            action_text="前往自动研判流",
-        )
-        self.chat_preview_empty.action_clicked.connect(lambda: self._switch_mode("automation"))
-        chat_view_layout.addWidget(self.chat_preview_empty, 1)
-
-        # 快捷指令胶囊行（未实现 → 禁用 + 提示）
-        quick_row = QHBoxLayout()
-        quick_row.setContentsMargins(0, 0, 0, 0)
-        quick_row.setSpacing(8)
-        self.quick_prompt_buttons: list[QPushButton] = []
-        for prompt in _QUICK_PROMPTS:
-            chip = QPushButton(prompt, self.chat_view)
-            chip.setObjectName("TagChip")
-            chip.setEnabled(False)
-            chip.setToolTip("暂未实现：交互式快捷指令将在后续版本开放")
-            self.quick_prompt_buttons.append(chip)
-            quick_row.addWidget(chip)
-        quick_row.addStretch(1)
-        chat_view_layout.addLayout(quick_row)
-
-        # 底部极简圆角输入区（未实现 → 禁用 + 明确提示）
-        self.composer = QFrame(self.chat_view)
-        self.composer.setObjectName("ChatComposer")
-        self.composer.setProperty("disabled", "true")
-        composer_layout = QVBoxLayout(self.composer)
-        composer_layout.setContentsMargins(14, 10, 14, 10)
-        composer_layout.setSpacing(8)
-
-        self.input_box = QPlainTextEdit(self.composer)
-        self.input_box.setObjectName("ChatInput")
-        self.input_box.setFixedHeight(56)
-        self.input_box.setEnabled(False)
-        self.input_box.setPlaceholderText(
-            "交互式自由对话暂未实现（规划中），请返回「自动化」点击「立即分析」或在「Agent 配置」开启自动调度…"
-        )
-        self.input_box.setToolTip("暂未实现：自由文本对话与流式回复将在后续版本开放")
-        composer_layout.addWidget(self.input_box)
-
-        composer_footer = QHBoxLayout()
-        composer_footer.setContentsMargins(0, 0, 0, 0)
-        composer_footer.setSpacing(8)
-        self.model_selector = ComboBox(self.composer)
-        self.model_selector.setMinimumWidth(240)
-        self.model_selector.setMaximumWidth(320)
-        self.model_selector.addItem("默认绑定模型", "")
-        self.model_selector.setEnabled(False)
-        self.model_selector.setToolTip(
-            "暂未实现：单轮对话临时切换模型暂未开放；当前请在「Agent 配置 → 任务模型绑定」中配置"
-        )
-
-        self.skill_selector = ComboBox(self.composer)
-        self.skill_selector.setFixedWidth(160)
-        self.skill_selector.addItem("内置默认策略", "default")
-        self.skill_selector.setEnabled(False)
-        self.skill_selector.setToolTip("暂未实现：多 Skill 技能模板切换将在后续版本开放")
-
-        composer_footer.addWidget(self.model_selector)
-        composer_footer.addWidget(self.skill_selector)
-        composer_footer.addStretch(1)
-
-        self.composer_hint = QLabel("规划中 · 敬请期待", self.composer)
-        self.composer_hint.setObjectName("FieldHint")
-        composer_footer.addWidget(self.composer_hint)
-
-        self.send_button = QPushButton("发送", self.composer)
-        self.send_button.setObjectName("Primary")
-        self.send_button.setFixedWidth(84)
-        self.send_button.setEnabled(False)
-        self.send_button.setToolTip("暂未实现：交互式对话发送将在后续版本开放")
-        composer_footer.addWidget(self.send_button)
-        composer_layout.addLayout(composer_footer)
-        chat_view_layout.addWidget(self.composer)
-
-        self.workspace_stack.addWidget(self.automation_view)
-        self.workspace_stack.addWidget(self.chat_view)
-        self._switch_mode("automation")
-
-        body.addWidget(self.chat_card, 1)
+        body.addWidget(self.workspace_card, 1)
         self.content.addLayout(body, 1)
 
-        self._render_messages(force=True)
+        self._render_messages(force=True, scroll_to_bottom=True)
 
     def _refresh_with_loading(self) -> None:
         """手动点击刷新时强制拉取最新一页并恢复顶部视图。"""
@@ -746,9 +527,7 @@ class AiAgentPage(BasePage):
                 if str(item.get("execution_id") or "").strip()
             )
         )
-        tool_calls = (
-            client.agent_tool_calls(limit=500, execution_ids=exec_ids) if exec_ids else []
-        )
+        tool_calls = client.agent_tool_calls(limit=500, execution_ids=exec_ids) if exec_ids else []
         return {
             "agent_config": client.agent_config(),
             "agent_status": client.agent_status(),
@@ -774,9 +553,7 @@ class AiAgentPage(BasePage):
         incoming_decisions = [
             item for item in (data.get("decisions") or []) if isinstance(item, dict)
         ]
-        incoming_tools = [
-            item for item in (data.get("tool_calls") or []) if isinstance(item, dict)
-        ]
+        incoming_tools = [item for item in (data.get("tool_calls") or []) if isinstance(item, dict)]
         has_more = bool(data.get("has_more", False))
 
         self._sync_auto_status()
@@ -804,9 +581,7 @@ class AiAgentPage(BasePage):
                     "tool_calls": incoming_tools,
                     "has_more": has_more,
                 }
-                self.new_results_button.setText(
-                    f"↓ 新增 {new_count} 条执行结果 · 点击查看最新"
-                )
+                self.new_results_button.setText(f"↓ 新增 {new_count} 条执行结果 · 点击查看最新")
                 self.new_results_button.show()
             self._sync_filter_options()
             return
@@ -831,22 +606,13 @@ class AiAgentPage(BasePage):
         prefix = "▾" if expanded else "▸"
         self.auto_section_toggle.setText(f"{prefix} 自动化 (1)")
 
-    def _toggle_chat_section(self) -> None:
-        """折叠或展开左侧「对话」分组。"""
-        expanded = not self.chat_scroll.isVisible()
-        self.chat_scroll.setVisible(expanded)
-        prefix = "▾" if expanded else "▸"
-        self.chat_section_toggle.setText(f"{prefix} 对话")
-
     def _filter_sidebar(self, query: str) -> None:
-        """按关键字过滤左侧自动化任务与对话项。"""
+        """按关键字过滤左侧自动化任务项。"""
         needle = query.strip().lower()
         if not needle:
             self.stream_item.show()
-            self.chat_preview_item.show()
             return
         self.stream_item.setVisible("自动研判分析流自动化".lower().find(needle) >= 0)
-        self.chat_preview_item.setVisible("交互式对话持仓诊断复盘问答".lower().find(needle) >= 0)
 
     def _apply_pending_refresh(self) -> None:
         """应用后台暂存的最新执行结果并滚动到底部最新条。"""
@@ -865,10 +631,17 @@ class AiAgentPage(BasePage):
         self._render_messages(force=True, scroll_to_bottom=True)
 
     def _scroll_to_bottom(self) -> None:
-        """平滑定位到最底部最新一条执行结果，同时避免误触发向上翻页。"""
+        """聊天框式自动贴底：先同步重算布局再定位，并在事件循环稳定后二次兜底。"""
+        self._apply_scroll_to_bottom()
+        # 卡片重建后滚动条最大值可能延迟更新，稍后再补一次定位。
+        QTimer.singleShot(0, self._apply_scroll_to_bottom)
+
+    def _apply_scroll_to_bottom(self) -> None:
+        """将滚动条定位到当前内容底部，同时避免误触发向上翻页。"""
         bar = self.message_scroll.verticalScrollBar()
         if bar is None:
             return
+        self.message_layout.activate()
         self._suppress_auto_load_more = True
         try:
             bar.setValue(bar.maximum())
@@ -999,17 +772,11 @@ class AiAgentPage(BasePage):
             self._loading_more = False
             if self.load_more_button is not None:
                 self.load_more_button.set_loading(False)
-            show_toast(self, message or "加载历史记录失败", self.context.theme.tokens, level="error")
+            show_toast(
+                self, message or "加载历史记录失败", self.context.theme.tokens, level="error"
+            )
 
         self.context.fetch_async(_fetch_next, _done, _fail)
-
-    def _switch_mode(self, mode: str) -> None:
-        """切换右侧主工作区（自动化研判流 / 交互式对话预览）。"""
-        self._active_mode = "chat" if mode == "chat" else "automation"
-        is_chat = self._active_mode == "chat"
-        self.workspace_stack.setCurrentWidget(self.chat_view if is_chat else self.automation_view)
-        self.stream_item.set_selected(not is_chat)
-        self.chat_preview_item.set_selected(is_chat)
 
     def _sync_filter_options(self) -> None:
         """根据配置币种与历史决策更新币种筛选下拉框选项。"""
@@ -1123,7 +890,7 @@ class AiAgentPage(BasePage):
             self.auto_status_button.setIcon(_make_dot_icon(tokens.muted, size=8))
 
     def _sync_model_display(self) -> None:
-        """同步当前生效默认模型展示（仅回显，选择器保持禁用）。"""
+        """同步当前生效默认模型展示（仅回显）。"""
         active_model = str(self._agent_status.get("model") or "").strip()
         if not active_model:
             default_item = next((m for m in self._models if m.get("is_default")), None)
@@ -1138,17 +905,6 @@ class AiAgentPage(BasePage):
         self.model_summary_label.setToolTip(
             f"当前默认模型：{active_model}" if active_model else "未配置默认模型"
         )
-        self.model_selector.blockSignals(True)
-        self.model_selector.clear()
-        display_text = f"默认：{active_model}" if active_model else "默认绑定模型"
-        self.model_selector.addItem(display_text, "")
-        self.model_selector.setToolTip(
-            f"当前默认模型：{active_model}\n"
-            "暂未实现：单轮对话临时切换模型暂未开放；当前请在「Agent 配置 → 任务模型绑定」中配置"
-            if active_model
-            else "暂未实现：单轮对话临时切换模型暂未开放；当前请在「Agent 配置 → 任务模型绑定」中配置"
-        )
-        self.model_selector.blockSignals(False)
 
     def _sync_status_banner(self) -> None:
         """按 Agent 配置与运行错误切换顶部提示横幅。"""
@@ -1555,33 +1311,6 @@ class AiAgentPage(BasePage):
             layout.addLayout(row)
 
         return detail
-
-    def _submit_auto_command(self, preset: str | None = None) -> None:
-        """处理底部快捷提示词或指令输入：提示自由对话开发中并按需触发单次研判。"""
-        text = (preset if preset is not None else self.auto_input_box.text()).strip()
-        if not text:
-            self.auto_input_box.setFocus()
-            show_toast(
-                self,
-                "自由对话开发中，当前支持点击上方快捷研判或输入指令后触发单次研判",
-                self.context.theme.tokens,
-                level="info",
-            )
-            return
-
-        config_error = str(self._agent_status.get("configuration_error") or "").strip()
-        if config_error:
-            show_toast(self, config_error, self.context.theme.tokens, level="warning")
-            return
-
-        self.auto_input_box.clear()
-        show_toast(
-            self,
-            f"自由对话开发中，已按「{text}」触发一次实时研判",
-            self.context.theme.tokens,
-            level="info",
-        )
-        self._trigger_analysis()
 
     def _build_suggestion_card(
         self,

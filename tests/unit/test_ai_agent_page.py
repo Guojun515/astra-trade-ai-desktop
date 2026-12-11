@@ -18,40 +18,6 @@ def _app():
     return QApplication.instance() or QApplication([])
 
 
-def test_ai_agent_unimplemented_controls_disabled_with_tooltips() -> None:
-    """未实现功能应处于禁用状态并提供清晰的中文提示与悬停说明。"""
-    from astra_trade.desktop.viewmodels.context import DesktopContext
-    from astra_trade.desktop.views.ai_agent import AiAgentPage
-
-    app = _app()
-    context = DesktopContext()
-    page = AiAgentPage(context)
-    page.show()
-    page.chat_preview_item.clicked.emit("chat-preview")
-    app.processEvents()
-
-    disabled_controls = [
-        page.new_chat_button,
-        *page.quick_prompt_buttons,
-        page.input_box,
-        page.model_selector,
-        page.skill_selector,
-        page.send_button,
-    ]
-    assert page.quick_prompt_buttons
-    for control in disabled_controls:
-        assert not control.isEnabled()
-        assert control.toolTip().strip() != ""
-
-    assert page.chat_status_badge.isVisibleTo(page)
-    assert "暂未" in page.chat_status_badge.text()
-    assert "暂未实现" in page.input_box.placeholderText()
-
-    page.deleteLater()
-    context.close()
-    app.processEvents()
-
-
 def test_ai_agent_renders_real_decisions_and_expandable_tool_calls() -> None:
     """支持展示真实决策流与可展开工具调用详情，并随新决策实时更新。"""
     from PySide6.QtWidgets import QFrame, QPushButton
@@ -98,25 +64,15 @@ def test_ai_agent_renders_real_decisions_and_expandable_tool_calls() -> None:
     app.processEvents()
 
     bubbles = [
-        w
-        for w in page.message_container.findChildren(QFrame)
-        if w.objectName() == "ChatBubbleAi"
+        w for w in page.message_container.findChildren(QFrame) if w.objectName() == "ChatBubbleAi"
     ]
     assert len(bubbles) == 1
 
-    pills = [
-        b
-        for b in bubbles[0].findChildren(QPushButton)
-        if b.objectName() == "ToolPill"
-    ]
+    pills = [b for b in bubbles[0].findChildren(QPushButton) if b.objectName() == "ToolPill"]
     assert len(pills) == 1
     assert "get_klines" in pills[0].text()
 
-    details = [
-        w
-        for w in bubbles[0].findChildren(QFrame)
-        if w.objectName() == "ChatToolDetail"
-    ]
+    details = [w for w in bubbles[0].findChildren(QFrame) if w.objectName() == "ChatToolDetail"]
     assert len(details) == 1
     assert not details[0].isVisibleTo(page)
 
@@ -166,9 +122,7 @@ def test_ai_agent_renders_real_decisions_and_expandable_tool_calls() -> None:
     app.processEvents()
 
     bubbles_after = [
-        w
-        for w in page.message_container.findChildren(QFrame)
-        if w.objectName() == "ChatBubbleAi"
+        w for w in page.message_container.findChildren(QFrame) if w.objectName() == "ChatBubbleAi"
     ]
     assert len(bubbles_after) == 2
 
@@ -220,7 +174,7 @@ def test_ai_agent_status_banner_and_navigation() -> None:
 
 
 def test_ai_agent_empty_state_has_full_height_and_no_overlap() -> None:
-    """无研判记录时空态应占满滚动区且说明文字与按钮不重叠，底部选择器不被过度压缩。"""
+    """无研判记录时空态应占满滚动区且说明文字与按钮不重叠。"""
     from astra_trade.desktop.viewmodels.context import DesktopContext
     from astra_trade.desktop.views.ai_agent import AiAgentPage
     from astra_trade.desktop.widgets.empty_state import EmptyStateWidget
@@ -239,8 +193,6 @@ def test_ai_agent_empty_state_has_full_height_and_no_overlap() -> None:
     desc_rect = empty.description_label.geometry()
     btn_rect = empty.action_button.geometry()
     assert desc_rect.bottom() <= btn_rect.top()
-    assert page.model_selector.minimumWidth() >= 240
-    assert "Skill:" not in page.skill_selector.currentText()
 
     page.deleteLater()
     context.close()
@@ -362,39 +314,44 @@ def test_ai_agent_auto_schedule_status_is_read_only_and_navigates_to_config() ->
     app.processEvents()
 
 
-def test_ai_agent_sidebar_splits_automation_and_chat_modes() -> None:
-    """左侧栏应区分自动化与对话分区，点击后正确切换右侧工作台视图。"""
+def test_ai_agent_sticks_to_bottom_after_refresh() -> None:
+    """像聊天框一样，刷新后滚动条应自动贴底展示最新一条研判。"""
     from astra_trade.desktop.viewmodels.context import DesktopContext
     from astra_trade.desktop.views.ai_agent import AiAgentPage
 
     app = _app()
     context = DesktopContext()
     page = AiAgentPage(context)
-    page.resize(1200, 800)
+    page.resize(1000, 480)
     page.show()
+
+    page.apply_data(
+        {
+            "agent_config": {"enabled": True},
+            "agent_status": {"enabled": True, "model": "deepseek-chat", "configuration_error": ""},
+            "models": [],
+            "decisions": [
+                {
+                    "decision_id": f"dec-{i}",
+                    "execution_id": f"agx-{i}",
+                    "symbol": "BTC-USDT",
+                    "action": "hold",
+                    "reason": f"第 {i} 条研判记录。",
+                    "created_at_ms": 1_700_000_000_000 + i * 60_000,
+                }
+                for i in range(10)
+            ],
+            "tool_calls": [],
+            "has_more": False,
+        }
+    )
+    app.processEvents()
     app.processEvents()
 
-    assert page.stream_item.property("selected") == "true"
-    assert page.chat_preview_item.property("selected") == "false"
-    assert page.automation_view.isVisibleTo(page)
-    assert not page.chat_view.isVisibleTo(page)
-    assert not page.composer.isVisibleTo(page)
-
-    page.chat_preview_item.clicked.emit("chat-preview")
-    app.processEvents()
-
-    assert page.stream_item.property("selected") == "false"
-    assert page.chat_preview_item.property("selected") == "true"
-    assert page.chat_view.isVisibleTo(page)
-    assert page.composer.isVisibleTo(page)
-    assert not page.automation_view.isVisibleTo(page)
-
-    page.back_to_auto_button.click()
-    app.processEvents()
-
-    assert page.stream_item.property("selected") == "true"
-    assert page.automation_view.isVisibleTo(page)
-    assert not page.chat_view.isVisibleTo(page)
+    bar = page.message_scroll.verticalScrollBar()
+    assert bar is not None
+    assert bar.maximum() > 0
+    assert bar.value() >= bar.maximum()
 
     page.deleteLater()
     context.close()
@@ -558,9 +515,7 @@ def test_ai_agent_newest_at_bottom_date_dividers_and_load_more(
     app.processEvents()
 
     bubbles = [
-        w
-        for w in page.message_container.findChildren(QFrame)
-        if w.objectName() == "ChatBubbleAi"
+        w for w in page.message_container.findChildren(QFrame) if w.objectName() == "ChatBubbleAi"
     ]
     assert len(bubbles) == 2
     first_texts = " ".join(lbl.text() for lbl in bubbles[0].findChildren(QLabel))
@@ -627,18 +582,14 @@ def test_ai_agent_newest_at_bottom_date_dividers_and_load_more(
     assert captured_calls[1]["execution_ids"] == ["agx-older"]
 
     bubbles_after = [
-        w
-        for w in page.message_container.findChildren(QFrame)
-        if w.objectName() == "ChatBubbleAi"
+        w for w in page.message_container.findChildren(QFrame) if w.objectName() == "ChatBubbleAi"
     ]
     assert len(bubbles_after) == 3
     oldest_texts = " ".join(lbl.text() for lbl in bubbles_after[0].findChildren(QLabel))
     newest_texts = " ".join(lbl.text() for lbl in bubbles_after[2].findChildren(QLabel))
     assert "更早历史记录" in oldest_texts
     assert "最新策略执行结论" in newest_texts
-    pills = [
-        b for b in bubbles_after[0].findChildren(QPushButton) if b.objectName() == "ToolPill"
-    ]
+    pills = [b for b in bubbles_after[0].findChildren(QPushButton) if b.objectName() == "ToolPill"]
     assert len(pills) == 1
     assert "get_market_data" in pills[0].text()
     assert page.load_more_button is None
@@ -737,7 +688,7 @@ def test_ai_agent_non_disruptive_new_results_banner_when_reading_history() -> No
     app.processEvents()
 
 
-def test_ai_agent_sidebar_search_collapsible_sections_and_rounded_chip_styles() -> None:
+def test_ai_agent_sidebar_search_and_collapsible_section_styles() -> None:
     """左侧栏支持搜索与分组折叠，且 MiniChip / StatusBadge 圆角符合柔和胶囊规范。"""
     from astra_trade.desktop.theme.styles import build_stylesheet
     from astra_trade.desktop.theme.tokens import LIGHT_TOKENS
@@ -757,15 +708,17 @@ def test_ai_agent_sidebar_search_collapsible_sections_and_rounded_chip_styles() 
     page.show()
     app.processEvents()
 
-    page.sidebar_search.setText("交互")
+    page.sidebar_search.setText("自动")
+    app.processEvents()
+    assert page.stream_item.isVisibleTo(page)
+
+    page.sidebar_search.setText("不存在的关键字")
     app.processEvents()
     assert not page.stream_item.isVisibleTo(page)
-    assert page.chat_preview_item.isVisibleTo(page)
 
     page.sidebar_search.clear()
     app.processEvents()
     assert page.stream_item.isVisibleTo(page)
-    assert page.chat_preview_item.isVisibleTo(page)
 
     assert page.auto_scroll.isVisibleTo(page)
     page.auto_section_toggle.click()
@@ -774,11 +727,6 @@ def test_ai_agent_sidebar_search_collapsible_sections_and_rounded_chip_styles() 
     page.auto_section_toggle.click()
     app.processEvents()
     assert page.auto_scroll.isVisibleTo(page)
-
-    assert page.chat_scroll.isVisibleTo(page)
-    page.chat_section_toggle.click()
-    app.processEvents()
-    assert not page.chat_scroll.isVisibleTo(page)
 
     page.deleteLater()
     context.close()
@@ -859,7 +807,7 @@ def test_ai_logs_page_focuses_on_calls_tools_and_tokens() -> None:
 
 
 def test_ai_agent_visual_hierarchy_and_card_redesign() -> None:
-    """AI Agent 头部压缩、单圆点调度按钮、卡片视觉层级及底部快捷研判栏均正常生效。"""
+    """AI Agent 头部压缩、单圆点调度按钮与决策卡片视觉层级均正常生效。"""
     from PySide6.QtWidgets import QFrame, QLabel, QPushButton
 
     from astra_trade.desktop.viewmodels.context import DesktopContext
@@ -939,16 +887,12 @@ def test_ai_agent_visual_hierarchy_and_card_redesign() -> None:
     assert len(bubbles) == 2
 
     older_labels = bubbles[0].findChildren(QLabel)
-    assert any(
-        lbl.objectName() == "StatusBadge" and lbl.text() == "观望" for lbl in older_labels
-    )
+    assert any(lbl.objectName() == "StatusBadge" and lbl.text() == "观望" for lbl in older_labels)
 
     newest_labels = bubbles[1].findChildren(QLabel)
     newest_texts = " ".join(lbl.text() for lbl in newest_labels)
     assert "htx-1-futures" not in newest_texts
-    assert any(
-        lbl.objectName() == "StatusBadge" and lbl.text() == "开多" for lbl in newest_labels
-    )
+    assert any(lbl.objectName() == "StatusBadge" and lbl.text() == "开多" for lbl in newest_labels)
     assert any(
         lbl.objectName() == "SymbolPill" and lbl.text() == "BTC-USDT" for lbl in newest_labels
     )
@@ -973,13 +917,6 @@ def test_ai_agent_visual_hierarchy_and_card_redesign() -> None:
     footer_links[0].click()
     app.processEvents()
     assert routes == ["ai_logs"]
-
-    assert page.auto_command_bar.isVisibleTo(page)
-    assert len(page.auto_quick_buttons) == 3
-    for btn in page.auto_quick_buttons:
-        assert btn.isEnabled()
-    assert page.auto_input_box.isEnabled()
-    assert page.auto_send_button.isEnabled()
 
     page.deleteLater()
     context.close()
