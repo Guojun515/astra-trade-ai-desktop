@@ -25,6 +25,8 @@ import structlog
 
 from astra_trade import __version__
 from astra_trade.common.config import Settings, get_settings
+from astra_trade.common.ipc.health import TOKEN_HEADER
+from astra_trade.common.ipc.token import read_token
 from astra_trade.common.logging import configure_logging
 from astra_trade.common.paths import ensure_runtime_dirs, project_root
 from astra_trade.desktop.theme.app_icon import set_windows_app_user_model_id
@@ -49,6 +51,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--version", action="store_true", help="打印版本号并退出")
     parser.add_argument("--no-ui", action="store_true", help="只启动后台，不打开桌面 UI")
+    parser.add_argument(
+        "--restart",
+        action="store_true",
+        help="先停止已在运行的 Supervisor（含 Agent/Worker），再拉起全新后端；IDE 调试时用，保证控制台能看到完整日志",
+    )
     parser.add_argument(
         "--install-autostart",
         action="store_true",
@@ -99,6 +106,21 @@ def main(argv: list[str] | None = None) -> int:
         loading.set_status("正在初始化数据库…")
 
     # ---------- 启动或连接 Supervisor ----------
+    if args.restart and supervisor_is_running(settings):
+        # 复用旧实例会把日志留在上一次运行的控制台里；--restart 先优雅
+        # 停旧（Supervisor 会逐个回收 Agent/Worker）再走下面的新建流程。
+        log.info("launcher.stopping_supervisor_for_restart")
+        if loading is not None:
+            loading.set_status("正在停止旧后台进程…")
+        if not stop_supervisor(settings, settings.supervisor_start_timeout_seconds):
+            log.error(
+                "launcher.supervisor_stop_failed",
+                message="旧 Supervisor 未能停止，已中止重启",
+            )
+            _show_loading_error(loading, "无法停止旧后台；请先退出托盘中的旧实例再重试")
+            return 1
+        log.info("launcher.supervisor_stopped")
+
     if not supervisor_is_running(settings):
         # 启动后台前确保数据库迁移已执行；失败时不启动子进程。
         try:
@@ -191,6 +213,39 @@ def supervisor_is_running(settings: Settings) -> bool:
     except httpx.HTTPError:
         return False
     return response.status_code == 200
+
+
+def stop_supervisor(settings: Settings, timeout_seconds: float) -> bool:
+    """向运行中的 Supervisor 发送 shutdown，并等待其健康检查不再通过。
+
+    Args:
+        settings: 应用配置，提供 Supervisor 地址与令牌文件。
+        timeout_seconds: 等待退出的上限；需覆盖旧实例逐个停止子进程的耗时。
+
+    Returns:
+        旧实例已退出返回 True；令牌被拒或等待超时返回 False。
+    """
+    token = read_token(settings.token_path) or ""
+    try:
+        response = httpx.post(
+            f"{settings.supervisor_url}/api/shutdown",
+            headers={TOKEN_HEADER: token},
+            timeout=3.0,
+            trust_env=False,
+        )
+        if response.status_code in (401, 403):
+            # 令牌对不上：端口上是另一个 Supervisor（如安装版），
+            # 直接失败而不是干等超时。
+            return False
+    except httpx.HTTPError:
+        # 服务可能在回响应前就退出，继续轮询确认。
+        pass
+    deadline = time.monotonic() + timeout_seconds
+    while time.monotonic() < deadline:
+        if not supervisor_is_running(settings):
+            return True
+        time.sleep(0.3)
+    return not supervisor_is_running(settings)
 
 
 def start_supervisor(settings: Settings) -> subprocess.Popen[bytes]:

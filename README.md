@@ -79,6 +79,10 @@ uv run python -m astra_trade.launcher.main
 # 只启动后台，不打开 UI
 uv run python -m astra_trade.launcher.main --no-ui
 
+# 先停止已在运行的 Supervisor（含 Agent/Worker），再拉起全新后端；
+# IDE 调试时用，保证控制台能看到完整日志
+uv run python -m astra_trade.launcher.main --restart
+
 # 开机自启动管理（Windows）
 uv run python -m astra_trade.launcher.main --install-autostart
 uv run python -m astra_trade.launcher.main --autostart-status
@@ -87,6 +91,16 @@ uv run python -m astra_trade.launcher.main --uninstall-autostart
 
 Supervisor 监听 `127.0.0.1:8765`，Agent/Worker API 分别使用 `8766/8767`。
 管理接口需要 `X-Astra-Token`，令牌文件为 `data/supervisor.token`。
+
+开发环境下 Supervisor/Agent/Worker 的日志直接汇入启动它们的控制台；
+IDE 中停止运行不会杀掉已拉起的后端，下次运行会复用旧实例，
+旧实例的日志留在上一次已关闭的控制台里。调试时给 Launcher 加
+`--restart` 即可每次全新启动；也可手动优雅停止：
+
+```powershell
+$token = (Get-Content data\supervisor.token -Raw).Trim()
+Invoke-RestMethod -Uri http://127.0.0.1:8765/api/shutdown -Method Post -Headers @{ "X-Astra-Token" = $token }
+```
 
 ## 数据库备份
 

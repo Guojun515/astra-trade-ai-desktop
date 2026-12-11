@@ -71,6 +71,57 @@ def test_start_supervisor_redirects_log_in_production(
         assert flags & _DETACHED
 
 
+class _FakeResponse:
+    """最小化 HTTP 响应桩，只提供状态码。"""
+
+    def __init__(self, status_code: int) -> None:
+        self.status_code = status_code
+
+
+def test_stop_supervisor_posts_shutdown_and_waits_exit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """验证 --restart 路径先调 /api/shutdown，并等到健康检查不再通过。"""
+    from astra_trade.common.config import Settings
+    from astra_trade.launcher import main as launcher_module
+
+    posted: list[str] = []
+
+    def fake_post(url: str, **kwargs: object) -> _FakeResponse:
+        posted.append(url)
+        return _FakeResponse(200)
+
+    # 第一次轮询仍在运行，第二次已退出。
+    states = iter([True, False])
+    monkeypatch.setattr(launcher_module.httpx, "post", fake_post)
+    monkeypatch.setattr(launcher_module, "supervisor_is_running", lambda _s: next(states))
+
+    settings = Settings(data_dir=tmp_path)
+    assert launcher_module.stop_supervisor(settings, 5.0) is True
+    assert posted == [f"{settings.supervisor_url}/api/shutdown"]
+
+
+def test_stop_supervisor_fails_fast_on_bad_token(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """验证 401 立即失败：端口上是令牌不同的另一个 Supervisor，不该干等。"""
+    from astra_trade.common.config import Settings
+    from astra_trade.launcher import main as launcher_module
+
+    monkeypatch.setattr(
+        launcher_module.httpx,
+        "post",
+        lambda url, **kwargs: _FakeResponse(401),
+    )
+
+    def _no_polling(_s: object) -> bool:
+        pytest.fail("令牌被拒时不应进入轮询等待")
+
+    monkeypatch.setattr(launcher_module, "supervisor_is_running", _no_polling)
+
+    assert launcher_module.stop_supervisor(Settings(data_dir=tmp_path), 5.0) is False
+
+
 def test_tail_log_prefers_process_log(tmp_path: Path) -> None:
     """验证启动失败诊断优先读取 supervisor.log。"""
     from astra_trade.launcher.main import _tail_log
