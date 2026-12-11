@@ -13,6 +13,7 @@ from typing import Any
 
 import structlog
 
+from astra_trade.common.time import utc_now_ms
 from astra_trade.storage.repositories.leverage import LeverageRepository
 from astra_trade.storage.repositories.strategy import StrategyRepository
 from astra_trade.storage.repositories.trading import TradingRepository
@@ -49,6 +50,9 @@ from astra_trade.trading.risk.limits import (
 from astra_trade.trading.risk.manager import RiskManager
 
 logger = structlog.get_logger(__name__)
+
+# 行情断流导致预检拒绝时，提示模型的重试间隔；与 hub 的 REST 兜底节流同档。
+_PREFLIGHT_RETRY_AFTER_MS = 5_000
 
 
 def _decimal(value: Any, default: Decimal | None = None) -> Decimal:
@@ -248,6 +252,39 @@ class WorkerToolBackend:
             result.append(payload)
         return result
 
+    async def _renew_stale_market(self, symbol: str) -> dict[str, Any]:
+        """行情陈旧时主动 REST 续期一次，并返回新鲜度明细。
+
+        与 ``MarketStreamHub._fallback_once`` 同一套语义：REST ticker 成功
+        即认定行情可达，把新鲜度时钟拨到现在；失败或行情源无 ticker
+        能力时保持陈旧，交由风控闸门拒绝。明细字段随预检记录落库，
+        便于模型与人工判断何时值得重试。
+        """
+        guard = getattr(self._risk, "freshness", None)
+        if guard is None:
+            return {}
+        detail: dict[str, Any] = {}
+        if guard.is_stale(symbol):
+            detail["stale_ms_before"] = guard.stale_duration_ms(symbol)
+            renewed = False
+            fetch = getattr(self._market, "ticker_snapshot", None) or getattr(
+                self._market, "ticker", None
+            )
+            if fetch is not None:
+                try:
+                    await fetch(symbol)
+                    guard.record_update(symbol, utc_now_ms())
+                    renewed = True
+                except Exception as exc:
+                    logger.warning(
+                        "worker.preflight_market_renew_failed", symbol=symbol, error=str(exc)
+                    )
+            detail["renewed"] = renewed
+        detail["stale"] = guard.is_stale(symbol)
+        detail["stale_ms"] = guard.stale_duration_ms(symbol)
+        detail["max_stale_ms"] = guard.max_stale_ms
+        return detail
+
     async def check_strategy_risk(self, params: Mapping[str, Any]) -> dict[str, Any]:
         """在创建策略前预检 DIRECT 计划或 GRID 整体敞口。"""
         mode, symbol, direct, grid = _strategy_configs(
@@ -263,6 +300,8 @@ class WorkerToolBackend:
         leverage = await self._leverage_rate(symbol, fallback_leverage)
         if direct is not None:
             direct = replace(direct, leverage=leverage)
+        # 先尝试把陈旧行情续期，再读价格与 ATR，避免 WS 静默造成假拒绝。
+        market_detail = await self._renew_stale_market(symbol)
         account = await self._trading.account()
         positions = await self._trading.positions()
         atr = await self._market.atr(symbol, risk_config.atr_timeframe, risk_config.atr_period)
@@ -272,6 +311,7 @@ class WorkerToolBackend:
             Decimal("0"),
         )
         adjusted: dict[str, Any] = {}
+        plan_stop: Decimal | None = None
         if mode is StrategyMode.DIRECT:
             assert direct is not None
             direct_plan = build_direct_plan(
@@ -328,6 +368,7 @@ class WorkerToolBackend:
             }
             if requested_notional != plan_notional:
                 summary["requested_notional"] = str(requested_notional)
+            plan_stop = direct_plan.stop_loss_price
         else:
             assert grid is not None
             contract_size = grid.contract_size
@@ -416,6 +457,7 @@ class WorkerToolBackend:
             }
             if requested_notional != level_notional:
                 summary["requested_level_notional"] = str(requested_notional)
+            plan_stop = grid_plan.overall_stop_price
         if mode is StrategyMode.DIRECT:
             assert direct is not None
             leverage = direct.leverage
@@ -445,12 +487,17 @@ class WorkerToolBackend:
                 available_margin=available,
             )
         summary.update({"leverage": leverage, "max_margin": limits["max_margin"]})
+        if adjusted:
+            # 降额结果同步落进审计 plan，回看时不必从 requested_* 反推。
+            summary["adjusted"] = adjusted
         await self._risk.record_strategy_preflight(
             symbol=symbol,
             position_side=request.position_side.value,
             decision=decision,
             checks=checks,
             plan=summary,
+            stop_loss_price=plan_stop,
+            details=market_detail or None,
         )
         result: dict[str, Any] = {
             "approved": decision.approved,
@@ -464,6 +511,13 @@ class WorkerToolBackend:
         }
         if adjusted:
             result["adjusted"] = adjusted
+        if market_detail:
+            result["market"] = market_detail
+        if not decision.approved and any(
+            name == "market_freshness" and not ok for name, ok in checks
+        ):
+            # 行情断流是暂时性失败：给出明确的重试节奏，避免模型立刻换金额硬撞。
+            result["retry_after_ms"] = _PREFLIGHT_RETRY_AFTER_MS
         return result
 
     async def get_order(self, order_id: str) -> dict[str, Any] | None:

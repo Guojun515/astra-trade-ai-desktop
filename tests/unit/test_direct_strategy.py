@@ -9,6 +9,7 @@ from fakes import FakeTradingAdapter
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from astra_trade.common.time import utc_now_ms
+from astra_trade.market.freshness import MarketFreshnessGuard
 from astra_trade.market.in_memory import InMemoryMarketData
 from astra_trade.storage.repositories.agent import AgentRepository
 from astra_trade.storage.repositories.leverage import LeverageRepository
@@ -34,7 +35,7 @@ from astra_trade.trading.domain import (
 from astra_trade.trading.engine.engine import TradingEngine
 from astra_trade.trading.order.manager import OrderManager
 from astra_trade.trading.position.manager import PositionManager
-from astra_trade.trading.risk.config import RiskConfig
+from astra_trade.trading.risk.config import RiskConfig, RiskRecordType
 from astra_trade.trading.risk.manager import RiskManager
 from astra_trade.trading.worker.backend import WorkerToolBackend
 
@@ -465,6 +466,106 @@ async def test_worker_preflight_reports_margin_limits(
     assert result["limits"]["max_margin"] == "33.33333333"
     assert result["limits"]["max_margin_by_leverage"]["3"] == "33.33333333"
     assert "min_margin" in result["limits"]
+
+
+async def test_worker_preflight_renews_stale_market_before_gate(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """行情陈旧时预检主动 REST 续期，不再被新鲜度闸门假拒绝。
+
+    WS 静默但交易所 REST 可达是常见态；早先预检只看守卫时钟，
+    直接留下 market_freshness=false 的无意义拒绝。
+    """
+    strategies, trading_repo, risk, trading, base = await build_services(session_factory)
+
+    class _RenewableMarket(InMemoryMarketData):
+        async def ticker(self, symbol: str) -> dict[str, object]:
+            return {"symbol": symbol, "last_price": "100"}
+
+    market = _RenewableMarket(
+        prices=base.prices,
+        atrs={("BTC-USDT", "1h", 14): Decimal("5")},
+    )
+    guard = MarketFreshnessGuard(max_stale_ms=10_000)
+    risk.freshness = guard
+    backend = _worker_backend(market, risk, trading, strategies, trading_repo)
+    await trading.refresh_account()
+
+    result = await backend.check_strategy_risk(
+        {
+            "symbol": "BTC-USDT",
+            "mode": "DIRECT",
+            "direction": "long",
+            "amount": "100",
+            "leverage": 3,
+        }
+    )
+
+    assert result["approved"] is True
+    assert result["checks"]["market_freshness"] is True
+    assert result["market"]["renewed"] is True
+    assert guard.is_stale("BTC-USDT") is False
+
+
+async def test_worker_preflight_market_renew_failure_guides_retry(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """续期失败时给出重试节奏，且审计记录的止损、降额与拒绝原因对齐。"""
+    strategies, trading_repo, risk, trading, market = await build_services(session_factory)
+    guard = MarketFreshnessGuard(max_stale_ms=10_000)
+    risk.freshness = guard
+    backend = _worker_backend(market, risk, trading, strategies, trading_repo)
+    await risk.update_config(
+        RiskConfig(
+            enable_trading=True,
+            max_leverage=10,
+            max_order_amount=Decimal("100"),
+            max_position_amount=Decimal("5000"),
+        )
+    )
+    await trading.refresh_account()
+
+    result = await backend.check_strategy_risk(
+        {
+            "symbol": "BTC-USDT",
+            "mode": "DIRECT",
+            "direction": "long",
+            "amount": "100",
+            "leverage": 3,
+        }
+    )
+
+    assert result["approved"] is False
+    assert result["checks"]["market_freshness"] is False
+    assert result["retry_after_ms"] == 5_000
+    assert result["market"]["renewed"] is False
+    assert result["market"]["stale"] is True
+
+    records = await RiskRepository(session_factory).list_records(record_type=RiskRecordType.CHECK)
+    preflight = next(
+        item for item in records if item["payload"].get("phase") == "agent_strategy_preflight"
+    )
+    # 止损落到记录列，与 plan 一致；不再出现 0E-18 与另一个事实源。
+    assert Decimal(preflight["stop_loss_price"]) == Decimal(result["plan"]["stop_loss_price"])
+    assert preflight["payload"]["reason"] == result["reason"]
+    assert preflight["payload"]["market"]["renewed"] is False
+    # 降额结果同步落进审计 plan。
+    assert preflight["payload"]["plan"]["adjusted"] == result["adjusted"]
+
+
+async def test_risk_record_zero_decimals_serialize_without_exponent(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """风控记录缺省零值不再序列化成 ``0E-18`` 科学计数法。"""
+    repository = RiskRepository(session_factory)
+    record_id = await repository.add_record(RiskRecordType.CHECK, status="approved")
+
+    record = await repository.get_record(record_id)
+
+    assert record is not None
+    assert record["stop_loss_price"] == "0"
+    assert record["entry_price"] == "0"
+    assert record["take_profit_price"] is None
 
 
 async def test_worker_create_strategy_budget_follows_risk_limit(

@@ -318,8 +318,23 @@ class RiskManager:
         decision: RiskDecision,
         checks: list[tuple[str, bool]],
         plan: Mapping[str, Any] | None = None,
+        stop_loss_price: Decimal | None = None,
+        details: Mapping[str, Any] | None = None,
     ) -> None:
-        """记录 Agent 创建策略前的计划预检，不改变最终下单风控。"""
+        """记录 Agent 创建策略前的计划预检，不改变最终下单风控。
+
+        ``stop_loss_price`` 取计划里的止损价写入记录列，避免与 ``plan``
+        内的止损形成两个事实源；``details`` 为行情新鲜度等过程明细，
+        随 payload 落库供审计与模型阅读。
+        """
+        payload: dict[str, Any] = {
+            "phase": "agent_strategy_preflight",
+            "checks": dict(checks),
+            "plan": dict(plan or {}),
+            "reason": decision.reason,
+        }
+        if details:
+            payload["market"] = dict(details)
         await self._repository.add_record(
             RiskRecordType.CHECK,
             status="approved" if decision.approved else "rejected",
@@ -327,11 +342,8 @@ class RiskManager:
             symbol=symbol,
             position_side=position_side,
             reason=decision.reason,
-            payload={
-                "phase": "agent_strategy_preflight",
-                "checks": dict(checks),
-                "plan": dict(plan or {}),
-            },
+            stop_loss_price=stop_loss_price if stop_loss_price is not None else Decimal("0"),
+            payload=payload,
         )
 
     async def guard_strategy_start(

@@ -424,6 +424,18 @@ class RiskRepository:
             return _to_protection(row) if row is not None else None
 
 
+def _dec_text(value: Decimal | None) -> str | None:
+    """把 Decimal 序列化为普通十进制文本；消除 ``0E-18`` 这类量化噪声。
+
+    DECIMAL 列读回时被 quantize 到固定小数位，零值会序列化成 ``0E-18``，
+    直接进审计视图与 AI 上下文会误导阅读；归一化后 0 → "0"，
+    尾零也一并去掉（如 "45680.000000000000000000" → "45680"）。
+    """
+    if value is None:
+        return None
+    return format(value.normalize(), "f")
+
+
 def _record_dict(row: RiskRecord) -> dict[str, Any]:
     """把风控记录转换为字典。"""
     return {
@@ -438,13 +450,11 @@ def _record_dict(row: RiskRecord) -> dict[str, Any]:
         "reason": row.reason,
         "atr_timeframe": row.atr_timeframe,
         "atr_period": row.atr_period,
-        "atr_multiplier": str(row.atr_multiplier),
-        "atr_value": str(row.atr_value),
-        "entry_price": str(row.entry_price),
-        "stop_loss_price": str(row.stop_loss_price),
-        "take_profit_price": str(row.take_profit_price)
-        if row.take_profit_price is not None
-        else None,
+        "atr_multiplier": _dec_text(row.atr_multiplier),
+        "atr_value": _dec_text(row.atr_value),
+        "entry_price": _dec_text(row.entry_price),
+        "stop_loss_price": _dec_text(row.stop_loss_price),
+        "take_profit_price": _dec_text(row.take_profit_price),
         "take_profit_mode": row.take_profit_mode,
         "source": row.source,
         "payload": json.loads(row.payload_json),

@@ -430,6 +430,10 @@ class AgentService:
                         if decision.action is AgentAction.OPEN_DIRECT
                         else ""
                     )
+                    retry = preflight.get("retry_after_ms")
+                    if retry:
+                        # 行情断流类拒绝：把重试节奏带进审计与下一轮上下文。
+                        hint += f"（建议 {retry}ms 后重试）"
                     return (
                         False,
                         f"策略风控预检拒绝: {reason}{hint}",

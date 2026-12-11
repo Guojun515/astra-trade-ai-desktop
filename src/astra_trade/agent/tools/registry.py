@@ -217,7 +217,9 @@ def build_tool_registry(
             raise ToolError("交易后端缺少策略风控预检能力，拒绝创建策略")
         preflight = await checker(args)
         if not preflight.get("approved"):
-            raise ToolError(f"策略风控预检拒绝: {preflight.get('reason') or '未知原因'}")
+            retry = preflight.get("retry_after_ms")
+            hint = f"；建议 {retry}ms 后重试" if retry else ""
+            raise ToolError(f"策略风控预检拒绝: {preflight.get('reason') or '未知原因'}{hint}")
         params = dict(args)
         adjusted = preflight.get("adjusted")
         if isinstance(adjusted, Mapping):
@@ -284,7 +286,9 @@ def build_tool_registry(
         ToolDefinition(
             "check_strategy_risk",
             "预检 DIRECT 或 GRID 策略计划；通过后才允许创建并启动策略，"
-            "返回 limits.max_margin 为当前杠杆下最大可用保证金。",
+            "返回 limits.max_margin 为当前杠杆下最大可用保证金。"
+            "因 market_freshness=false 被拒时是行情断流的暂时性失败，"
+            "按 retry_after_ms 等待后重试，不要立刻改金额硬撞。",
             check_strategy_risk,
         )
     )
