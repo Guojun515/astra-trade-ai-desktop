@@ -70,6 +70,26 @@ class AgentRepository:
             row.finished_at_ms = utc_now_ms()
             await session.commit()
 
+    async def fail_stale_executions(self, *, error: str) -> int:
+        """把仍处于 running 的运行记录标记为 failed，返回处理条数。
+
+        Agent 为单进程运行，启动时不存在真正的在途运行，
+        残留 running 一律视为上次进程异常退出或被取消留下的僵尸记录。
+        """
+        async with self._session_factory() as session:
+            rows = list(
+                await session.scalars(
+                    select(AgentExecution).where(AgentExecution.status == "running")
+                )
+            )
+            now_ms = utc_now_ms()
+            for row in rows:
+                row.status = "failed"
+                row.error = error
+                row.finished_at_ms = now_ms
+            await session.commit()
+            return len(rows)
+
     async def add_decision(
         self,
         *,

@@ -74,11 +74,23 @@ class AgentRuntime:
 
     async def start(self) -> None:
         """加载 SQLite 配置；仅当启用自动调度时启动周期分析任务。"""
+        await self._reconcile_stale_executions()
         await self._configure()
         if self.service is None or not self.enabled:
             return
         self._stop_event.clear()
         self._task = asyncio.create_task(self._loop())
+
+    async def _reconcile_stale_executions(self) -> None:
+        """启动对账：上次进程退出遗留的 running 僵尸运行统一标记为 failed。"""
+        try:
+            stale = await self.repository.fail_stale_executions(error="服务重启，上次运行未完成")
+        except Exception as exc:
+            # 对账失败不阻塞启动，只影响历史记录展示的整洁性。
+            logger.warning("agent.stale_execution_reconcile_failed", error=str(exc))
+            return
+        if stale:
+            logger.info("agent.stale_executions_reconciled", count=stale)
 
     async def stop(self) -> None:
         """停止周期任务。"""
@@ -182,9 +194,7 @@ class AgentRuntime:
         self.enabled = bool(config.enabled)
         self.uses_langgraph = workflow.uses_langgraph
         # 无论自动调度是否开启，只要模型可用即构造 service，以支持手动「立即分析」。
-        self.service = AgentService(
-            self.repository, backend, workflow, on_call=self._on_cycle
-        )
+        self.service = AgentService(self.repository, backend, workflow, on_call=self._on_cycle)
 
     async def _resolve_account_scope(self) -> dict[str, Any]:
         """读取 Worker 当前主账户；失败时返回空归属，不影响运行。"""
@@ -245,8 +255,7 @@ class AgentRuntime:
         """立即运行一次分析。"""
         if self.service is None:
             reason = (
-                self.configuration_error
-                or "未配置可用模型，请先在「模型配置」中添加供应商与模型"
+                self.configuration_error or "未配置可用模型，请先在「模型配置」中添加供应商与模型"
             )
             raise RuntimeError(reason)
         account_scope = await self._resolve_account_scope()

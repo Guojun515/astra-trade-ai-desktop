@@ -1747,6 +1747,30 @@ async def test_model_call_logs_match_by_model_id_only(
     assert calls[0]["prompt_tokens"] == 10
 
 
+async def test_fail_stale_executions_marks_running_failed(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """僵尸对账只处理 running，已收尾的运行记录不受影响。"""
+    repository = AgentRepository(session_factory)
+    stale_a = await repository.start_execution(model="")
+    stale_b = await repository.start_execution(model="deepseek-chat")
+    finished = await repository.start_execution(model="deepseek-chat")
+    await repository.finish_execution(finished, status="executed", model="deepseek-chat")
+
+    count = await repository.fail_stale_executions(error="服务重启，上次运行未完成")
+
+    assert count == 2
+    executions = {row["execution_id"]: row for row in await repository.list_executions()}
+    assert executions[stale_a]["status"] == "failed"
+    assert executions[stale_a]["error"] == "服务重启，上次运行未完成"
+    assert executions[stale_b]["status"] == "failed"
+    # 已回填的模型名与终态保持不变。
+    assert executions[stale_b]["model"] == "deepseek-chat"
+    assert executions[finished]["status"] == "executed"
+    # 幂等：再次对账无新僵尸。
+    assert await repository.fail_stale_executions(error="服务重启，上次运行未完成") == 0
+
+
 async def test_agent_runtime_allows_manual_run_when_auto_schedule_disabled(
     session_factory: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
@@ -1820,6 +1844,29 @@ async def test_agent_runtime_allows_manual_run_when_auto_schedule_disabled(
     assert runtime.enabled is True
     assert runtime._task is not None
     await runtime.stop()
+
+
+async def test_agent_runtime_start_reconciles_stale_executions(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """启动对账：遗留的 running 僵尸运行在 start 时被标记为 failed。"""
+    from astra_trade.agent.runtime.api import AgentRuntime
+
+    monkeypatch.setattr("astra_trade.agent.runtime.api.get_sessionmaker", lambda: session_factory)
+    repository = AgentRepository(session_factory)
+    stale_id = await repository.start_execution(model="")
+    finished_id = await repository.start_execution(model="deepseek-chat")
+    await repository.finish_execution(finished_id, status="executed", model="deepseek-chat")
+
+    runtime = AgentRuntime()
+    # 未配置模型时 _configure 会提前返回，不影响对账先行执行。
+    await runtime.start()
+
+    executions = {row["execution_id"]: row for row in await repository.list_executions()}
+    assert executions[stale_id]["status"] == "failed"
+    assert "服务重启" in executions[stale_id]["error"]
+    assert executions[finished_id]["status"] == "executed"
 
 
 async def test_list_decisions_cursor_pagination_and_filters(
