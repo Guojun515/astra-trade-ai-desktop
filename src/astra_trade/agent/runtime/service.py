@@ -88,6 +88,26 @@ class AgentService:
             "account_label": str(scope.get("account_label") or ""),
         }
 
+    async def _last_called_model(self, execution_id: str) -> str:
+        """取本次运行最近一次模型调用的模型名，供失败收尾回填。
+
+        查询失败只降级为空串，不得掩盖原始异常。
+        """
+        try:
+            calls = await self._repository.list_model_calls(execution_id=execution_id, limit=20)
+        except Exception as exc:
+            logger.warning(
+                "agent.last_model_lookup_failed",
+                execution_id=execution_id,
+                error=str(exc),
+            )
+            return ""
+        for item in calls:
+            model = str(item.get("model") or "").strip()
+            if model:
+                return model
+        return ""
+
     async def build_context(
         self, symbols: list[str], trade_mode: AgentTradeMode = AgentTradeMode.AUTO
     ) -> AgentContext:
@@ -169,7 +189,12 @@ class AgentService:
             result = await self._workflow.run(context)
         except Exception as exc:
             logger.exception("agent.cycle_failed", execution_id=execution_id, error=str(exc))
-            await self._repository.finish_execution(execution_id, status="failed", error=str(exc))
+            # 失败发生在模型调用之后（如决策不合法）时回填已调用的模型名，
+            # 避免运行记录永远停在空 model。
+            called_model = await self._last_called_model(execution_id)
+            await self._repository.finish_execution(
+                execution_id, status="failed", error=str(exc), model=called_model
+            )
             if self._on_call is not None:
                 await self._on_call(
                     {

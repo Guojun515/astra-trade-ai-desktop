@@ -1012,6 +1012,30 @@ class FailingWorkflow:
         raise RuntimeError("timeout")
 
 
+class CalledThenFailingWorkflow:
+    """先落库一次模型调用审计再抛错，模拟调用后决策不合法的失败路径。"""
+
+    def __init__(self, repository: AgentRepository, model: str) -> None:
+        self._repository = repository
+        self._model = model
+        self._execution_id = ""
+
+    def set_execution(self, execution_id: str) -> None:
+        self._execution_id = execution_id
+
+    async def run(self, context: AgentContext) -> object:
+        await self._repository.add_model_call(
+            execution_id=self._execution_id,
+            model_id="model_1",
+            model=self._model,
+            task="market_analysis",
+            request={"messages": []},
+            status="error",
+            error="AI 决策不合法",
+        )
+        raise RuntimeError("AI 决策不合法：交易类动作必须提供 symbol")
+
+
 async def test_agent_failure_does_not_break_worker(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
@@ -1025,6 +1049,27 @@ async def test_agent_failure_does_not_break_worker(
     assert "timeout" in result.error
     executions = await repository.list_executions()
     assert executions[0]["status"] == "failed"
+    # 未发生过模型调用时不回填，model 保持为空。
+    assert executions[0]["model"] == ""
+
+
+async def test_agent_failure_backfills_called_model(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """失败收尾时回填已调用的模型名，避免空 model 运行记录持续积累。"""
+    repository = AgentRepository(session_factory)
+    service = AgentService(
+        repository,
+        FakeBackend(),
+        CalledThenFailingWorkflow(repository, "deepseek-chat"),  # type: ignore[arg-type]
+    )  # type: ignore[arg-type]
+
+    result = await service.run_cycle(["BTC-USDT"])
+
+    assert result.status == "failed"
+    executions = await repository.list_executions()
+    assert executions[0]["status"] == "failed"
+    assert executions[0]["model"] == "deepseek-chat"
 
 
 async def test_list_strategy_decisions_only_returns_own_records(
