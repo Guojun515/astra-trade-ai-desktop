@@ -457,3 +457,47 @@ async def test_grid_overall_stop_cancels_and_exits(
     latest = await strategies.get(strategy.strategy_id)
     assert latest is not None
     assert latest.status is StrategyStatus.STOPPED
+
+
+async def test_neutral_grid_overall_stop_above_midpoint_uses_short_side(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """中性网格参考价高于区间中点时，整体止损方向与保护记录必须为 short。"""
+    strategies = StrategyRepository(session_factory)
+    risk_repository = RiskRepository(session_factory)
+    await risk_repository.save_config(
+        RiskConfig(
+            enable_trading=True,
+            max_order_amount=Decimal("10000"),
+            max_position_amount=Decimal("10000"),
+            atr_timeframe="1h",
+            atr_period=14,
+        )
+    )
+    risk = RiskManager(risk_repository)
+    market = InMemoryMarketData(
+        prices={"BTC-USDT": Decimal("101")},
+        atrs={("BTC-USDT", "1h", 14): Decimal("5")},
+    )
+    port = FakeGridPort()
+    engine = GridStrategyEngine(strategies, port, risk, market, TradingRepository(session_factory))
+    strategy = await strategies.create(grid_strategy(GridMode.NEUTRAL))
+
+    plan = await engine.start(strategy)
+    running = await strategies.get(strategy.strategy_id)
+    assert running is not None
+    assert plan.overall_stop_price == Decimal("111")
+    assert plan.stop_side == "short"
+
+    protection = await risk.latest_protection(strategy.strategy_id)
+    assert protection is not None
+    assert protection.position_side == "short"
+
+    # 现价低于上方止损价 111 时不能误触发；触及或上穿 111 时才止损退出。
+    assert await engine.check_overall_stop(running, price=Decimal("100")) is False
+    assert await engine.check_overall_stop(running, price=Decimal("111")) is True
+    assert len(port.cancelled) == len(plan.levels) == 5
+    assert port.closed
+    latest = await strategies.get(strategy.strategy_id)
+    assert latest is not None
+    assert latest.status is StrategyStatus.STOPPED

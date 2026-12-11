@@ -48,6 +48,15 @@ class GridPlan:
     max_exposure: Decimal
     overall_stop_price: Decimal
 
+    @property
+    def stop_side(self) -> str:
+        """与整体止损价位置一致的持仓/风控方向（``long`` 或 ``short``）。"""
+        if self.grid_mode is GridMode.SHORT:
+            return "short"
+        if self.grid_mode is GridMode.LONG:
+            return "long"
+        return "short" if self.overall_stop_price > self.reference_price else "long"
+
 
 def round_to_tick(value: Decimal, tick: Decimal, *, up: bool = False) -> Decimal:
     """按价格步长对齐；先清理 tick 的浮点尾差。

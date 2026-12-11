@@ -127,7 +127,7 @@ class GridStrategyEngine:
             protection = await self._risk.create_protection(
                 strategy_id=strategy.strategy_id,
                 symbol=strategy.symbol,
-                position_side=_stop_side(strategy.grid.grid_mode),
+                position_side=plan.stop_side,
                 entry_price=price,
                 atr=atr,
                 atr_timeframe=risk_config.atr_timeframe,
@@ -294,7 +294,7 @@ class GridStrategyEngine:
         plan = self._plans.get(strategy.strategy_id)
         if plan is None:
             return False
-        stop_side = _stop_side(strategy.grid.grid_mode) if strategy.grid else "long"
+        stop_side = plan.stop_side
         breached = (
             price <= plan.overall_stop_price
             if stop_side == "long"
@@ -372,10 +372,16 @@ class GridStrategyEngine:
 
     async def early_exit(self, strategy: StrategyDefinition, *, reason: str) -> list[OrderSnapshot]:
         """AI 提前退出网格。"""
+        plan = self._plans.get(strategy.strategy_id)
+        position_side = (
+            plan.stop_side
+            if plan is not None
+            else (_stop_side(strategy.grid.grid_mode) if strategy.grid else "long")
+        )
         await self._risk.record_early_stop(
             strategy_id=strategy.strategy_id,
             symbol=strategy.symbol,
-            position_side=_stop_side(strategy.grid.grid_mode) if strategy.grid else "long",
+            position_side=position_side,
             reason=reason,
         )
         return await self.stop_and_exit(strategy, reason=f"early_exit:{reason}")
