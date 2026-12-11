@@ -114,7 +114,7 @@ signature = base64.b64encode(hmac.new(secret, payload.encode(), sha256).digest()
 | --- | --- | --- |
 | POST | `/v5/trade/order` | 下单 |
 | GET | `/v5/trade/order` | 查询单个订单 |
-| GET | `/v5/trade/order/opens` | 未完成订单 |
+| GET | `/v5/trade/order/opens` | 未完成订单（默认仅返回 10 条，单页上限 100，支持 `from` + `direct` 游标翻页） |
 | GET | `/v5/trade/order/history` | 历史订单（`contract_code`、`margin_mode` 必填） |
 | GET | `/v5/trade/order/details` | 订单及成交明细（最近 3 天） |
 | POST | `/v5/trade/cancel_order` | 撤单 |
@@ -149,6 +149,10 @@ signature = base64.b64encode(hmac.new(secret, payload.encode(), sha256).digest()
 - `tp_trigger_price_type` / `sl_trigger_price_type`：`last` / `market`。
 
 订单状态：`new`、`partially_filled`、`filled`、`partially_canceled`、`canceled`。
+
+> 订单对账必须翻完全部未完成订单：`/v5/trade/order/opens` 默认页仅 10 条，
+> 本项目按订单 ID 游标（`from` + `direct=next`）逐页拉全并去重，
+> 避免挂单超过 10 笔时把其余在途挂单误判为未知状态。
 
 订单返回关键字段：`order_id`（字符串）、`client_order_id`、`side`、
 `position_side`、`type`、`price`、`volume`、`state`、`margin_mode`、
