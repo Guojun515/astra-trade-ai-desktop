@@ -406,7 +406,7 @@ class AiLogsPage(BasePage):
             key_field = "month"
             self._token_model_rows = []
         else:
-            items = list(self._token_stats.get("by_model") or [])
+            items = list(self._token_stats.get("models") or [])
             key_field = "model"
             self._token_model_rows = [item for item in items if isinstance(item, dict)]
 

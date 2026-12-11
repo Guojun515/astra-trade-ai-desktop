@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import json
+from decimal import InvalidOperation
 from typing import Any
 
 from PySide6.QtCore import Qt
@@ -11,20 +11,24 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QLineEdit,
     QPushButton,
+    QScrollArea,
     QTabWidget,
-    QTextEdit,
     QVBoxLayout,
     QWidget,
 )
 
+from astra_trade.common.money import clean_decimal, format_decimal
 from astra_trade.desktop.theme.tokens import ThemeTokens
 from astra_trade.desktop.viewmodels.formatting import decimal_text, time_text
 from astra_trade.desktop.viewmodels.labels import (
     AGENT_ACTION,
     DIRECTION,
     EVENT_TYPE,
+    GRID_MODE,
     PROCESS_STATE,
+    RECORD_STATUS,
     STRATEGY_MODE,
     STRATEGY_SOURCE,
     STRATEGY_STATUS,
@@ -32,7 +36,7 @@ from astra_trade.desktop.viewmodels.labels import (
     code_label,
 )
 from astra_trade.desktop.widgets.data_table import Column, DataTable
-from astra_trade.desktop.widgets.forms import dialog_header
+from astra_trade.desktop.widgets.forms import Field, FieldGrid, SectionLabel, dialog_header
 
 
 class StrategyDetailDialog(QDialog):
@@ -47,7 +51,7 @@ class StrategyDetailDialog(QDialog):
         """创建详情对话框。"""
         super().__init__(parent)
         self.setWindowTitle(f"策略详情 - {detail.get('name', '')}")
-        self.resize(780, 540)
+        self.resize(780, 600)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 20, 24, 20)
         layout.setSpacing(14)
@@ -57,7 +61,7 @@ class StrategyDetailDialog(QDialog):
             str(detail.get("name") or "策略详情"),
             f"{detail.get('symbol')} · "
             f"{code_label(STRATEGY_MODE, detail.get('mode'))} · "
-            f"状态 {code_label(STRATEGY_STATUS, detail.get('status'))} · "
+            f"状态 {_status_label(detail.get('status'))} · "
             f"预算 {decimal_text(detail.get('budget'))} · "
             f"占用 {decimal_text(detail.get('occupied_notional'))}",
             self,
@@ -118,27 +122,10 @@ class StrategyDetailDialog(QDialog):
             layout.addWidget(error_label)
 
         tabs = QTabWidget(self)
-        params = QTextEdit(self)
-        params.setReadOnly(True)
-        params.setText(
-            json.dumps(
-                {
-                    "strategy_id": detail.get("strategy_id"),
-                    "agent_monitored": _agent_monitored(detail),
-                    "take_profit_mode": _take_profit_mode(detail),
-                    "source": source,
-                    "source_execution_id": detail.get("source_execution_id"),
-                    "source_decision_id": detail.get("source_decision_id"),
-                    "created_at_ms": detail.get("created_at_ms"),
-                    "updated_at_ms": detail.get("updated_at_ms"),
-                    "direct": detail.get("direct"),
-                    "grid": detail.get("grid"),
-                },
-                ensure_ascii=False,
-                indent=2,
-            )
+        tabs.addTab(
+            _build_params_tab(detail, source, take_profit_mode, monitor_text, self),
+            "参数",
         )
-        tabs.addTab(params, "参数")
 
         decisions = DataTable(
             [
@@ -172,7 +159,7 @@ class StrategyDetailDialog(QDialog):
                 [
                     time_text(item.get("created_at_ms")),
                     code_label(EVENT_TYPE, item.get("event_type")),
-                    code_label(STRATEGY_STATUS, item.get("status")),
+                    _status_label(item.get("status")),
                     item.get("message"),
                 ]
                 for item in detail.get("executions", [])
@@ -189,6 +176,173 @@ class StrategyDetailDialog(QDialog):
         close.clicked.connect(self.reject)
         buttons.addWidget(close)
         layout.addLayout(buttons)
+
+
+def _build_params_tab(
+    detail: dict[str, Any],
+    source: str,
+    take_profit_mode: str,
+    monitor_text: str,
+    parent: QWidget,
+) -> QScrollArea:
+    """把策略参数构建为分组只读表单，替代原始 JSON 展示。"""
+    scroll = QScrollArea(parent)
+    scroll.setWidgetResizable(True)
+    scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+    scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+
+    container = QWidget(scroll)
+    body = QVBoxLayout(container)
+    body.setContentsMargins(12, 12, 12, 12)
+    body.setSpacing(14)
+
+    grid_cfg = detail.get("grid")
+    if isinstance(grid_cfg, dict):
+        body.addWidget(SectionLabel("网格参数", container))
+        grid_form = FieldGrid(columns=2, parent=container)
+        _add_field(
+            grid_form,
+            "网格模式",
+            code_label(GRID_MODE, grid_cfg.get("grid_mode")) or "--",
+        )
+        grid_count = grid_cfg.get("grid_count")
+        _add_field(
+            grid_form,
+            "网格数量",
+            f"{grid_count} 格" if grid_count not in (None, "") else "--",
+        )
+        _add_field(grid_form, "网格下限", decimal_text(grid_cfg.get("lower_price")), unit="USDT")
+        _add_field(grid_form, "网格上限", decimal_text(grid_cfg.get("upper_price")), unit="USDT")
+        _add_field(
+            grid_form,
+            "单格数量",
+            _plain_number(grid_cfg.get("quantity_per_grid")),
+            unit="张",
+        )
+        _add_field(
+            grid_form,
+            "整体止损 ATR 倍数",
+            _plain_number(grid_cfg.get("stop_atr_multiplier")),
+            unit="×",
+        )
+        _add_field(
+            grid_form,
+            "最大名义仓位",
+            decimal_text(grid_cfg.get("max_position_amount")),
+            unit="USDT",
+        )
+        body.addWidget(grid_form)
+
+    direct_cfg = detail.get("direct")
+    if isinstance(direct_cfg, dict):
+        body.addWidget(SectionLabel("直接交易参数", container))
+        direct_form = FieldGrid(columns=2, parent=container)
+        _add_field(
+            direct_form,
+            "交易方向",
+            code_label(DIRECTION, direct_cfg.get("direction")) or "--",
+        )
+        _add_field(direct_form, "保证金金额", decimal_text(direct_cfg.get("amount")), unit="USDT")
+        leverage = direct_cfg.get("leverage")
+        _add_field(
+            direct_form,
+            "杠杆倍数",
+            f"{leverage}×" if leverage not in (None, "") else "--",
+        )
+        _add_field(
+            direct_form,
+            "最小下单张数",
+            _plain_number(direct_cfg.get("min_volume")),
+            unit="张",
+        )
+        body.addWidget(direct_form)
+
+    config = _strategy_config(detail)
+    body.addWidget(SectionLabel("风控与止盈", container))
+    risk_form = FieldGrid(columns=2, parent=container)
+    _add_field(
+        risk_form,
+        "止盈模式",
+        code_label(TAKE_PROFIT_MODE, take_profit_mode) or "--",
+    )
+    tp_distance = config.get("take_profit_distance")
+    _add_field(
+        risk_form,
+        "固定止盈距离",
+        decimal_text(tp_distance) if tp_distance not in (None, "") else "--",
+        unit="USDT" if tp_distance not in (None, "") else "",
+    )
+    _add_field(risk_form, "Agent 监控", monitor_text)
+    _add_field(
+        risk_form,
+        "强制止损",
+        "已开启" if detail.get("stop_loss_enabled", True) else "已关闭",
+    )
+    body.addWidget(risk_form)
+
+    body.addWidget(SectionLabel("合约规格与元信息", container))
+    meta_form = FieldGrid(columns=2, parent=container)
+    _add_field(meta_form, "合约面值", _plain_number(config.get("contract_size")))
+    _add_field(meta_form, "最小变动价位", _plain_number(config.get("price_tick")))
+    _add_field(meta_form, "策略预算", decimal_text(detail.get("budget")), unit="USDT")
+    _add_field(meta_form, "创建来源", code_label(STRATEGY_SOURCE, source) or "--")
+    _add_field(meta_form, "策略编码", str(detail.get("strategy_id") or "--"), span=2)
+    if source == "AGENT" or detail.get("source_execution_id") or detail.get("source_decision_id"):
+        _add_field(meta_form, "运行 ID", str(detail.get("source_execution_id") or "--"))
+        _add_field(meta_form, "决策 ID", str(detail.get("source_decision_id") or "--"))
+    _add_field(meta_form, "创建时间", time_text(detail.get("created_at_ms")))
+    _add_field(meta_form, "更新时间", time_text(detail.get("updated_at_ms")))
+    body.addWidget(meta_form)
+    body.addStretch(1)
+
+    scroll.setWidget(container)
+    return scroll
+
+
+def _readonly_input(value: str, parent: QWidget) -> QLineEdit:
+    """创建只读单行输入框用于参数展示与复制。"""
+    editor = QLineEdit(parent)
+    editor.setText(value)
+    editor.setReadOnly(True)
+    editor.setCursorPosition(0)
+    editor.setToolTip(value)
+    return editor
+
+
+def _add_field(
+    grid: FieldGrid,
+    label: str,
+    value: str,
+    *,
+    unit: str = "",
+    span: int = 1,
+) -> None:
+    """向表单网格添加一个只读字段。"""
+    grid.add(
+        Field(label, _readonly_input(value, grid), unit=unit, width=0, parent=grid),
+        span=span,
+    )
+
+
+def _status_label(value: Any) -> str:
+    """策略与执行记录状态文案；兼容 ``(文案, 语义色)`` 元组映射。"""
+    code = "" if value is None else str(value)
+    if not code:
+        return "--"
+    entry = STRATEGY_STATUS.get(code)
+    if entry is not None:
+        return entry[0]
+    return code_label(RECORD_STATUS, code) or code
+
+
+def _plain_number(value: Any) -> str:
+    """清理浮点尾差并按普通十进制展示数值。"""
+    if value is None or value == "":
+        return "--"
+    try:
+        return format_decimal(clean_decimal(value))
+    except (InvalidOperation, TypeError, ValueError):
+        return str(value)
 
 
 def _decision_rows(detail: dict[str, Any]) -> list[dict[str, Any]]:

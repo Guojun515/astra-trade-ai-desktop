@@ -1,4 +1,4 @@
-"""Agent 配置页面：运行与绑定、技能模板 (Skill) 与工具/MCP 扩展容器。"""
+"""Agent 配置页面：运行与绑定、提示词与 Skill 与工具/MCP 扩展容器。"""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ from typing import Any
 
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtWidgets import (
+    QApplication,
     QHBoxLayout,
     QLabel,
     QPlainTextEdit,
@@ -16,6 +17,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from astra_trade.agent.prompts import REVERSE_PROBE_PROMPT, SYSTEM_PROMPT
 from astra_trade.common.symbols import DEFAULT_EXCHANGE_SYMBOLS
 from astra_trade.desktop.services.api_client import SupervisorApiClient
 from astra_trade.desktop.theme.icons import make_icon
@@ -34,7 +36,25 @@ from astra_trade.desktop.widgets.tag_input import TagInput
 from astra_trade.desktop.widgets.toast import show_toast
 from astra_trade.desktop.widgets.underline_tabs import UnderlineTabs
 
-_TAB_NAMES = ("运行与绑定", "技能模板 (Skill)", "工具与 MCP")
+_TAB_NAMES = ("运行与绑定", "提示词与 Skill", "工具与 MCP")
+_AGENT_PROMPTS: tuple[tuple[str, str, str, str, str, str], ...] = (
+    (
+        "system",
+        "系统主提示词",
+        "运行中",
+        "success",
+        "Agent 每轮行情分析与交易决策使用的系统提示词（运行时自动附加只读工具 Schema）",
+        SYSTEM_PROMPT,
+    ),
+    (
+        "reverse_probe",
+        "反向研判提示词",
+        "条件触发",
+        "info",
+        "AI 平仓后触发反向研判轮次时，追加在系统主提示词之后的专用约束",
+        REVERSE_PROBE_PROMPT,
+    ),
+)
 _TRADE_MODES = (
     ("auto", "自动选择"),
     ("direct", "直接交易"),
@@ -59,7 +79,7 @@ class AgentConfigPage(BasePage):
         """创建 Agent 配置页面。"""
         super().__init__(
             "Agent 配置",
-            "管理调度参数、任务模型绑定、提示词技能模板与 MCP 工具。",
+            "管理调度参数、任务模型绑定、提示词与 Skill 及 MCP 工具。",
             context,
             parent,
         )
@@ -68,6 +88,7 @@ class AgentConfigPage(BasePage):
         self._tasks: list[dict[str, Any]] = []
         self._models: list[dict[str, Any]] = []
         self._task_combos: dict[str, ComboBox] = {}
+        self._prompt_items: dict[str, MasterListItem] = {}
         self._available_symbols: list[str] = []
         self._symbol_combo_items: list[str] | None = None
         self._applying = False
@@ -243,44 +264,58 @@ class AgentConfigPage(BasePage):
         self.stack.addWidget(tab)
 
     def _build_skill_tab(self) -> None:
-        """构建页签 2：技能模板 (Skill) 预留扩展视图。"""
+        """构建页签 2：展示当前 Agent 实际使用的系统提示词。"""
         tab = QWidget(self.stack)
         row = QHBoxLayout(tab)
         row.setContentsMargins(0, 8, 0, 0)
         row.setSpacing(14)
 
-        left = Panel("技能模板", "内置与自定义提示词模板", tab)
+        left = Panel("系统提示词", "当前 Agent 实际生效的内置提示词", tab)
         left.setFixedWidth(250)
-        for title, badge, tone, selected in (
-            ("趋势突破策略", "当前生效", "success", True),
-            ("震荡网格稳健", "内置", "neutral", False),
-            ("事件驱动短线", "自定义", "info", False),
-        ):
-            item = MasterListItem(title, title, left)
+        for key, title, badge, tone, _desc, _content in _AGENT_PROMPTS:
+            item = MasterListItem(key, title, left)
             item.set_status(badge, tone)
-            item.set_selected(selected)
+            item.clicked.connect(self._select_prompt)
             left.add_widget(item)
+            self._prompt_items[key] = item
         left.add_stretch(1)
         row.addWidget(left)
 
-        right = Panel("模板编辑区", "第三阶段接入多模板持久化与动态变量注入", tab)
-        right.add_widget(
-            AlertBanner(
-                "当前展示为内置默认系统提示词预览；多模板持久化与热切换将在第三阶段开放。",
-                "info",
-                right,
-            )
-        )
-        editor = QPlainTextEdit(right)
-        editor.setReadOnly(True)
-        editor.setPlainText(
-            "# 趋势突破策略（内置默认模板预览）\n"
-            "你是 AstraTrade AI 量化交易助手，需严格遵守账户风控与强制止损约束。\n"
-            "可用上下文变量：{{symbol}} / {{klines}} / {{position}} / {{risk_limits}}\n"
-        )
-        right.add_widget(editor, 1)
-        row.addWidget(right, 1)
+        self.prompt_panel = Panel("提示词内容", "", tab)
+        self.prompt_panel.subtitle_label.setWordWrap(True)
+        self.copy_prompt_btn = QPushButton("复制", self.prompt_panel)
+        self.copy_prompt_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.copy_prompt_btn.clicked.connect(self._copy_prompt)
+        self.prompt_panel.add_header_action(self.copy_prompt_btn)
+        self.prompt_editor = QPlainTextEdit(self.prompt_panel)
+        self.prompt_editor.setReadOnly(True)
+        self.prompt_panel.add_widget(self.prompt_editor, 1)
+        row.addWidget(self.prompt_panel, 1)
+
+        self._select_prompt(_AGENT_PROMPTS[0][0])
         self.stack.addWidget(tab)
+
+    def _select_prompt(self, key: str) -> None:
+        """切换左侧提示词项并在右侧展示其完整内容。"""
+        selected = next((entry for entry in _AGENT_PROMPTS if entry[0] == key), None)
+        if selected is None:
+            return
+        _, title, _badge, _tone, description, content = selected
+        for item_key, item in self._prompt_items.items():
+            item.set_selected(item_key == key)
+        self.prompt_panel.title_label.setText(title)
+        self.prompt_panel.set_subtitle(description)
+        self.prompt_editor.setPlainText(content)
+        bar = self.prompt_editor.verticalScrollBar()
+        if bar is not None:
+            bar.setValue(0)
+
+    def _copy_prompt(self) -> None:
+        """复制当前展示的系统提示词到剪贴板。"""
+        clipboard = QApplication.clipboard()
+        if clipboard is not None:
+            clipboard.setText(self.prompt_editor.toPlainText())
+        show_toast(self, "已复制提示词", self.context.theme.tokens, level="success")
 
     def _build_mcp_tab(self) -> None:
         """构建页签 3：工具与 MCP 预留扩展视图。"""

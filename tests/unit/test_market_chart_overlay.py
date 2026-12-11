@@ -158,3 +158,135 @@ def test_event_log_defaults_to_latest_summary_and_expands_on_demand() -> None:
     assert panel.summary.text() == "等待行情推送…"
     panel.deleteLater()
     app.processEvents()
+
+
+def test_low_price_candles_stay_within_price_range_and_render_doji() -> None:
+    """低价币种蜡烛实体不得硬编码拉高撑破画布，十字星应渲染水平横线。"""
+    import pyqtgraph as pg
+    from PySide6.QtGui import QColor
+
+    from astra_trade.desktop.charts.market_chart import MarketChart
+    from astra_trade.desktop.theme.tokens import DARK_TOKENS
+
+    app = _app()
+    chart = MarketChart(DARK_TOKENS)
+    chart.resize(900, 520)
+
+    bars: list[dict[str, Any]] = []
+    for index in range(40):
+        ts = 1_765_000_000_000 + index * 900_000
+        if index == 20:
+            # 十字星抬高于均线带，避免与 MA 线重叠。
+            bars.append(
+                {
+                    "open_time_ms": ts,
+                    "open": "0.047650",
+                    "high": "0.047750",
+                    "low": "0.047550",
+                    "close": "0.047650",
+                    "volume": "120",
+                }
+            )
+        elif index % 2 == 0:
+            bars.append(
+                {
+                    "open_time_ms": ts,
+                    "open": "0.046900",
+                    "high": "0.047400",
+                    "low": "0.046800",
+                    "close": "0.047250",
+                    "volume": "120",
+                }
+            )
+        else:
+            bars.append(
+                {
+                    "open_time_ms": ts,
+                    "open": "0.047250",
+                    "high": "0.047400",
+                    "low": "0.046800",
+                    "close": "0.046900",
+                    "volume": "100",
+                }
+            )
+
+    chart.set_klines(bars, reset_view=True)
+    chart.show()
+    app.processEvents()
+
+    assert chart._candles.boundingRect().height() < 0.005
+
+    view = chart._plot.getViewBox()
+    _, y_high = view.viewRange()[1]
+    max_high = 0.047750
+    assert y_high > max_high
+
+    viewport = chart._plot.viewport()
+    pixmap = viewport.grab()
+    image = pixmap.toImage()
+    dpr = pixmap.devicePixelRatio()
+
+    def to_pixel(x_val: float, y_val: float) -> tuple[int, int]:
+        pt = chart._plot.mapFromScene(view.mapViewToScene(pg.Point(x_val, y_val)))
+        return round(pt.x() * dpr), round(pt.y() * dpr)
+
+    up_rgb = QColor(DARK_TOKENS.up).rgb()
+    down_rgb = QColor(DARK_TOKENS.down).rgb()
+
+    # 最高价以上的顶部留白区域不得出现红绿蜡烛实体像素。
+    _, py_top = to_pixel(20.0, y_high - (y_high - max_high) * 0.1)
+    _, py_above_high = to_pixel(20.0, max_high + (y_high - max_high) * 0.4)
+    y_min = max(0, min(py_top, py_above_high))
+    y_max = min(image.height() - 1, max(py_top, py_above_high))
+    px_left, _ = to_pixel(10.0, max_high)
+    px_right, _ = to_pixel(30.0, max_high)
+    for px in range(max(0, px_left), min(image.width(), px_right + 1)):
+        for py in range(y_min, y_max + 1):
+            rgb = image.pixelColor(px, py).rgb()
+            assert rgb not in (up_rgb, down_rgb)
+
+    # 实体区（避开均线中值 0.047075）与十字星处必须真实画出蜡烛颜色。
+    bx, by = to_pixel(18.0, 0.047180)
+    assert image.pixelColor(bx, by).rgb() == up_rgb
+
+    dx, dy = to_pixel(20.15, 0.047650)
+    doji_hits = [
+        image.pixelColor(dx, py).rgb() == up_rgb
+        for py in range(max(0, dy - 2), min(image.height(), dy + 3))
+    ]
+    assert any(doji_hits)
+
+    chart.deleteLater()
+    app.processEvents()
+
+
+def test_low_price_flat_klines_use_proportional_y_range() -> None:
+    """低价币种全平盘时纵轴留白应与价格同量级，不被固定下限撑大。"""
+    from astra_trade.desktop.charts.market_chart import MarketChart
+    from astra_trade.desktop.theme.tokens import DARK_TOKENS
+
+    app = _app()
+    for price_str, max_span in (("0.046881", 0.002), ("0.00000812", 1e-6)):
+        chart = MarketChart(DARK_TOKENS)
+        chart.resize(900, 520)
+        bars = [
+            {
+                "open_time_ms": 1_765_000_000_000 + index * 900_000,
+                "open": price_str,
+                "high": price_str,
+                "low": price_str,
+                "close": price_str,
+                "volume": "10",
+            }
+            for index in range(30)
+        ]
+        chart.set_klines(bars, reset_view=True)
+        chart.show()
+        app.processEvents()
+
+        y_low, y_high = chart._plot.getViewBox().viewRange()[1]
+        assert 0 < (y_high - y_low) < max_span
+        assert chart._candles.boundingRect().height() < max_span
+
+        chart.deleteLater()
+        app.processEvents()

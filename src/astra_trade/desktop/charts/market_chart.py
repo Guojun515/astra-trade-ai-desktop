@@ -293,10 +293,10 @@ class MarketChart(QWidget):
         highs = max(float(item[2]) for item in self._data[start:end])
         padding = (highs - lows) * 0.08
         if padding <= 0:
-            padding = max(highs * 0.005, 0.01)
+            padding = max(abs(highs) * 0.005, 1e-9)
         price_low = lows - padding
         price_high = highs + padding
-        price_span = max(price_high - price_low, 1e-9)
+        price_span = max(price_high - price_low, 1e-12)
         # 价格只占上部 (1 - _PRICE_BOTTOM)，剩余部分留给成交量带。
         total = price_span / (1.0 - _PRICE_BOTTOM)
         y_low = price_low - total * _PRICE_BOTTOM
@@ -739,7 +739,9 @@ def _CandleItem(tokens: ThemeTokens) -> Any:
                 return
             lows = min(float(item[3]) for item in self._data)
             highs = max(float(item[2]) for item in self._data)
-            span = max(highs - lows, 0.01)
+            span = highs - lows
+            if span <= 0:
+                span = max(abs(highs) * 0.01, 1e-9)
             pad = span * 0.02
             self._bounds = QRectF(
                 -1.0,
@@ -751,6 +753,11 @@ def _CandleItem(tokens: ThemeTokens) -> Any:
         def paint(self, painter: Any, *args: Any) -> None:
             """绘制影线与实体。"""
             painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+            # 按当前画布纵轴缩放把 1 逻辑像素换算成价格跨度，
+            # 避免硬编码数据坐标下限导致低价币种实体撑破画布。
+            px_per_unit = abs(painter.worldTransform().m22())
+            min_body = (1.0 / px_per_unit) if px_per_unit > 0 else 0.0
+            half_width = _CANDLE_WIDTH / 2
             for x, open_, high, low, close in self._data:
                 color = QColor(self._tokens.up if close >= open_ else self._tokens.down)
                 pen = QPen(color)
@@ -761,13 +768,23 @@ def _CandleItem(tokens: ThemeTokens) -> Any:
                     QPointF(x, float(low)),
                     QPointF(x, float(high)),
                 )
-                body = QRectF(
-                    x - _CANDLE_WIDTH / 2,
-                    float(min(open_, close)),
-                    _CANDLE_WIDTH,
-                    max(abs(float(close - open_)), 0.01),
-                )
-                painter.fillRect(body, color)
+                open_val = float(open_)
+                close_val = float(close)
+                body_height = abs(close_val - open_val)
+                if body_height >= min_body and body_height > 0:
+                    body = QRectF(
+                        x - half_width,
+                        min(open_val, close_val),
+                        _CANDLE_WIDTH,
+                        body_height,
+                    )
+                    painter.fillRect(body, color)
+                else:
+                    mid = (open_val + close_val) / 2.0
+                    painter.drawLine(
+                        QPointF(x - half_width, mid),
+                        QPointF(x + half_width, mid),
+                    )
 
         def boundingRect(self) -> Any:
             return self._bounds
@@ -826,7 +843,7 @@ def _VolumeItem(tokens: ThemeTokens) -> Any:
             if not self._rows:
                 self._bounds = QRectF()
                 return
-            self._bounds = QRectF(-1.0, self._base, len(self._rows) + 1.0, max(self._band, 1e-9))
+            self._bounds = QRectF(-1.0, self._base, len(self._rows) + 1.0, max(self._band, 1e-12))
 
         def paint(self, painter: Any, *args: Any) -> None:
             """绘制成交量柱。"""

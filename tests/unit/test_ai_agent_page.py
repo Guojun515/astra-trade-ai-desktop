@@ -259,6 +259,52 @@ def test_agent_config_symbol_selector_and_schedule_toggle() -> None:
     app.processEvents()
 
 
+def test_agent_config_prompt_tab_displays_real_prompts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """提示词页签仅展示真实生效的系统提示词与反向研判提示词，支持切换与复制。"""
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication
+
+    from astra_trade.agent.prompts import REVERSE_PROBE_PROMPT, SYSTEM_PROMPT
+    from astra_trade.desktop.viewmodels.context import DesktopContext
+    from astra_trade.desktop.views.agent_config import AgentConfigPage
+
+    app = _app()
+    context = DesktopContext()
+    page = AgentConfigPage(context)
+    page.resize(1200, 800)
+    page.show()
+    page.select_tab("提示词与 Skill")
+    app.processEvents()
+
+    assert list(page._prompt_items) == ["system", "reverse_probe"]
+    assert page.prompt_editor.isReadOnly()
+    text = page.prompt_editor.toPlainText()
+    assert text == SYSTEM_PROMPT
+    assert "趋势突破策略" not in text
+    assert "第三阶段" not in text
+    assert "{{" not in text
+
+    QTest.mouseClick(page._prompt_items["reverse_probe"], Qt.MouseButton.LeftButton)
+    app.processEvents()
+    assert page.prompt_editor.toPlainText() == REVERSE_PROBE_PROMPT
+
+    copied: list[str] = []
+
+    class _FakeClipboard:
+        def setText(self, value: str) -> None:
+            copied.append(value)
+
+    monkeypatch.setattr(QApplication, "clipboard", staticmethod(lambda: _FakeClipboard()))
+    page.copy_prompt_btn.click()
+    app.processEvents()
+    assert copied == [REVERSE_PROBE_PROMPT]
+
+    page.deleteLater()
+    context.close()
+    app.processEvents()
+
+
 def test_ai_agent_auto_schedule_status_is_read_only_and_navigates_to_config() -> None:
     """AI Agent 页不再保留重复开关，仅展示只读调度状态并支持跳转 Agent 配置。"""
     from astra_trade.desktop.viewmodels.context import DesktopContext
@@ -778,7 +824,7 @@ def test_ai_logs_page_focuses_on_calls_tools_and_tokens() -> None:
             "models": [{"model_id": "m1", "label": "DeepSeek Chat"}],
             "token_stats": {
                 "total": {"total_tokens": 155, "prompt_tokens": 120, "completion_tokens": 35},
-                "by_model": [
+                "models": [
                     {
                         "model_id": "m1",
                         "model": "deepseek-chat",

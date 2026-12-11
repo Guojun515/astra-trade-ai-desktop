@@ -480,6 +480,106 @@ def test_strategy_detail_falls_back_to_latest_decision() -> None:
     app.processEvents()
 
 
+def test_strategy_detail_params_tab_renders_structured_form() -> None:
+    """参数页签改为表单化只读展示，状态栏不再输出元组字符串。"""
+    from PySide6.QtWidgets import QLabel, QLineEdit, QTabWidget, QTextEdit
+
+    from astra_trade.desktop.theme.tokens import LIGHT_TOKENS
+    from astra_trade.desktop.views.strategy_detail import StrategyDetailDialog
+    from astra_trade.desktop.widgets.data_table import DataTable
+
+    app = _app()
+    grid_dialog = StrategyDetailDialog(
+        {
+            "strategy_id": "str_grid_1",
+            "name": "AI GRID DOGE-USDT",
+            "symbol": "DOGE-USDT",
+            "mode": "GRID",
+            "status": "running",
+            "source": "AGENT",
+            "source_execution_id": "agx_1",
+            "source_decision_id": "dec_1",
+            "budget": "300",
+            "occupied_notional": "23.5175",
+            "agent_monitored": True,
+            "stop_loss_enabled": True,
+            "created_at_ms": 1_765_336_800_000,
+            "updated_at_ms": 1_765_340_000_000,
+            "grid": {
+                "grid_mode": "NEUTRAL",
+                "lower_price": "0.045",
+                "upper_price": "0.055",
+                "grid_count": 10,
+                "quantity_per_grid": "1",
+                "contract_size": "10",
+                "price_tick": "0.000001",
+                "take_profit_mode": "AGENT",
+                "take_profit_distance": None,
+                "stop_atr_multiplier": "2.0",
+                "max_position_amount": "300",
+            },
+            "executions": [
+                {
+                    "created_at_ms": 1_765_340_000_000,
+                    "event_type": "started",
+                    "status": "running",
+                    "message": "策略已启动",
+                }
+            ],
+        },
+        LIGHT_TOKENS,
+    )
+
+    label_text = "\n".join(label.text() for label in grid_dialog.findChildren(QLabel))
+    assert "状态 运行中" in label_text
+    assert "('运行中'" not in label_text
+
+    tabs = grid_dialog.findChild(QTabWidget)
+    assert tabs is not None
+    params_tab = tabs.widget(0)
+    assert params_tab.findChildren(QTextEdit) == []
+    values = [editor.text() for editor in params_tab.findChildren(QLineEdit)]
+    assert all(editor.isReadOnly() for editor in params_tab.findChildren(QLineEdit))
+    assert {"中性", "10 格", "0.045", "0.055", "1", "10", "0.000001", "AI 决策", "已开启"}.issubset(
+        set(values)
+    )
+
+    exec_table = next(
+        table for table in grid_dialog.findChildren(DataTable) if table.columnCount() == 4
+    )
+    assert exec_table.item(0, 2).text() == "运行中"
+    grid_dialog.deleteLater()
+
+    direct_dialog = StrategyDetailDialog(
+        {
+            "strategy_id": "str_direct_1",
+            "name": "BTC 直接策略",
+            "symbol": "BTC-USDT",
+            "mode": "DIRECT",
+            "status": "paused",
+            "source": "MANUAL",
+            "budget": "1000",
+            "direct": {
+                "direction": "long",
+                "amount": "200",
+                "leverage": 5,
+                "contract_size": "0.001",
+                "price_tick": "0.1",
+                "min_volume": "1",
+                "take_profit_mode": "MANUAL",
+                "take_profit_distance": "25",
+            },
+        },
+        LIGHT_TOKENS,
+    )
+    direct_tabs = direct_dialog.findChild(QTabWidget)
+    assert direct_tabs is not None
+    direct_values = {editor.text() for editor in direct_tabs.widget(0).findChildren(QLineEdit)}
+    assert {"做多", "200.00", "5×", "0.001", "0.1", "固定距离", "25.00"}.issubset(direct_values)
+    direct_dialog.deleteLater()
+    app.processEvents()
+
+
 def test_strategy_wizard_edit_prefills_and_locks_identity() -> None:
     """编辑向导回填 DIRECT 参数并锁定交易对与模式。"""
     from astra_trade.desktop.theme.tokens import LIGHT_TOKENS
