@@ -69,3 +69,27 @@ def test_loading_overlay_show_and_hide() -> None:
     assert overlay.isHidden() is True
     host.deleteLater()
     app.processEvents()
+
+
+def test_loading_overlay_colors_follow_theme_qss() -> None:
+    """验证遮罩颜色由主题 QSS 提供：深色主题不再是白色遮罩，组件无内联硬编码。"""
+    from PySide6.QtWidgets import QWidget
+
+    from astra_trade.desktop.theme.styles import build_stylesheet
+    from astra_trade.desktop.theme.tokens import DARK_TOKENS, LIGHT_TOKENS
+    from astra_trade.desktop.widgets.loading import LoadingOverlay
+
+    app = _app()
+    dark_qss = build_stylesheet(DARK_TOKENS)
+    light_qss = build_stylesheet(LIGHT_TOKENS)
+    # 深色主题遮罩底色是深色 surface，而不是旧的固定白色。
+    assert "QWidget#LoadingOverlay {\n    background-color: rgba(17, 23, 31, 0.78);" in dark_qss
+    assert "rgba(255, 255, 255, 0.78)" in light_qss
+    assert "QLabel#LoadingOverlayText" in dark_qss
+
+    host = QWidget()
+    overlay = LoadingOverlay(host, text="正在处理…", hint="次要说明")
+    # 颜色全部交给全局 QSS，内联样式为空才能随主题切换自动更新。
+    assert overlay.styleSheet() == ""
+    host.deleteLater()
+    app.processEvents()

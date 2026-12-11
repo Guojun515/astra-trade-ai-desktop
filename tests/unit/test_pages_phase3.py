@@ -1247,6 +1247,50 @@ def test_settings_prune_requires_confirmation(monkeypatch: object) -> None:
     app.processEvents()
 
 
+def test_settings_theme_switch_persists_async_with_overlay() -> None:
+    """验证主题切换本地即时生效，持久化异步且请求在途展示 Loading 遮罩。"""
+    import astra_trade.desktop.views.settings as settings_module
+    from astra_trade.desktop.theme.theme_manager import ThemeName
+    from astra_trade.desktop.viewmodels.context import DesktopContext
+
+    app = _app()
+    context = DesktopContext()
+    pending: list[tuple[object, object, object]] = []
+    context.fetch_async = lambda fetcher, ok, err: pending.append((fetcher, ok, err))  # type: ignore[method-assign]
+
+    page = settings_module.SettingsPage(context)
+    page.show()
+    app.processEvents()
+    assert not page._ui_overlay.isVisibleTo(page)
+
+    page.theme.setCurrentIndex(max(page.theme.findData("dark"), 0))
+    app.processEvents()
+
+    # 主题本地立即应用；回写后台异步排队，期间遮罩盖住页体防重复操作。
+    assert context.theme.theme is ThemeName.DARK
+    assert len(pending) == 1
+    assert page._ui_overlay.isVisibleTo(page)
+
+    _, save_ok, _ = pending[0]
+    save_ok({"theme": "dark"})  # type: ignore[operator]
+    app.processEvents()
+    assert not page._ui_overlay.isVisibleTo(page)
+
+    # 盘口配色同走异步模式；失败回调同样收起遮罩。
+    page.depth_color.setCurrentIndex(max(page.depth_color.findData("intl"), 0))
+    app.processEvents()
+    assert len(pending) == 2
+    assert page._ui_overlay.isVisibleTo(page)
+    _, _, depth_err = pending[1]
+    depth_err("连接被拒绝")  # type: ignore[operator]
+    app.processEvents()
+    assert not page._ui_overlay.isVisibleTo(page)
+
+    page.deleteLater()
+    context.close()
+    app.processEvents()
+
+
 def test_recommended_fields_do_not_block_saving() -> None:
     """验证星号只作填写提示，留空也能保存（不做保存前拦截）。"""
     from PySide6.QtWidgets import QDialog, QPushButton
@@ -1722,7 +1766,9 @@ def test_exchange_add_account_updates_list_immediately_and_forces_refresh(
 
     page = ExchangePage(context)
     page.show()
-    page.apply_data({"exchanges": _EXCHANGES, "accounts": [], "account": {}, "fetched_at_ms": 1_000})
+    page.apply_data(
+        {"exchanges": _EXCHANGES, "accounts": [], "account": {}, "fetched_at_ms": 1_000}
+    )
     app.processEvents()
     assert page.account_empty.isVisibleTo(page)
     assert len(page._account_cards) == 0
@@ -1773,7 +1819,12 @@ def test_exchange_add_account_updates_list_immediately_and_forces_refresh(
     # 强制刷新带着最新列表返回：正常应用。
     _, fresh_ok, _ = pending[2]
     fresh_ok(  # type: ignore[operator]
-        {"exchanges": _EXCHANGES, "accounts": [created_account], "account": {}, "fetched_at_ms": 2_000}
+        {
+            "exchanges": _EXCHANGES,
+            "accounts": [created_account],
+            "account": {},
+            "fetched_at_ms": 2_000,
+        }
     )
     app.processEvents()
     assert 99 in page._account_cards
@@ -1950,7 +2001,9 @@ def test_exchange_test_connection_overlay_survives_background_refresh() -> None:
 
     page = ExchangePage(context)
     page.show()
-    page.apply_data({"exchanges": _EXCHANGES, "accounts": _ACCOUNTS, "account": {}, "fetched_at_ms": 1_000})
+    page.apply_data(
+        {"exchanges": _EXCHANGES, "accounts": _ACCOUNTS, "account": {}, "fetched_at_ms": 1_000}
+    )
     app.processEvents()
 
     page.refresh()
@@ -1962,7 +2015,9 @@ def test_exchange_test_connection_overlay_survives_background_refresh() -> None:
 
     # 在途自动刷新先结束：测试连接仍在运行，遮罩必须保持可见。
     _, refresh_ok, _ = pending[0]
-    refresh_ok({"exchanges": _EXCHANGES, "accounts": _ACCOUNTS, "account": {}, "fetched_at_ms": 1_500})  # type: ignore[operator]
+    refresh_ok(
+        {"exchanges": _EXCHANGES, "accounts": _ACCOUNTS, "account": {}, "fetched_at_ms": 1_500}
+    )  # type: ignore[operator]
     app.processEvents()
     assert page.test_button.is_loading()
     assert page.overlay.isVisibleTo(page)

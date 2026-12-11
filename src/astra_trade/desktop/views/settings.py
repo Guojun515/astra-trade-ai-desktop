@@ -7,7 +7,7 @@ import gc
 from datetime import datetime
 from typing import Any
 
-from PySide6.QtCore import Qt, QUrl
+from PySide6.QtCore import Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QPixmapCache
 from PySide6.QtWidgets import (
     QApplication,
@@ -35,6 +35,7 @@ from astra_trade.desktop.widgets.confirm_dialog import confirm, error
 from astra_trade.desktop.widgets.data_table import Column, DataTable
 from astra_trade.desktop.widgets.forms import style_form
 from astra_trade.desktop.widgets.inline_actions import InlineAction, InlineActionsCell
+from astra_trade.desktop.widgets.loading import LoadingOverlay
 from astra_trade.desktop.widgets.panel import Panel
 from astra_trade.desktop.widgets.status_badge import StatusBadge
 from astra_trade.desktop.widgets.toast import show_toast
@@ -129,6 +130,12 @@ class SettingsPage(BasePage):
         self.tabs.changed.connect(self._on_tab_changed)
         self.content.addWidget(self.tabs)
         self.content.addWidget(self.tab_stack, 1)
+        # UI 偏好回写后台期间盖住页体，避免同步请求卡住主线程或重复提交。
+        self._ui_overlay = LoadingOverlay(
+            self.tab_stack,
+            text="正在保存设置…",
+            color=context.theme.tokens.accent,
+        )
 
         # Tab 1: 常规偏好 --------------------------------------------------
         general_tab = QWidget(self.tab_stack)
@@ -325,54 +332,79 @@ class SettingsPage(BasePage):
         """对外暴露的页签切换入口，供顶栏进程状态灯点击联动。"""
         self.tabs.set_current(name, emit=True)
 
+    def _persist_ui_settings(
+        self, payload: dict[str, Any], ok_message: str, fail_message: str
+    ) -> None:
+        """异步持久化 UI 设置：请求在途展示遮罩，返回后提示结果。
+
+        Args:
+            payload: 待写入 ``ui_settings`` 的键值。
+            ok_message: 保存成功的文案。
+            fail_message: 后台拒绝写入时的文案（本地已生效）。
+        """
+
+        def done(result: Any) -> None:
+            self._ui_overlay.hide_overlay()
+            if isinstance(result, dict):
+                show_toast(self, ok_message, self.context.theme.tokens, level="success")
+            else:
+                show_toast(self, fail_message, self.context.theme.tokens, level="error")
+
+        def failed(message: str) -> None:
+            self._ui_overlay.hide_overlay()
+            show_toast(
+                self,
+                f"{fail_message}：{message}",
+                self.context.theme.tokens,
+                level="error",
+            )
+
+        self._ui_overlay.show_overlay()
+        self.context.fetch_async(lambda client: client.update_ui_settings(payload), done, failed)
+
     def change_theme(self, index: int) -> None:
-        """切换并应用主题。"""
+        """切换并应用主题；本地即时生效，持久化异步并展示 loading。
+
+        全量重刷应用样式表较慢，先弹出遮罩并渲染一帧再执行，
+        避免点击后界面短暂冻结、看起来像没有响应。
+        """
         if self._syncing:
             return
         from astra_trade.desktop.theme.theme_manager import ThemeName
 
         name = str(self.theme.itemData(index) or "light")
-        self.context.theme.set_theme(ThemeName(name))
-        app = QApplication.instance()
-        if app is not None:
-            self.context.theme.apply(app)
-        saved = self.context.call("update_ui_settings", {"theme": name})
-        if isinstance(saved, dict):
-            show_toast(
-                self,
-                f"主题已保存：{'浅色' if name == 'light' else '深色'}",
-                self.context.theme.tokens,
-                level="success",
-            )
-        else:
-            show_toast(
-                self,
+        label = "浅色" if name == "light" else "深色"
+        self.theme.setEnabled(False)
+
+        def apply_and_persist() -> None:
+            self.context.theme.set_theme(ThemeName(name))
+            app = QApplication.instance()
+            if app is not None:
+                self.context.theme.apply(app)
+            self.theme.setEnabled(True)
+            self._persist_ui_settings(
+                {"theme": name},
+                f"主题已保存：{label}",
                 "主题已应用，但写入 SQLite 失败，请检查后台连接",
-                self.context.theme.tokens,
-                level="error",
             )
 
+        self._ui_overlay.show_overlay("正在切换主题…")
+        # 强制立即重绘一帧，让遮罩与指示器先出现在重活之前。
+        self._ui_overlay.repaint()
+        QApplication.processEvents()
+        QTimer.singleShot(0, apply_and_persist)
+
     def change_depth_color(self, index: int) -> None:
-        """切换盘口配色方案并广播给已打开的行情页。"""
+        """切换盘口配色方案并广播给已打开的行情页；持久化异步并展示 loading。"""
         if self._syncing:
             return
         scheme = str(self.depth_color.itemData(index) or "cn")
         self.context.set_depth_color(scheme)
-        saved = self.context.call("update_ui_settings", {"depth_color": scheme})
-        if isinstance(saved, dict):
-            show_toast(
-                self,
-                f"盘口配色已切换：{self.depth_color.currentText()}",
-                self.context.theme.tokens,
-                level="success",
-            )
-        else:
-            show_toast(
-                self,
-                "盘口配色已应用，但写入 SQLite 失败，请检查后台连接",
-                self.context.theme.tokens,
-                level="error",
-            )
+        self._persist_ui_settings(
+            {"depth_color": scheme},
+            f"盘口配色已切换：{self.depth_color.currentText()}",
+            "盘口配色已应用，但写入 SQLite 失败，请检查后台连接",
+        )
 
     def toggle_autostart(self, checked: bool) -> None:
         """按勾选状态启停 Windows 开机自启。"""
@@ -604,28 +636,20 @@ class SettingsPage(BasePage):
             QDesktopServices.openUrl(QUrl.fromLocalFile(path))
 
     def save_close_settings(self) -> None:
-        """保存关闭提醒与默认关闭行为。"""
+        """保存关闭提醒与默认关闭行为；持久化异步并展示 loading。"""
         if self._syncing:
             return
         action = "exit" if self.close_action.currentText() == "退出" else "background"
         self.context.close_action = action
         self.context.close_prompt = self.close_prompt.isChecked()
-        result = self.context.call(
-            "update_ui_settings",
+        self._persist_ui_settings(
             {
                 "close_action": action,
                 "close_prompt": self.close_prompt.isChecked(),
             },
+            "关闭设置已保存",
+            "关闭设置保存失败，请检查后台连接",
         )
-        if isinstance(result, dict):
-            show_toast(self, "关闭设置已保存", self.context.theme.tokens, level="success")
-        else:
-            show_toast(
-                self,
-                "关闭设置保存失败，请检查后台连接",
-                self.context.theme.tokens,
-                level="error",
-            )
 
 
 __all__ = ["SettingsPage"]

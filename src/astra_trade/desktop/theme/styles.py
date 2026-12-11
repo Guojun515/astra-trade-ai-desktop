@@ -9,6 +9,13 @@ from astra_trade.desktop.theme.assets import check_url, chevron_url, dot_url
 from astra_trade.desktop.theme.tokens import ThemeTokens
 
 
+def _overlay_rgba(surface: str, alpha: float = 0.78) -> str:
+    """把 hex 表面色转为半透明 rgba，供 Loading 遮罩盖住底层内容。"""
+    digits = surface.lstrip("#")
+    red, green, blue = (int(digits[i : i + 2], 16) for i in (0, 2, 4))
+    return f"rgba({red}, {green}, {blue}, {alpha})"
+
+
 def build_stylesheet(tokens: ThemeTokens) -> str:
     """生成全局 QSS。"""
     check = check_url()
@@ -1200,6 +1207,22 @@ QPushButton#SidebarSectionToggle {{
 QPushButton#SidebarSectionToggle:hover {{
     background-color: {tokens.elevated};
     color: {tokens.text};
+}}
+
+/* ---------------------------------------------------------------- Loading 遮罩 */
+QWidget#LoadingOverlay {{
+    background-color: {_overlay_rgba(tokens.surface)};
+}}
+QLabel#LoadingOverlayText {{
+    color: {tokens.text};
+    font-size: 12px;
+    font-weight: 600;
+    background: transparent;
+}}
+QLabel#LoadingOverlayHint {{
+    color: {tokens.muted};
+    font-size: 11px;
+    background: transparent;
 }}
 """
 

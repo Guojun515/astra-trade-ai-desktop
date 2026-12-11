@@ -176,7 +176,11 @@ class LoadingButton(QPushButton):
 
 
 class LoadingOverlay(QWidget):
-    """半透明遮罩 + 居中指示器，用于表格或卡片整块刷新。"""
+    """半透明遮罩 + 居中指示器，用于表格或卡片整块刷新。
+
+    遮罩底色与文字颜色由全局 QSS（``#LoadingOverlay``）按主题 token 提供，
+    主题切换时随样式表重应用自动跟随，不在组件内硬编码。
+    """
 
     def __init__(
         self,
@@ -196,16 +200,15 @@ class LoadingOverlay(QWidget):
         """
         super().__init__(parent)
         self.setObjectName("LoadingOverlay")
-        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+        # 背景由 QSS 绘制，才能随主题切换自动更新。
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self._spinner = LoadingSpinner(24, color, self)
         self._label = QLabel(text, self)
+        self._label.setObjectName("LoadingOverlayText")
         self._label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._label.setStyleSheet(
-            "background: transparent; color: #334155; font-size: 12px; font-weight: 600;"
-        )
         self._hint = QLabel(hint, self)
+        self._hint.setObjectName("LoadingOverlayHint")
         self._hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._hint.setStyleSheet("background: transparent; color: #64748B; font-size: 11px;")
         self._hint.setVisible(bool(hint))
 
         layout = QVBoxLayout(self)
@@ -249,12 +252,6 @@ class LoadingOverlay(QWidget):
             if self.isVisible():
                 self.raise_()
         return super().eventFilter(watched, event)
-
-    def paintEvent(self, event: QEvent) -> None:
-        """绘制半透明白色遮罩。"""
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        painter.fillRect(self.rect(), QColor(255, 255, 255, 183))
 
 
 __all__ = [
