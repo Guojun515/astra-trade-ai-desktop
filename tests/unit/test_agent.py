@@ -1747,6 +1747,42 @@ async def test_model_call_logs_match_by_model_id_only(
     assert calls[0]["prompt_tokens"] == 10
 
 
+async def test_token_summary_nests_per_model_subtotals_in_period_buckets(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """日/月桶内嵌套每模型小计，按 Token 量降序，与总计保持一致。"""
+    repository = AgentRepository(session_factory)
+    execution_id = await repository.start_execution(model="")
+    for model_id, model, prompt, completion in (
+        ("model_1", "deepseek-chat", 100, 20),
+        ("model_2", "glm-flash", 40, 10),
+        ("model_1", "deepseek-chat", 30, 5),
+    ):
+        await repository.add_model_call(
+            execution_id=execution_id,
+            model_id=model_id,
+            model=model,
+            task="market_analysis",
+            request={"messages": []},
+            prompt_tokens=prompt,
+            completion_tokens=completion,
+        )
+
+    summary = await repository.token_summary()
+
+    day_models = summary["daily"][0]["models"]
+    assert [item["model_id"] for item in day_models] == ["model_1", "model_2"]
+    assert day_models[0]["total_tokens"] == 155
+    assert day_models[0]["calls"] == 2
+    assert day_models[1]["total_tokens"] == 50
+    month_models = summary["monthly"][0]["models"]
+    assert sum(item["total_tokens"] for item in month_models) == (
+        summary["daily"][0]["total_tokens"]
+    )
+    assert summary["total"]["total_tokens"] == 205
+    assert [item["model_id"] for item in summary["models"]] == ["model_1", "model_2"]
+
+
 async def test_fail_stale_executions_marks_running_failed(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:

@@ -292,7 +292,7 @@ class AgentRepository:
             return [_model_call_dict(row) for row in rows]
 
     async def token_summary(self) -> dict[str, Any]:
-        """汇总总计、模型、日、月 Token；旧运行记录仅在无调用明细时计入。"""
+        """汇总总计、模型、日、月 Token；日/月桶内嵌套每模型小计。"""
         day = func.strftime("%Y-%m-%d", AgentModelCall.created_at_ms / 1000, "unixepoch")
         month = func.strftime("%Y-%m", AgentModelCall.created_at_ms / 1000, "unixepoch")
         calls = select(
@@ -330,9 +330,32 @@ class AgentRepository:
         models: dict[str, dict[str, Any]] = {}
         daily: dict[str, dict[str, Any]] = {}
         monthly: dict[str, dict[str, Any]] = {}
+        # 日/月桶内的模型小计，桶键 -> (模型键 -> 小计)。
+        daily_models: dict[str, dict[str, dict[str, Any]]] = {}
+        monthly_models: dict[str, dict[str, dict[str, Any]]] = {}
+
+        def _model_bucket(
+            store: dict[str, dict[str, dict[str, Any]]],
+            bucket_key: str,
+            row: Any,
+        ) -> dict[str, Any]:
+            key = row.model_id or row.model or "未记录模型"
+            return store.setdefault(bucket_key, {}).setdefault(
+                key,
+                {
+                    "model_id": row.model_id,
+                    "model": row.model,
+                    "prompt_tokens": 0,
+                    "completion_tokens": 0,
+                    "total_tokens": 0,
+                    "calls": 0,
+                },
+            )
+
         for row in rows:
             prompt = int(row.prompt_tokens or 0)
             completion = int(row.completion_tokens or 0)
+            count = int(row.calls or 0)
             key = row.model_id or row.model or "未记录模型"
             model = models.setdefault(
                 key,
@@ -345,35 +368,49 @@ class AgentRepository:
                     "calls": 0,
                 },
             )
-            buckets = (
-                totals,
-                model,
-                daily.setdefault(
-                    row.day,
-                    {
-                        "date": row.day,
-                        "prompt_tokens": 0,
-                        "completion_tokens": 0,
-                        "total_tokens": 0,
-                        "calls": 0,
-                    },
-                ),
-                monthly.setdefault(
-                    row.month,
-                    {
-                        "month": row.month,
-                        "prompt_tokens": 0,
-                        "completion_tokens": 0,
-                        "total_tokens": 0,
-                        "calls": 0,
-                    },
-                ),
+            day_bucket = daily.setdefault(
+                row.day,
+                {
+                    "date": row.day,
+                    "prompt_tokens": 0,
+                    "completion_tokens": 0,
+                    "total_tokens": 0,
+                    "calls": 0,
+                    "models": [],
+                },
             )
+            month_bucket = monthly.setdefault(
+                row.month,
+                {
+                    "month": row.month,
+                    "prompt_tokens": 0,
+                    "completion_tokens": 0,
+                    "total_tokens": 0,
+                    "calls": 0,
+                    "models": [],
+                },
+            )
+            buckets = (totals, model, day_bucket, month_bucket)
             for bucket in buckets:
                 bucket["prompt_tokens"] += prompt
                 bucket["completion_tokens"] += completion
                 bucket["total_tokens"] += prompt + completion
-                bucket["calls"] += int(row.calls or 0)
+                bucket["calls"] += count
+            day_model = _model_bucket(daily_models, row.day, row)
+            month_model = _model_bucket(monthly_models, row.month, row)
+            for sub in (day_model, month_model):
+                sub["prompt_tokens"] += prompt
+                sub["completion_tokens"] += completion
+                sub["total_tokens"] += prompt + completion
+                sub["calls"] += count
+        for day, subs in daily_models.items():
+            daily[day]["models"] = sorted(
+                subs.values(), key=lambda i: i["total_tokens"], reverse=True
+            )
+        for month, subs in monthly_models.items():
+            monthly[month]["models"] = sorted(
+                subs.values(), key=lambda i: i["total_tokens"], reverse=True
+            )
         return {
             "total": totals,
             "models": sorted(models.values(), key=lambda item: item["total_tokens"], reverse=True),

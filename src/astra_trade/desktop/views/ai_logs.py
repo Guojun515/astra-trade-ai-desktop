@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QPlainTextEdit,
     QPushButton,
+    QScrollArea,
     QSplitter,
     QStackedWidget,
     QVBoxLayout,
@@ -26,10 +27,12 @@ from astra_trade.desktop.viewmodels.formatting import time_text
 from astra_trade.desktop.views.base import BasePage
 from astra_trade.desktop.widgets.combo import ComboBox
 from astra_trade.desktop.widgets.data_table import Column, DataTable
+from astra_trade.desktop.widgets.empty_state import EmptyStateWidget
 from astra_trade.desktop.widgets.loading import LoadingButton
 from astra_trade.desktop.widgets.panel import Panel
 from astra_trade.desktop.widgets.segmented_control import SegmentedControl
 from astra_trade.desktop.widgets.status_badge import StatusBadge
+from astra_trade.desktop.widgets.structured_row_card import RowColumn, StructuredRowCard
 from astra_trade.desktop.widgets.toast import show_toast
 from astra_trade.desktop.widgets.underline_tabs import UnderlineTabs
 
@@ -76,7 +79,7 @@ class AiLogsPage(BasePage):
         self._tools_raw: list[dict[str, Any]] = []
         self._models_raw: list[dict[str, Any]] = []
         self._token_stats: dict[str, Any] = {}
-        self._token_model_rows: list[dict[str, Any]] = []
+        self._token_model_cards: dict[str, StructuredRowCard] = {}
         self._selected_call: dict[str, Any] | None = None
 
         refresh = LoadingButton("刷新", self, color=tokens.muted)
@@ -205,32 +208,81 @@ class AiLogsPage(BasePage):
         panel.add_widget(self.tools_table, 1)
         self.stack.addWidget(panel)
 
+    _TOKEN_MODES = ("总计 / 模型", "每天", "每月")
+
     def _build_tokens_tab(self) -> None:
-        """构建「Token 用量」页签。"""
-        panel = Panel("Token 消耗统计", "按模型、按日、按月汇总；点击模型行可跳转查看调用明细", self)
+        """构建「Token 用量」页签：总计行 + 每模型行卡片的分层表格。"""
+        panel = Panel(
+            "Token 消耗统计",
+            "总计与各模型小计；按日、按月分组，点击模型行可跳转查看调用明细",
+            self,
+            spacing=4,
+            header_gap=8,
+        )
         self.token_summary_label = QLabel("累计 0 Tokens · 输入 0 · 输出 0", panel)
         self.token_summary_label.setObjectName("Muted")
-        self.token_mode = SegmentedControl(["总计 / 模型", "每天", "每月"], panel)
+        self.token_mode = SegmentedControl(list(self._TOKEN_MODES), panel)
         self.token_mode.changed.connect(lambda _: self._render_token_stats())
         panel.add_header_action(self.token_summary_label)
         panel.add_header_action(self.token_mode)
 
-        self.token_table = DataTable(
-            [
-                Column("模型 / 日期"),
-                Column("输入 Tokens", resize=QHeaderView.ResizeMode.Fixed, width=140),
-                Column("输出 Tokens", resize=QHeaderView.ResizeMode.Fixed, width=140),
-                Column("总 Tokens", resize=QHeaderView.ResizeMode.Fixed, width=140),
-                Column("调用次数", resize=QHeaderView.ResizeMode.Fixed, width=100),
-            ],
-            panel,
-            sortable=False,
-            compact=True,
+        scroll = QScrollArea(panel)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        list_content = QWidget(scroll)
+        list_content.setObjectName("StrategyListContent")
+        self._token_rows_layout = QVBoxLayout(list_content)
+        self._token_rows_layout.setContentsMargins(0, 0, 0, 0)
+        self._token_rows_layout.setSpacing(8)
+        self.token_empty_state = EmptyStateWidget(
+            "暂无 Token 消耗记录",
+            "大模型调用后会自动累计统计",
+            list_content,
         )
-        self.token_table.set_empty_state("暂无 Token 消耗记录", "大模型调用后会自动累计统计")
-        self.token_table.cellClicked.connect(self._on_token_row_clicked)
-        panel.add_widget(self.token_table, 1)
+        self.token_empty_state.hide()
+        self._token_rows_layout.addWidget(self.token_empty_state)
+        self._token_rows_layout.addStretch(1)
+        scroll.setWidget(list_content)
+        panel.add_widget(scroll, 1)
         self.stack.addWidget(panel)
+
+    def _token_row_card(
+        self,
+        item: dict[str, Any],
+        *,
+        name: str = "",
+        summary: bool = False,
+    ) -> StructuredRowCard:
+        """构建一行 Token 统计卡片（总计、周期小计或单个模型小计）。"""
+        title = name or str(item.get("label") or item.get("model") or "--")
+        if summary:
+            title = "总计"
+        name_label = QLabel(title)
+        name_label.setObjectName("StructuredTitle")
+        prompt_label = QLabel(_format_int(item.get("prompt_tokens")))
+        prompt_label.setObjectName("StructuredValue")
+        completion_label = QLabel(_format_int(item.get("completion_tokens")))
+        completion_label.setObjectName("StructuredValue")
+        total_label = QLabel(_format_int(item.get("total_tokens")))
+        total_label.setObjectName("StructuredTitle")
+        calls_label = QLabel(_format_int(item.get("calls")))
+        calls_label.setObjectName("StructuredValue")
+        badge = QLabel("小计" if not summary else "全部")
+        badge.setObjectName("MiniChip")
+        if summary:
+            badge.setProperty("tone", "accent")
+        return StructuredRowCard(
+            [name_label],
+            [badge],
+            [
+                RowColumn("输入 Tokens", prompt_label, width=130),
+                RowColumn("输出 Tokens", completion_label, width=130),
+                RowColumn("总 Tokens", total_label, width=130),
+                RowColumn("调用次数", calls_label, width=100),
+            ],
+            body_height=44,
+        )
 
     def select_tab(self, name: str) -> None:
         """程序化切换到指定页签。"""
@@ -388,7 +440,7 @@ class AiLogsPage(BasePage):
             self.tools_table.setCellWidget(idx, 3, badge)
 
     def _render_token_stats(self) -> None:
-        """渲染 Token 消耗统计表。"""
+        """渲染 Token 统计：总计行 + 分组（模型 / 日期 / 月份）与每模型小计。"""
         total = self._token_stats.get("total")
         total = total if isinstance(total, dict) else {}
         self.token_summary_label.setText(
@@ -397,46 +449,85 @@ class AiLogsPage(BasePage):
             f"输出 {_format_int(total.get('completion_tokens'))}"
         )
         mode = self.token_mode.current
+        # 分组：每项为 (周期小计行, 该周期内各模型小计)；总计 / 模型 模式整表一组。
         if mode == "每天":
-            items = list(self._token_stats.get("daily") or [])
-            key_field = "date"
-            self._token_model_rows = []
-        elif mode == "每月":
-            items = list(self._token_stats.get("monthly") or [])
-            key_field = "month"
-            self._token_model_rows = []
-        else:
-            items = list(self._token_stats.get("models") or [])
-            key_field = "model"
-            self._token_model_rows = [item for item in items if isinstance(item, dict)]
-
-        rows = [
-            [
-                str(item.get("label") or item.get(key_field) or "--"),
-                _format_int(item.get("prompt_tokens")),
-                _format_int(item.get("completion_tokens")),
-                _format_int(item.get("total_tokens")),
-                _format_int(item.get("calls")),
+            groups = [
+                (item, item.get("models") or [])
+                for item in self._token_stats.get("daily") or []
+                if isinstance(item, dict)
             ]
-            for item in items
-            if isinstance(item, dict)
-        ]
-        self.token_table.set_rows(rows)
+        elif mode == "每月":
+            groups = [
+                (item, item.get("models") or [])
+                for item in self._token_stats.get("monthly") or []
+                if isinstance(item, dict)
+            ]
+        else:
+            groups = [(None, self._token_stats.get("models") or [])]
+        self._rebuild_token_rows(total, groups)
 
-    def _on_token_row_clicked(self, row: int, _column: int) -> None:
-        """在「总计 / 模型」模式下点击某模型行，联动跳转「模型调用」并自动筛选。"""
-        if self.token_mode.current != "总计 / 模型":
+    def _rebuild_token_rows(
+        self,
+        total: dict[str, Any],
+        groups: list[tuple[dict[str, Any] | None, list[Any]]],
+    ) -> None:
+        """重建总计卡片、周期小计与模型行卡片；空数据显示空态。"""
+        while self._token_rows_layout.count():
+            entry = self._token_rows_layout.takeAt(0)
+            widget = entry.widget() if entry is not None else None
+            if widget is not None and widget is not self.token_empty_state:
+                widget.setParent(None)
+                widget.deleteLater()
+        self._token_rows_layout.insertWidget(0, self.token_empty_state)
+        self._token_rows_layout.addStretch(1)
+        self._token_model_cards.clear()
+
+        has_data = bool(total.get("calls") or total.get("total_tokens") or groups)
+        self.token_empty_state.setVisible(not has_data)
+        if not has_data:
             return
-        if not 0 <= row < len(self._token_model_rows):
-            return
-        item = self._token_model_rows[row]
-        target = str(item.get("model_id") or item.get("model") or "")
-        if not target:
-            return
-        idx = self.call_model_filter.findData(target)
-        if idx >= 0:
-            self.call_model_filter.setCurrentIndex(idx)
-        self.select_tab("模型调用")
+
+        def _add_card(widget: QWidget) -> None:
+            # stretch 固定在末尾，新卡片插入到它之前。
+            self._token_rows_layout.insertWidget(self._token_rows_layout.count() - 1, widget)
+
+        total_card = self._token_row_card(total, summary=True)
+        _add_card(total_card)
+        self._token_model_cards["总计"] = total_card
+        for period, models in groups:
+            if period is not None:
+                title = str(period.get("date") or period.get("month") or "--")
+                _add_card(self._token_row_card(period, name=title))
+            for model_item in models:
+                if not isinstance(model_item, dict):
+                    continue
+                key = str(model_item.get("model_id") or model_item.get("model") or "")
+                card = self._token_row_card(model_item)
+                if key and key in self.call_model_targets():
+                    card.setCursor(Qt.CursorShape.PointingHandCursor)
+                    card.mousePressEvent = self._make_token_card_click(key)  # type: ignore[method-assign]
+                _add_card(card)
+                self._token_model_cards[key] = card
+
+    def call_model_targets(self) -> set[str]:
+        """「模型调用」筛选器当前可用的模型键集合。"""
+        targets: set[str] = set()
+        for idx in range(self.call_model_filter.count()):
+            data = self.call_model_filter.itemData(idx)
+            if data:
+                targets.add(str(data))
+        return targets
+
+    def _make_token_card_click(self, key: str):
+        """生成点击模型行卡片后跳转「模型调用」并按模型筛选的回调。"""
+
+        def handler(_event) -> None:
+            idx = self.call_model_filter.findData(key)
+            if idx >= 0:
+                self.call_model_filter.setCurrentIndex(idx)
+            self.select_tab("模型调用")
+
+        return handler
 
 
 __all__ = ["AiLogsPage"]
