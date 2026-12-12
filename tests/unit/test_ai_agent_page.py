@@ -835,8 +835,46 @@ def test_ai_logs_page_focuses_on_calls_tools_and_tokens() -> None:
                         "calls": 1,
                     }
                 ],
-                "daily": [],
-                "monthly": [],
+                "daily": [
+                    {
+                        "date": "2026-12-12",
+                        "prompt_tokens": 120,
+                        "completion_tokens": 35,
+                        "total_tokens": 155,
+                        "calls": 1,
+                        "models": [
+                            {
+                                "model_id": "m1",
+                                "model": "deepseek-chat",
+                                "label": "DeepSeek Chat",
+                                "prompt_tokens": 120,
+                                "completion_tokens": 35,
+                                "total_tokens": 155,
+                                "calls": 1,
+                            }
+                        ],
+                    }
+                ],
+                "monthly": [
+                    {
+                        "month": "2026-12",
+                        "prompt_tokens": 120,
+                        "completion_tokens": 35,
+                        "total_tokens": 155,
+                        "calls": 1,
+                        "models": [
+                            {
+                                "model_id": "m1",
+                                "model": "deepseek-chat",
+                                "label": "DeepSeek Chat",
+                                "prompt_tokens": 120,
+                                "completion_tokens": 35,
+                                "total_tokens": 155,
+                                "calls": 1,
+                            }
+                        ],
+                    }
+                ],
             },
         }
     )
@@ -844,7 +882,7 @@ def test_ai_logs_page_focuses_on_calls_tools_and_tokens() -> None:
 
     assert page.calls_table.rowCount() == 1
     assert page.tools_table.rowCount() == 1
-    # Token 用量页签改为策略管理式卡片：总计行 + 每模型小计行。
+    # Token 用量页签改为「大框套小框」：总计大卡片内嵌模型小卡片行。
     assert not hasattr(page, "token_table")
     assert page.token_mode.current == "总计 / 模型"
     assert "155 Tokens" in page.token_summary_label.text()
@@ -852,10 +890,11 @@ def test_ai_logs_page_focuses_on_calls_tools_and_tokens() -> None:
     model_cards = [k for k in page._token_model_cards if k != "总计"]
     assert model_cards == ["m1"]
 
-    # 切到「每天」：总计行仍显示，且周期行带每模型小计（旧数据无 models 时为空组）。
+    # 切到「每天」：日期大卡片内嵌每模型小卡片行，总计大卡片仍常驻顶部。
     page.token_mode.set_current("每天")
     app.processEvents()
     assert "总计" in page._token_model_cards
+    assert "m1" in page._token_model_cards
     page.deleteLater()
     context.close()
     app.processEvents()

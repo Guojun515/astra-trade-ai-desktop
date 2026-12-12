@@ -8,6 +8,7 @@ from typing import Any
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtWidgets import (
     QApplication,
+    QFrame,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -32,7 +33,6 @@ from astra_trade.desktop.widgets.loading import LoadingButton
 from astra_trade.desktop.widgets.panel import Panel
 from astra_trade.desktop.widgets.segmented_control import SegmentedControl
 from astra_trade.desktop.widgets.status_badge import StatusBadge
-from astra_trade.desktop.widgets.structured_row_card import RowColumn, StructuredRowCard
 from astra_trade.desktop.widgets.toast import show_toast
 from astra_trade.desktop.widgets.underline_tabs import UnderlineTabs
 
@@ -79,7 +79,7 @@ class AiLogsPage(BasePage):
         self._tools_raw: list[dict[str, Any]] = []
         self._models_raw: list[dict[str, Any]] = []
         self._token_stats: dict[str, Any] = {}
-        self._token_model_cards: dict[str, StructuredRowCard] = {}
+        self._token_model_cards: dict[str, QFrame] = {}
         self._selected_call: dict[str, Any] | None = None
 
         refresh = LoadingButton("刷新", self, color=tokens.muted)
@@ -247,42 +247,104 @@ class AiLogsPage(BasePage):
         panel.add_widget(scroll, 1)
         self.stack.addWidget(panel)
 
-    def _token_row_card(
-        self,
-        item: dict[str, Any],
-        *,
-        name: str = "",
-        summary: bool = False,
-    ) -> StructuredRowCard:
-        """构建一行 Token 统计卡片（总计、周期小计或单个模型小计）。"""
-        title = name or str(item.get("label") or item.get("model") or "--")
-        if summary:
-            title = "总计"
-        name_label = QLabel(title)
-        name_label.setObjectName("StructuredTitle")
+    def _token_metric_values(self, item: dict[str, Any]) -> list[tuple[str, QLabel]]:
+        """构建四列统计：列标题与内容标签。"""
         prompt_label = QLabel(_format_int(item.get("prompt_tokens")))
         prompt_label.setObjectName("StructuredValue")
         completion_label = QLabel(_format_int(item.get("completion_tokens")))
         completion_label.setObjectName("StructuredValue")
         total_label = QLabel(_format_int(item.get("total_tokens")))
-        total_label.setObjectName("StructuredTitle")
+        total_label.setObjectName("StructuredValue")
         calls_label = QLabel(_format_int(item.get("calls")))
         calls_label.setObjectName("StructuredValue")
-        badge = QLabel("小计" if not summary else "全部")
+        return [
+            ("输入 Tokens", prompt_label),
+            ("输出 Tokens", completion_label),
+            ("总 Tokens", total_label),
+            ("调用次数", calls_label),
+        ]
+
+    def _token_metric_box(self, column_title: str, content: QLabel) -> QWidget:
+        """构建固定宽度的「列标题 + 值」小盒。"""
+        box = QWidget()
+        box.setFixedWidth(130 if column_title != "调用次数" else 100)
+        column = QVBoxLayout(box)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(1)
+        title_label = QLabel(column_title)
+        title_label.setObjectName("StructuredColumnTitle")
+        column.addWidget(title_label)
+        column.addWidget(content)
+        return box
+
+    def _token_group_card(
+        self, title: str, item: dict[str, Any], *, summary: bool = False
+    ) -> QFrame:
+        """构建外层大卡片：标题条（名称 + 徽章 + 四列小计）+ 内嵌模型行容器。"""
+        card = QFrame()
+        card.setObjectName("StructuredRowCard")
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(1, 1, 1, 1)
+        layout.setSpacing(1)
+
+        bar = QWidget(card)
+        bar.setObjectName("StructuredSummaryBar")
+        bar.setFixedHeight(40)
+        bar_row = QHBoxLayout(bar)
+        bar_row.setContentsMargins(13, 0, 13, 0)
+        bar_row.setSpacing(8)
+        name_label = QLabel(title)
+        name_label.setObjectName("StructuredTitle")
+        bar_row.addWidget(name_label)
+        badge = QLabel("全部" if summary else "小计")
         badge.setObjectName("MiniChip")
+        badge.setFixedHeight(20)
         if summary:
             badge.setProperty("tone", "accent")
-        return StructuredRowCard(
-            [name_label],
-            [badge],
-            [
-                RowColumn("输入 Tokens", prompt_label, width=130),
-                RowColumn("输出 Tokens", completion_label, width=130),
-                RowColumn("总 Tokens", total_label, width=130),
-                RowColumn("调用次数", calls_label, width=100),
-            ],
-            body_height=44,
-        )
+        bar_row.addWidget(badge, 0, Qt.AlignmentFlag.AlignVCenter)
+        bar_row.addStretch(1)
+        for column_title, content in self._token_metric_values(item):
+            content.setObjectName("StructuredTitle")
+            bar_row.addWidget(self._token_metric_box(column_title, content))
+        layout.addWidget(bar)
+
+        inner = QWidget(card)
+        inner.setObjectName("TokenGroupBody")
+        inner_layout = QVBoxLayout(inner)
+        inner_layout.setContentsMargins(8, 8, 8, 8)
+        inner_layout.setSpacing(6)
+        inner_layout.addStretch(1)
+        layout.addWidget(inner)
+        return card
+
+    def _token_group_body(self, card: QFrame) -> QVBoxLayout:
+        """取外层大卡片的内嵌行容器布局（构建时固定在第 2 项）。"""
+        inner = card.layout().itemAt(1).widget()
+        layout = inner.layout()
+        assert isinstance(layout, QVBoxLayout)
+        return layout
+
+    def _token_model_row(self, item: dict[str, Any], *, clickable_key: str = "") -> QFrame:
+        """构建内嵌的模型小卡片行（浅灰底 + 四列指标，可点击跳转）。"""
+        row = QFrame()
+        row.setObjectName("TokenModelRow")
+        row.setFixedHeight(40)
+        row_layout = QHBoxLayout(row)
+        row_layout.setContentsMargins(12, 0, 12, 0)
+        row_layout.setSpacing(8)
+        name_label = QLabel(str(item.get("label") or item.get("model") or "--"))
+        name_label.setObjectName("StructuredValue")
+        name_label.setFixedWidth(150)
+        row_layout.addWidget(name_label)
+        row_layout.addStretch(1)
+        for column_title, content in self._token_metric_values(item):
+            row_layout.addWidget(self._token_metric_box(column_title, content))
+        if clickable_key:
+            row.setCursor(Qt.CursorShape.PointingHandCursor)
+            row.mousePressEvent = self._make_token_card_click(  # type: ignore[method-assign]
+                clickable_key
+            )
+        return row
 
     def select_tab(self, name: str) -> None:
         """程序化切换到指定页签。"""
@@ -471,7 +533,7 @@ class AiLogsPage(BasePage):
         total: dict[str, Any],
         groups: list[tuple[dict[str, Any] | None, list[Any]]],
     ) -> None:
-        """重建总计卡片、周期小计与模型行卡片；空数据显示空态。"""
+        """重建「大框套小框」：总计/日期大卡片，内嵌各模型小卡片行；空数据显示空态。"""
         while self._token_rows_layout.count():
             entry = self._token_rows_layout.takeAt(0)
             widget = entry.widget() if entry is not None else None
@@ -491,23 +553,35 @@ class AiLogsPage(BasePage):
             # stretch 固定在末尾，新卡片插入到它之前。
             self._token_rows_layout.insertWidget(self._token_rows_layout.count() - 1, widget)
 
-        total_card = self._token_row_card(total, summary=True)
-        _add_card(total_card)
+        # 总计大卡片常驻顶部：标题条带四列小计，内嵌各模型小卡片行。
+        total_card = self._token_group_card("总计", total, summary=True)
+        total_body = self._token_group_body(total_card)
         self._token_model_cards["总计"] = total_card
+        _add_card(total_card)
+
+        def _add_model_row(layout: QVBoxLayout, model_item: dict[str, Any]) -> None:
+            key = str(model_item.get("model_id") or model_item.get("model") or "")
+            clickable = key if key in self.call_model_targets() else ""
+            row = self._token_model_row(model_item, clickable_key=clickable)
+            layout.insertWidget(layout.count() - 1, row)
+            if clickable:
+                self._token_model_cards[key] = row
+
+        total_models = groups[0][1] if groups and groups[0][0] is None else []
+        for model_item in total_models:
+            if isinstance(model_item, dict):
+                _add_model_row(total_body, model_item)
+
         for period, models in groups:
-            if period is not None:
-                title = str(period.get("date") or period.get("month") or "--")
-                _add_card(self._token_row_card(period, name=title))
+            if period is None:
+                continue  # 总计 / 模型 模式的模型行已并入总计大卡片。
+            title = str(period.get("date") or period.get("month") or "--")
+            group_card = self._token_group_card(title, period)
+            group_body = self._token_group_body(group_card)
             for model_item in models:
-                if not isinstance(model_item, dict):
-                    continue
-                key = str(model_item.get("model_id") or model_item.get("model") or "")
-                card = self._token_row_card(model_item)
-                if key and key in self.call_model_targets():
-                    card.setCursor(Qt.CursorShape.PointingHandCursor)
-                    card.mousePressEvent = self._make_token_card_click(key)  # type: ignore[method-assign]
-                _add_card(card)
-                self._token_model_cards[key] = card
+                if isinstance(model_item, dict):
+                    _add_model_row(group_body, model_item)
+            _add_card(group_card)
 
     def call_model_targets(self) -> set[str]:
         """「模型调用」筛选器当前可用的模型键集合。"""
