@@ -933,6 +933,15 @@ def test_ai_logs_page_focuses_on_calls_tools_and_tokens() -> None:
     assert "总计" in page._token_model_cards
     model_cards = [k for k in page._token_model_cards if k != "总计"]
     assert model_cards == ["m1"]
+    # 「总计 / 模型」模式标题仍为「总计」，不被窗口标题影响。
+    summary_titles = [
+        child.text()
+        for child in page._token_model_cards["总计"].findChildren(QLabel)
+        if child.objectName() == "StructuredTitle"
+    ]
+    assert "总计" in summary_titles
+    assert "按天合计" not in summary_titles
+    assert "按月合计" not in summary_titles
 
     # 切到「每天」：日期大卡片内嵌每模型小卡片行，总计大卡片仍常驻顶部；
     # 默认只展示当月（UTC），历史日期（2025-01-15）不渲染。
@@ -952,7 +961,9 @@ def test_ai_logs_page_focuses_on_calls_tools_and_tokens() -> None:
             )
     assert "2026-12-12" in texts
     assert "2025-01-15" not in texts
-    # 「总计」大卡片与窗口同口径：只合计当月（155），不含历史周期（累计 185）。
+    # 「总计」大卡片与窗口同口径：只合计当月（155），不含历史周期（累计 185）；
+    # 标题改为「按天合计」，徽章标注「当月」。
+    assert "按天合计" in texts
     total_card_texts = [
         child.text()
         for child in page._token_model_cards["总计"].findChildren(QLabel)
@@ -976,7 +987,8 @@ def test_ai_logs_page_focuses_on_calls_tools_and_tokens() -> None:
             )
     assert "2026-12" in texts
     assert "2025-06" not in texts
-    # 每月模式同样取今年合计：2026-12 的 155，不含 2025-06 的 15。
+    # 每月模式同样取今年合计：2026-12 的 155，不含 2025-06 的 15；标题为「按月合计」。
+    assert "按月合计" in texts
     total_card_texts = [
         child.text()
         for child in page._token_model_cards["总计"].findChildren(QLabel)

@@ -308,7 +308,12 @@ class AiLogsPage(BasePage):
         return box
 
     def _token_group_card(
-        self, title: str, item: dict[str, Any], *, summary: bool = False
+        self,
+        title: str,
+        item: dict[str, Any],
+        *,
+        summary: bool = False,
+        badge_text: str = "",
     ) -> QFrame:
         """构建外层大卡片：标题条（名称 + 徽章 + 四列小计）+ 内嵌模型行容器。"""
         card = QFrame()
@@ -326,7 +331,7 @@ class AiLogsPage(BasePage):
         name_label = QLabel(title)
         name_label.setObjectName("StructuredTitle")
         bar_row.addWidget(name_label)
-        badge = QLabel("全部" if summary else "小计")
+        badge = QLabel(badge_text or ("全部" if summary else "小计"))
         badge.setObjectName("MiniChip")
         badge.setFixedHeight(20)
         if summary:
@@ -610,7 +615,17 @@ class AiLogsPage(BasePage):
             self._token_rows_layout.insertWidget(self._token_rows_layout.count() - 1, widget)
 
         # 总计大卡片常驻顶部：标题条带四列小计，内嵌各模型小卡片行。
-        total_card = self._token_group_card("总计", total, summary=True)
+        # 每天 / 每月 只合计当前窗口，标题与徽章随之变化，避免被读成全量累计。
+        mode = self.token_mode.current
+        if mode == "每天":
+            total_title, total_badge = "按天合计", "当月"
+        elif mode == "每月":
+            total_title, total_badge = "按月合计", "今年"
+        else:
+            total_title, total_badge = "总计", "全部"
+        total_card = self._token_group_card(
+            total_title, total, summary=True, badge_text=total_badge
+        )
         total_body = self._token_group_body(total_card)
         self._token_model_cards["总计"] = total_card
         _add_card(total_card)
