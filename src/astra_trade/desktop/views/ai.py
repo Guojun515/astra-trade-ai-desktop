@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Any
 
 from PySide6.QtCore import QSize, Qt
@@ -891,7 +892,11 @@ class AiPage(BasePage):
             f"输入 {int(total.get('prompt_tokens', 0)):,} · 输出 {int(total.get('completion_tokens', 0)):,}"
         )
         tab = self.token_tabs.current
+        # 默认只展示当前周期（每天→当月，每月→今年），历史数据等查询条件上线后再放开；
+        # 与 ai_logs 页一致：后端按 UTC strftime 归桶，这里也用 UTC 前缀匹配。
+        now = datetime.now(UTC)
         if tab == "每天":
+            prefix = f"{now:%Y-%m}"
             rows = [
                 [
                     item.get("date"),
@@ -901,8 +906,10 @@ class AiPage(BasePage):
                     item.get("calls"),
                 ]
                 for item in stats.get("daily", [])
+                if str(item.get("date") or "").startswith(prefix)
             ]
         elif tab == "每月":
+            prefix = f"{now:%Y}"
             rows = [
                 [
                     item.get("month"),
@@ -912,6 +919,7 @@ class AiPage(BasePage):
                     item.get("calls"),
                 ]
                 for item in stats.get("monthly", [])
+                if str(item.get("month") or "").startswith(prefix)
             ]
         else:
             models = [

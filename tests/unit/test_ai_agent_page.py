@@ -781,6 +781,8 @@ def test_ai_agent_sidebar_search_and_collapsible_section_styles() -> None:
 
 def test_ai_logs_page_focuses_on_calls_tools_and_tokens() -> None:
     """模型日志与审计页去除重复决策记录后，仅保留模型调用、工具调用与 Token 用量。"""
+    from PySide6.QtWidgets import QLabel
+
     from astra_trade.desktop.viewmodels.context import DesktopContext
     from astra_trade.desktop.views.ai_logs import AiLogsPage
 
@@ -853,7 +855,25 @@ def test_ai_logs_page_focuses_on_calls_tools_and_tokens() -> None:
                                 "calls": 1,
                             }
                         ],
-                    }
+                    },
+                    {
+                        "date": "2025-01-15",
+                        "prompt_tokens": 10,
+                        "completion_tokens": 5,
+                        "total_tokens": 15,
+                        "calls": 1,
+                        "models": [
+                            {
+                                "model_id": "m1",
+                                "model": "deepseek-chat",
+                                "label": "DeepSeek Chat",
+                                "prompt_tokens": 10,
+                                "completion_tokens": 5,
+                                "total_tokens": 15,
+                                "calls": 1,
+                            }
+                        ],
+                    },
                 ],
                 "monthly": [
                     {
@@ -873,7 +893,25 @@ def test_ai_logs_page_focuses_on_calls_tools_and_tokens() -> None:
                                 "calls": 1,
                             }
                         ],
-                    }
+                    },
+                    {
+                        "month": "2025-06",
+                        "prompt_tokens": 10,
+                        "completion_tokens": 5,
+                        "total_tokens": 15,
+                        "calls": 1,
+                        "models": [
+                            {
+                                "model_id": "m1",
+                                "model": "deepseek-chat",
+                                "label": "DeepSeek Chat",
+                                "prompt_tokens": 10,
+                                "completion_tokens": 5,
+                                "total_tokens": 15,
+                                "calls": 1,
+                            }
+                        ],
+                    },
                 ],
             },
         }
@@ -890,11 +928,40 @@ def test_ai_logs_page_focuses_on_calls_tools_and_tokens() -> None:
     model_cards = [k for k in page._token_model_cards if k != "总计"]
     assert model_cards == ["m1"]
 
-    # 切到「每天」：日期大卡片内嵌每模型小卡片行，总计大卡片仍常驻顶部。
-    page.token_mode.set_current("每天")
+    # 切到「每天」：日期大卡片内嵌每模型小卡片行，总计大卡片仍常驻顶部；
+    # 默认只展示当月（UTC），历史日期（2025-01-15）不渲染。
+    page.token_mode.set_current("每天", emit=True)
     app.processEvents()
     assert "总计" in page._token_model_cards
     assert "m1" in page._token_model_cards
+    rendered = page._token_rows_layout
+    texts = []
+    for i in range(rendered.count()):
+        widget = rendered.itemAt(i).widget()
+        if widget is not None:
+            texts.extend(
+                child.text()
+                for child in widget.findChildren(QLabel)
+                if child.objectName() == "StructuredTitle"
+            )
+    assert "2026-12-12" in texts
+    assert "2025-01-15" not in texts
+
+    # 切到「每月」：默认只展示今年（UTC），历史月份（2025-06）不渲染。
+    page.token_mode.set_current("每月", emit=True)
+    app.processEvents()
+    texts = []
+    for i in range(rendered.count()):
+        widget = rendered.itemAt(i).widget()
+        if widget is not None:
+            texts.extend(
+                child.text()
+                for child in widget.findChildren(QLabel)
+                if child.objectName() == "StructuredTitle"
+            )
+    assert "2026-12" in texts
+    assert "2025-06" not in texts
+
     page.deleteLater()
     context.close()
     app.processEvents()

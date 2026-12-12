@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 from typing import Any
 
 from PySide6.QtCore import QSize, Qt
@@ -524,17 +525,22 @@ class AiLogsPage(BasePage):
         )
         mode = self.token_mode.current
         # 分组：每项为 (周期小计行, 该周期内各模型小计)；总计 / 模型 模式整表一组。
+        # 默认只展示当前周期（每天→当月，每月→今年），历史数据等查询条件上线后再放开；
+        # 后端按 UTC strftime 归桶，这里也用 UTC 前缀匹配，保证窗口与分桶键一致。
+        now = datetime.now(UTC)
         if mode == "每天":
+            prefix = f"{now:%Y-%m}"
             groups = [
                 (item, item.get("models") or [])
                 for item in self._token_stats.get("daily") or []
-                if isinstance(item, dict)
+                if isinstance(item, dict) and str(item.get("date") or "").startswith(prefix)
             ]
         elif mode == "每月":
+            prefix = f"{now:%Y}"
             groups = [
                 (item, item.get("models") or [])
                 for item in self._token_stats.get("monthly") or []
-                if isinstance(item, dict)
+                if isinstance(item, dict) and str(item.get("month") or "").startswith(prefix)
             ]
         else:
             groups = [(None, self._token_stats.get("models") or [])]
