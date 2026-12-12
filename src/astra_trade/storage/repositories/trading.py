@@ -493,6 +493,37 @@ class TradingRepository:
             # SUM 会带出 Numeric 存储尾差（如 0.050000000000000003），统一清理。
             return {order_id: clean_decimal(total or 0) for order_id, total in rows}
 
+    async def realized_pnl_totals(self, since_ms: int = 0) -> tuple[Decimal, Decimal, int]:
+        """汇总成交的已实现盈亏、手续费与成交笔数。
+
+        累计盈亏必须与资金划转无关：权益快照的差值会把充入/划出的本金
+        也算成盈亏，而成交口径天然免疫资金划转。
+
+        Args:
+            since_ms: 起始时间（UTC 毫秒，含），默认 0 表示全历史。
+
+        Returns:
+            ``(已实现盈亏, 手续费, 成交笔数)``；没有成交时金额均为 0、笔数为 0。
+            笔数用于区分「从未成交」与「盈亏恰好为 0」。
+        """
+        async with self._session_factory() as session:
+            row = (
+                await session.execute(
+                    select(
+                        func.sum(TradeFill.realized_pnl),
+                        func.sum(TradeFill.fee),
+                        func.count(TradeFill.id),
+                    ).where(
+                        TradeFill.exchange_id == self.exchange_id,
+                        TradeFill.account_id == self.account_id,
+                        TradeFill.created_at_ms >= since_ms,
+                    )
+                )
+            ).one()
+        realized, fees, count = row
+        # SUM 会带出 Numeric 存储尾差（如 0.050000000000000003），统一清理。
+        return clean_decimal(realized or 0), clean_decimal(fees or 0), int(count or 0)
+
     async def list_fills_since(self, since_ms: int) -> list[FillSnapshot]:
         """列出指定时间之后的成交，供盈亏分析汇总。
 

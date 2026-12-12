@@ -244,7 +244,7 @@ class DashboardPage(BasePage):
         )
         self.cards["total"].set_value(
             signed_text(total_pnl),
-            "自首笔权益快照" if total_pnl is not None else "暂无历史数据",
+            "已实现盈亏（扣手续费）" if total_pnl is not None else "暂无成交记录",
             is_positive(total_pnl),
             unit="USDT",
         )

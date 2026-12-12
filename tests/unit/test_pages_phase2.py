@@ -77,6 +77,66 @@ def test_dashboard_renders_kpi_and_badge_tables() -> None:
     app.processEvents()
 
 
+def test_dashboard_total_pnl_shows_realized_not_equity_delta() -> None:
+    """累计盈亏展示成交口径的已实现盈亏，副标题不再声称来自权益快照。"""
+    from astra_trade.desktop.viewmodels.context import DesktopContext
+    from astra_trade.desktop.views.dashboard import DashboardPage
+
+    app = _app()
+    context = DesktopContext()
+    page = DashboardPage(context)
+    page.apply_data(
+        {
+            "account": {"equity": "1500", "available": "1500", "unrealized_pnl": "0"},
+            "positions": [],
+            "strategies": [],
+            "events": [],
+            "pnl": {
+                # 权益从 1000 变成 1500 是因为充入本金，累计盈亏只能是成交口径的 -6.8。
+                "range_pnl": "500",
+                "total_pnl": "-6.8",
+                "latest_equity": "1500",
+            },
+            "worker": {},
+        }
+    )
+    total = page.cards["total"]
+    assert total.value_label.text() == "-6.80"
+    assert total.hint_label.text() == "已实现盈亏（扣手续费）"
+    assert "权益快照" not in total.hint_label.text()
+    # 今日盈亏仍按权益区间变动展示，口径与累计盈亏不同。
+    assert page.cards["today"].value_label.text() == "+500.00"
+    page.deleteLater()
+    context.close()
+    app.processEvents()
+
+
+def test_dashboard_total_pnl_empty_hint_without_fills() -> None:
+    """没有成交时累计盈亏显示占位符，而不是把缺失当成 0。"""
+    from astra_trade.desktop.viewmodels.context import DesktopContext
+    from astra_trade.desktop.views.dashboard import DashboardPage
+
+    app = _app()
+    context = DesktopContext()
+    page = DashboardPage(context)
+    page.apply_data(
+        {
+            "account": {"equity": "1000", "available": "1000", "unrealized_pnl": "0"},
+            "positions": [],
+            "strategies": [],
+            "events": [],
+            "pnl": {"range_pnl": None, "total_pnl": None, "latest_equity": "1000"},
+            "worker": {},
+        }
+    )
+    total = page.cards["total"]
+    assert total.value_label.text() == "--"
+    assert total.hint_label.text() == "暂无成交记录"
+    page.deleteLater()
+    context.close()
+    app.processEvents()
+
+
 def test_dashboard_event_summary_and_params_dialog(monkeypatch: object) -> None:
     """事件详情列为人话摘要；「参数」弹窗含键值与原始 JSON。"""
     from PySide6.QtWidgets import QPushButton

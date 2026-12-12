@@ -170,6 +170,49 @@ async def test_list_fills_since_filters_by_time(repository: TradingRepository) -
     assert len(await repository.list_fills_since(0)) == 2
 
 
+async def test_realized_pnl_totals_ignore_deposits(repository: TradingRepository) -> None:
+    """累计盈亏汇总成交口径，充入本金不会污染结果。"""
+    order = await insert(repository)
+    # 初始本金 1000，充入后权益变成 1500：权益差值会误报 +500 盈亏。
+    await repository.add_account_snapshot(
+        AccountSnapshot(
+            currency="USDT",
+            equity=Decimal("1500"),
+            available=Decimal("1500"),
+            margin=Decimal("0"),
+            unrealized_pnl=Decimal("0"),
+            updated_at_ms=2000,
+        )
+    )
+    for trade_id, created_at, realized, fee in (
+        ("trade-a", 500, "10", "0.5"),
+        ("trade-b", 5000, "-4", "0.3"),
+    ):
+        await repository.add_fill(
+            local_order_id=order.local_order_id,
+            order=order,
+            fill=FillSnapshot(
+                exchange_trade_id=trade_id,
+                exchange_order_id="999",
+                symbol="BTC-USDT",
+                side=OrderSide.SELL,
+                position_side=PositionSide.BOTH,
+                price=Decimal("100"),
+                volume=Decimal("1"),
+                realized_pnl=Decimal(realized),
+                fee=Decimal(fee),
+                created_at_ms=created_at,
+            ),
+        )
+
+    realized, fees, count = await repository.realized_pnl_totals()
+    assert (realized, fees, count) == (Decimal("6"), Decimal("0.8"), 2)
+    # 区间过滤同样生效，且不受本金影响。
+    assert await repository.realized_pnl_totals(1000) == (Decimal("-4"), Decimal("0.3"), 1)
+    # 没有成交时返回全 0，便于上层区分「无成交」与「盈亏为 0」。
+    assert await repository.realized_pnl_totals(10_000) == (Decimal("0"), Decimal("0"), 0)
+
+
 async def test_positions_replace(repository: TradingRepository) -> None:
     """验证持仓快照整体替换，空列表可清空持仓。"""
     position = PositionSnapshot(

@@ -678,15 +678,19 @@ def create_app(
         async def fetch(key: str, client: InternalApiClient, path: str) -> tuple[str, Any]:
             request_params = params
             if key == "pnl":
-                if start_ms is None:
-                    return key, {"range_pnl": None, "total_pnl": None}
-                request_params = {**(params or {}), "start_ms": start_ms}
+                # 累计盈亏取全历史成交，与区间无关；缺 start_ms 时用 0 兜底，
+                # 再把区间盈亏置空，避免把「全历史区间」当成用户选的区间。
+                request_params = {**(params or {}), "start_ms": start_ms or 0}
             elif key == "events":
                 request_params = {**(params or {}), "limit": 100}
             try:
-                return key, await _forward(client, "GET", path, params=request_params)
+                forwarded = await _forward(client, "GET", path, params=request_params)
             except HTTPException as exc:
                 return key, {"error": exc.detail}
+            if key == "pnl" and start_ms is None and isinstance(forwarded, dict):
+                # 未指定区间时累计盈亏照常返回，区间盈亏留空由前端显示占位符。
+                return key, {**forwarded, "range_pnl": None}
+            return key, forwarded
 
         payload = dict(await asyncio.gather(*(fetch(*item) for item in targets)))
         payload["supervisor"] = manager.snapshot().model_dump()

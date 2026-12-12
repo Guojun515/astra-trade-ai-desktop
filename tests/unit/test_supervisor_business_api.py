@@ -41,6 +41,13 @@ class FakeInternalClient:
             return []
         if path == "/api/account":
             return {"equity": "1000"}
+        if path == "/api/account/pnl":
+            return {
+                "range_pnl": "500",
+                "total_pnl": "-6.8",
+                "latest_equity": "1500",
+                "updated_at_ms": 1000,
+            }
         if path == "/api/status":
             return {"ready": True}
         if path == "/api/market/tickers":
@@ -81,6 +88,21 @@ def test_dashboard_aggregates() -> None:
     assert payload["account"]["equity"] == "1000"
     assert payload["strategies"][0]["strategy_id"] == "str_1"
     assert payload["supervisor"]["supervisor_pid"] == 123
+
+
+def test_dashboard_keeps_total_pnl_without_range() -> None:
+    """未指定区间时累计盈亏仍然返回，只有区间盈亏留空。"""
+    client, fake = build_client()
+    with client:
+        response = client.get("/api/dashboard", headers=HEADERS)
+    assert response.status_code == 200
+    pnl = response.json()["pnl"]
+    # 累计盈亏与区间无关，不能因为缺 start_ms 就丢掉。
+    assert pnl["total_pnl"] == "-6.8"
+    assert pnl["range_pnl"] is None
+    # 兜底用 0 请求全历史，避免漏传必填参数导致整个请求失败。
+    pnl_params = [call[3] for call in fake.calls if call[1] == "/api/account/pnl"]
+    assert pnl_params and pnl_params[0]["start_ms"] == 0
 
 
 def test_strategy_and_risk_proxy() -> None:

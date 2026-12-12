@@ -31,6 +31,7 @@ from fastapi import (
 from astra_trade import __version__
 from astra_trade.agent.tools.registry import ToolRegistry
 from astra_trade.common.ipc.health import TOKEN_HEADER
+from astra_trade.common.money import clean_decimal
 from astra_trade.common.time import utc_now_ms
 from astra_trade.market.cache import TTLCache
 from astra_trade.market.stream import MarketInterestRouter, MarketStreamHub
@@ -322,7 +323,13 @@ def create_worker_app(
         start_ms: int = Query(..., ge=0),
         account: str | None = None,
     ) -> dict[str, Any]:
-        """按账户权益快照计算区间盈亏与累计盈亏。"""
+        """区间盈亏按权益快照计算，累计盈亏按成交汇总计算。
+
+        Note:
+            累计盈亏不能用权益差值：权益里含本金，充入或划出资金会被算成盈亏。
+            成交口径的已实现盈亏与资金划转无关，因此累计盈亏取全历史成交汇总，
+            并扣除手续费。
+        """
         selected = account_runtime(account)
         repository = selected.trading_repository
         # 最新权益优先取内存快照，保证仪表盘盈亏与账户卡片同步刷新；
@@ -330,19 +337,19 @@ def create_worker_app(
         latest = await selected.trading.account()
         if latest is None:
             latest = await repository.latest_account()
-        first = await repository.first_account_equity()
         baseline = await repository.account_equity_at_or_before(start_ms)
         if baseline is None:
-            baseline = first
+            baseline = await repository.first_account_equity()
         # 权益为 0 的快照视为异常读数（旧版逐仓解析会读成 0），不参与盈亏计算。
         latest_equity = latest.equity if latest is not None else None
         range_pnl: str | None = None
+        if latest_equity is not None and latest_equity > 0 and baseline is not None:
+            range_pnl = str(latest_equity - baseline)
+        # 累计盈亏取全历史成交：已实现盈亏扣除手续费，且不含资金划转。
+        realized, fees, fill_count = await repository.realized_pnl_totals()
         total_pnl: str | None = None
-        if latest_equity is not None and latest_equity > 0:
-            if baseline is not None:
-                range_pnl = str(latest_equity - baseline)
-            if first is not None:
-                total_pnl = str(latest_equity - first)
+        if fill_count > 0:
+            total_pnl = str(clean_decimal(realized - fees))
         return {
             "range_pnl": range_pnl,
             "total_pnl": total_pnl,
