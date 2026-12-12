@@ -825,7 +825,13 @@ def test_ai_logs_page_focuses_on_calls_tools_and_tokens() -> None:
             ],
             "models": [{"model_id": "m1", "label": "DeepSeek Chat"}],
             "token_stats": {
-                "total": {"total_tokens": 155, "prompt_tokens": 120, "completion_tokens": 35},
+                # 累计含历史周期（155 + 15 + 15），用于区分「全量累计」与「窗口内合计」。
+                "total": {
+                    "total_tokens": 185,
+                    "prompt_tokens": 140,
+                    "completion_tokens": 45,
+                    "calls": 3,
+                },
                 "models": [
                     {
                         "model_id": "m1",
@@ -923,7 +929,7 @@ def test_ai_logs_page_focuses_on_calls_tools_and_tokens() -> None:
     # Token 用量页签改为「大框套小框」：总计大卡片内嵌模型小卡片行。
     assert not hasattr(page, "token_table")
     assert page.token_mode.current == "总计 / 模型"
-    assert "155 Tokens" in page.token_summary_label.text()
+    assert "185 Tokens" in page.token_summary_label.text()
     assert "总计" in page._token_model_cards
     model_cards = [k for k in page._token_model_cards if k != "总计"]
     assert model_cards == ["m1"]
@@ -946,6 +952,15 @@ def test_ai_logs_page_focuses_on_calls_tools_and_tokens() -> None:
             )
     assert "2026-12-12" in texts
     assert "2025-01-15" not in texts
+    # 「总计」大卡片与窗口同口径：只合计当月（155），不含历史周期（累计 185）。
+    total_card_texts = [
+        child.text()
+        for child in page._token_model_cards["总计"].findChildren(QLabel)
+        if child.objectName() == "StructuredTitle"
+    ]
+    assert "155" in total_card_texts
+    assert "185" not in total_card_texts
+    assert "15" not in total_card_texts
 
     # 切到「每月」：默认只展示今年（UTC），历史月份（2025-06）不渲染。
     page.token_mode.set_current("每月", emit=True)
@@ -961,6 +976,14 @@ def test_ai_logs_page_focuses_on_calls_tools_and_tokens() -> None:
             )
     assert "2026-12" in texts
     assert "2025-06" not in texts
+    # 每月模式同样取今年合计：2026-12 的 155，不含 2025-06 的 15。
+    total_card_texts = [
+        child.text()
+        for child in page._token_model_cards["总计"].findChildren(QLabel)
+        if child.objectName() == "StructuredTitle"
+    ]
+    assert "155" in total_card_texts
+    assert "185" not in total_card_texts
 
     page.deleteLater()
     context.close()

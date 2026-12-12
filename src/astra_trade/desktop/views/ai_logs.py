@@ -48,6 +48,25 @@ def _format_int(value: Any) -> str:
         return "0"
 
 
+def _sum_metrics(items: list[Any]) -> dict[str, Any]:
+    """把若干周期小计累加成一个合计行，用于窗口内的「总计」。"""
+    totals: dict[str, Any] = {
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+        "calls": 0,
+    }
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        for key in totals:
+            try:
+                totals[key] += int(item.get(key) or 0)
+            except (TypeError, ValueError):
+                continue
+    return totals
+
+
 def _pretty_json(value: Any) -> str:
     """安全格式化 JSON 对象用于只读检视面板。"""
     if value is None or value == "":
@@ -535,6 +554,8 @@ class AiLogsPage(BasePage):
                 for item in self._token_stats.get("daily") or []
                 if isinstance(item, dict) and str(item.get("date") or "").startswith(prefix)
             ]
+            # 「总计」卡片与下方周期卡片同口径：只合计当前窗口内的数据。
+            window_total = _sum_metrics([item for item, _ in groups])
         elif mode == "每月":
             prefix = f"{now:%Y}"
             groups = [
@@ -542,9 +563,11 @@ class AiLogsPage(BasePage):
                 for item in self._token_stats.get("monthly") or []
                 if isinstance(item, dict) and str(item.get("month") or "").startswith(prefix)
             ]
+            window_total = _sum_metrics([item for item, _ in groups])
         else:
             groups = [(None, self._token_stats.get("models") or [])]
-        self._rebuild_token_rows(total, groups)
+            window_total = total
+        self._rebuild_token_rows(window_total, groups)
 
     def _rebuild_token_rows(
         self,
@@ -563,6 +586,21 @@ class AiLogsPage(BasePage):
         self._token_model_cards.clear()
 
         has_data = bool(total.get("calls") or total.get("total_tokens") or groups)
+        if not has_data:
+            # 每天 / 每月 只展示当前周期，空态需区分「窗口内无数据」与「从未有记录」。
+            mode = self.token_mode.current
+            if mode == "每天":
+                self.token_empty_state.set_message(
+                    "本月暂无 Token 消耗", "切换到「总计 / 模型」查看历史累计"
+                )
+            elif mode == "每月":
+                self.token_empty_state.set_message(
+                    "今年暂无 Token 消耗", "切换到「总计 / 模型」查看历史累计"
+                )
+            else:
+                self.token_empty_state.set_message(
+                    "暂无 Token 消耗记录", "大模型调用后会自动累计统计"
+                )
         self.token_empty_state.setVisible(not has_data)
         if not has_data:
             return
