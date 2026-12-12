@@ -102,6 +102,9 @@ def main(argv: list[str] | None = None) -> int:
     settings = get_settings()
     ensure_runtime_dirs()
     loading = _create_loading(args.no_ui)
+    # 只有本次真正拉起了 Supervisor 才需要常驻等待；复用旧实例时后端
+    # 的日志属于上一次的控制台，这里不能假装能接管。
+    supervisor_process: subprocess.Popen[bytes] | None = None
     if loading is not None:
         loading.set_status("正在初始化数据库…")
 
@@ -153,6 +156,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             _show_loading_error(loading, "后台启动超时，请查看 logs/supervisor.log")
             return 1
+        supervisor_process = process
     else:
         log.info("launcher.supervisor_running")
 
@@ -167,7 +171,33 @@ def main(argv: list[str] | None = None) -> int:
         loading.finish()
 
     log.info("launcher.ready", supervisor_url=settings.supervisor_url)
+
+    # 开发环境且由本次运行拉起后端时常驻等待：IDE/终端只在主进程存活期间
+    # 持续采集输出，launcher 直接退出会把后端日志留在已关闭的会话里。
+    # 打包/生产（console_logging_enabled 为 False）行为不变，直接返回。
+    if supervisor_process is not None and settings.console_logging_enabled:
+        _wait_for_supervisor(supervisor_process, log)
+
     return 0
+
+
+def _wait_for_supervisor(
+    process: subprocess.Popen[bytes], log: structlog.stdlib.BoundLogger
+) -> None:
+    """开发环境常驻等待 Supervisor 子进程，保持控制台日志持续输出。
+
+    Ctrl+C 只退出 Launcher 本身；后端在独立进程组里不会被一起杀掉，
+    下次 ``--restart`` 会接管回收。需要旧行为（拉起后立即返回）可设
+    ``ASTRA_LOG_CONSOLE=false``。
+    """
+    _emit("Launcher 已常驻转发控制台日志；按 Ctrl+C 退出（后台进程继续运行）")
+    try:
+        while process.poll() is None:
+            time.sleep(0.5)
+    except KeyboardInterrupt:
+        log.info("launcher.detached_by_user")
+        return
+    log.info("launcher.supervisor_exited", exit_code=process.returncode)
 
 
 def _create_loading(no_ui: bool) -> Any | None:

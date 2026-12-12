@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -141,3 +142,79 @@ def test_tail_log_falls_back_to_shared_log(tmp_path: Path) -> None:
     (tmp_path / "astra_trade.log").write_text("supervisor 启动失败\n", encoding="utf-8")
 
     assert "supervisor 启动失败" in _tail_log(log_path)
+
+
+class _FakeProcess:
+    """可控退出的 Supervisor 子进程桩：按预设序列返回 poll 结果。"""
+
+    def __init__(self, poll_results: list[int | None]) -> None:
+        self._poll_results = list(poll_results)
+        self.polls = 0
+        self.returncode = 0
+
+    def poll(self) -> int | None:
+        self.polls += 1
+        if self._poll_results:
+            return self._poll_results.pop(0)
+        return self.returncode
+
+
+def _prepare_main(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    *,
+    log_console: bool,
+    running: bool,
+    process: _FakeProcess,
+) -> None:
+    """把 main() 的外部依赖全部换成可断言的桩。"""
+    from astra_trade.common.config import Settings
+    from astra_trade.launcher import main as launcher_module
+
+    monkeypatch.setattr(launcher_module, "configure_logging", lambda: None)
+    monkeypatch.setattr(launcher_module, "set_windows_app_user_model_id", lambda: None)
+    monkeypatch.setattr(launcher_module, "ensure_runtime_dirs", lambda: None)
+    monkeypatch.setattr(launcher_module, "time", SimpleNamespace(sleep=lambda _s: None))
+    monkeypatch.setattr(
+        launcher_module,
+        "get_settings",
+        lambda: Settings(log_console=log_console, data_dir=tmp_path),
+    )
+    monkeypatch.setattr(launcher_module, "supervisor_is_running", lambda _s: running)
+    monkeypatch.setattr(launcher_module, "start_supervisor", lambda _s: process)
+    monkeypatch.setattr(launcher_module, "wait_for_supervisor", lambda *a, **k: True)
+
+
+def test_main_waits_for_supervisor_in_development(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """开发环境拉起后端后 launcher 常驻等待，子进程退出才返回，保证控制台日志不断流。"""
+    process = _FakeProcess([None, None, 0])
+    _prepare_main(monkeypatch, tmp_path, log_console=True, running=False, process=process)
+
+    assert main(["--restart", "--no-ui"]) == 0
+    assert "常驻" in capsys.readouterr().out
+    # poll 被轮询了 3 次（2 次存活 + 1 次退出），说明确实阻塞等待过。
+    assert process.polls == 3
+
+
+def test_main_returns_immediately_in_production(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """打包/生产（关闭控制台日志）行为不变：拉起后立即返回，不轮询子进程。"""
+    process = _FakeProcess([])
+    _prepare_main(monkeypatch, tmp_path, log_console=False, running=False, process=process)
+
+    assert main(["--no-ui"]) == 0
+    assert process.polls == 0
+
+
+def test_main_does_not_wait_when_reusing_running_supervisor(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """复用已运行的旧实例时不常驻：后端日志属于上一次的控制台，本进程无子进程可等。"""
+    process = _FakeProcess([])
+    _prepare_main(monkeypatch, tmp_path, log_console=True, running=True, process=process)
+
+    assert main(["--no-ui"]) == 0
+    assert process.polls == 0

@@ -92,10 +92,12 @@ uv run python -m astra_trade.launcher.main --uninstall-autostart
 Supervisor 监听 `127.0.0.1:8765`，Agent/Worker API 分别使用 `8766/8767`。
 管理接口需要 `X-Astra-Token`，令牌文件为 `data/supervisor.token`。
 
-开发环境下 Supervisor/Agent/Worker 的日志直接汇入启动它们的控制台；
-IDE 中停止运行不会杀掉已拉起的后端，下次运行会复用旧实例，
-旧实例的日志留在上一次已关闭的控制台里。调试时给 Launcher 加
-`--restart` 即可每次全新启动；也可手动优雅停止：
+开发环境下 Supervisor/Agent/Worker 的日志直接汇入启动它们的控制台，
+Launcher 拉起后端后会常驻（提示「Launcher 已常驻转发控制台日志」），
+保证 IDE 运行会话持续接收输出；Ctrl+C 只退出 Launcher，后台仍在运行，
+希望拉起后立即返回可设 `ASTRA_LOG_CONSOLE=false`。IDE 中再次运行会复用
+旧实例（其日志属于上一次的控制台）；重新拉起全新后端用 `--restart`。
+打包版拉起后即返回，行为不变。也可手动优雅停止：
 
 ```powershell
 $token = (Get-Content data\supervisor.token -Raw).Trim()
