@@ -267,15 +267,18 @@ class AiLogsPage(BasePage):
     def _token_metric_box(
         self, column_title: str, content: QLabel, *, show_title: bool = True
     ) -> QWidget:
-        """构建固定宽度的「列标题 + 值」小盒；show_title=False 时仅垂直居中显示数值。"""
+        """构建固定宽度的「列标题 + 值」小盒；数值右对齐保证同列上下对齐。"""
         box = QWidget()
         box.setFixedWidth(130 if column_title != "调用次数" else 100)
         column = QVBoxLayout(box)
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(1)
+        align = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        content.setAlignment(align)
         if show_title:
             title_label = QLabel(column_title)
             title_label.setObjectName("StructuredColumnTitle")
+            title_label.setAlignment(align)
             column.addWidget(title_label)
         else:
             column.addStretch(1)
@@ -318,7 +321,8 @@ class AiLogsPage(BasePage):
         inner = QWidget(card)
         inner.setObjectName("TokenGroupBody")
         inner_layout = QVBoxLayout(inner)
-        inner_layout.setContentsMargins(8, 8, 8, 8)
+        # 左右 0 让内嵌行与标题条等宽，行的 13px 边距与标题条一致，保证列上下对齐。
+        inner_layout.setContentsMargins(0, 6, 0, 6)
         inner_layout.setSpacing(6)
         inner_layout.addStretch(1)
         layout.addWidget(inner)
@@ -337,7 +341,7 @@ class AiLogsPage(BasePage):
         row.setObjectName("TokenModelRow")
         row.setFixedHeight(40)
         row_layout = QHBoxLayout(row)
-        row_layout.setContentsMargins(12, 0, 12, 0)
+        row_layout.setContentsMargins(13, 0, 13, 0)
         row_layout.setSpacing(8)
         name_label = QLabel(str(item.get("label") or item.get("model") or "--"))
         name_label.setObjectName("StructuredValue")
