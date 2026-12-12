@@ -193,10 +193,11 @@ def test_exchange_status_has_no_secret() -> None:
 
 
 class FakeExchangeRepository:
-    """内存版交易所仓储，只实现充值端点用到的方法。"""
+    """内存版交易所仓储，只实现充值端点与资金流水端点用到的方法。"""
 
     def __init__(self) -> None:
         self.calls: list[tuple[int, Any]] = []
+        self.flow_calls: list[tuple[int, int]] = []
         self.error: Exception | None = None
 
     async def deposit_demo_funds(self, account_id: int, amount: Any) -> ExchangeAccountConfig:
@@ -211,6 +212,25 @@ class FakeExchangeRepository:
             account_name="模拟账户",
             demo_balance=Decimal("1500.000000000000000000"),
         )
+
+    async def list_cash_flows(self, account_id: int, *, limit: int = 200) -> list[dict[str, Any]]:
+        """记录参数并返回一条资金流水。"""
+        if self.error is not None:
+            raise self.error
+        self.flow_calls.append((account_id, limit))
+        return [
+            {
+                "flow_id": 7,
+                "exchange_id": 1,
+                "account_id": account_id,
+                "flow_type": "deposit",
+                "amount": "500.000000000000000000",
+                "balance_after": "1500.000000000000000000",
+                "currency": "USDT",
+                "remark": "充入模拟资金",
+                "created_at_ms": 1000,
+            }
+        ]
 
 
 def test_deposit_demo_funds_endpoint(monkeypatch: object) -> None:
@@ -241,6 +261,30 @@ def test_deposit_demo_funds_endpoint(monkeypatch: object) -> None:
     assert repository.calls == [(11, 500)]
     assert missing.status_code == 400
     assert rejected.status_code == 400
+    assert absent.status_code == 404
+
+
+def test_exchange_cash_flows_endpoint(monkeypatch: object) -> None:
+    """验证资金流水端点透传账户与条数，账户不存在时返回 404。"""
+    import astra_trade.supervisor.api as api_module
+
+    repository = FakeExchangeRepository()
+    monkeypatch.setattr(api_module, "_exchange_repository", lambda: repository)  # type: ignore[attr-defined]
+    client, _ = build_client()
+    with client:
+        response = client.get(
+            "/api/exchange-accounts/11/cash-flows", headers=HEADERS, params={"limit": 50}
+        )
+        repository.error = KeyError("账户不存在: 11")
+        absent = client.get("/api/exchange-accounts/11/cash-flows", headers=HEADERS)
+
+    assert response.status_code == 200
+    flows = response.json()
+    assert len(flows) == 1
+    assert flows[0]["flow_type"] == "deposit"
+    assert flows[0]["amount"] == "500.000000000000000000"
+    assert flows[0]["balance_after"] == "1500.000000000000000000"
+    assert repository.flow_calls == [(11, 50)]
     assert absent.status_code == 404
 
 

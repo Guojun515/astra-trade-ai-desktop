@@ -1564,6 +1564,19 @@ def create_app(
         return _account_payload(item)
 
     @app.get(
+        "/api/exchange-accounts/{account_id}/cash-flows",
+        dependencies=[Depends(require_token)],
+    )
+    async def list_exchange_account_cash_flows(
+        account_id: int, limit: int = 200
+    ) -> list[dict[str, Any]]:
+        """列出账户的资金流水（充入 / 划出），按时间倒序。"""
+        try:
+            return await _exchange_repository().list_cash_flows(account_id, limit=limit)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.get(
         "/api/exchange-accounts/{account_id}/leverages",
         dependencies=[Depends(require_token)],
     )

@@ -238,7 +238,7 @@ class DashboardPage(BasePage):
         total_pnl = pnl.get("total_pnl")
         self.cards["today"].set_value(
             signed_text(range_pnl),
-            "权益变动" if range_pnl is not None else "暂无权益快照",
+            "已实现盈亏（扣手续费）" if range_pnl is not None else "暂无成交记录",
             is_positive(range_pnl),
             unit="USDT",
         )

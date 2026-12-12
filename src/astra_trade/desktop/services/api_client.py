@@ -656,6 +656,12 @@ class SupervisorApiClient:
         )
         return result if isinstance(result, dict) else {}
 
+    def exchange_cash_flows(self, account_id: int, limit: int = 200) -> list[dict[str, Any]]:
+        """列出账户的资金流水（充入 / 划出），按时间倒序。"""
+        return _as_list(
+            self._get_json(f"/api/exchange-accounts/{account_id}/cash-flows", limit=limit)
+        )
+
     def exchange_leverages(self, account_id: int, refresh: bool = False) -> dict[str, Any]:
         """账户-合约杠杆配置；``refresh`` 为真时回读交易所实际值。"""
         payload = self._get_json(

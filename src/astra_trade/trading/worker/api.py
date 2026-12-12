@@ -323,33 +323,34 @@ def create_worker_app(
         start_ms: int = Query(..., ge=0),
         account: str | None = None,
     ) -> dict[str, Any]:
-        """区间盈亏按权益快照计算，累计盈亏按成交汇总计算。
+        """区间盈亏与累计盈亏都按成交汇总计算。
 
         Note:
-            累计盈亏不能用权益差值：权益里含本金，充入或划出资金会被算成盈亏。
-            成交口径的已实现盈亏与资金划转无关，因此累计盈亏取全历史成交汇总，
-            并扣除手续费。
+            两者都不能用权益差值：权益里含本金，充入或划出资金会被算成盈亏。
+            成交口径的已实现盈亏与资金划转无关，因此区间盈亏取 ``start_ms``
+            之后的成交汇总，累计盈亏取全历史成交汇总，两者都扣除手续费。
+            权益快照只用于展示最新权益，不再参与盈亏计算。
         """
         selected = account_runtime(account)
         repository = selected.trading_repository
-        # 最新权益优先取内存快照，保证仪表盘盈亏与账户卡片同步刷新；
-        # 历史基准仍读落库快照。
+        # 最新权益优先取内存快照，保证仪表盘与账户卡片同步刷新。
         latest = await selected.trading.account()
         if latest is None:
             latest = await repository.latest_account()
-        baseline = await repository.account_equity_at_or_before(start_ms)
-        if baseline is None:
-            baseline = await repository.first_account_equity()
-        # 权益为 0 的快照视为异常读数（旧版逐仓解析会读成 0），不参与盈亏计算。
+        # 权益为 0 的快照视为异常读数（旧版逐仓解析会读成 0），不当作有效权益展示。
         latest_equity = latest.equity if latest is not None else None
+        if latest_equity is not None and latest_equity <= 0:
+            latest_equity = None
+        # 区间盈亏：只汇总区间内的成交，与期间的资金划转无关。
+        realized, fees, fill_count = await repository.realized_pnl_totals(start_ms)
         range_pnl: str | None = None
-        if latest_equity is not None and latest_equity > 0 and baseline is not None:
-            range_pnl = str(latest_equity - baseline)
-        # 累计盈亏取全历史成交：已实现盈亏扣除手续费，且不含资金划转。
-        realized, fees, fill_count = await repository.realized_pnl_totals()
-        total_pnl: str | None = None
         if fill_count > 0:
-            total_pnl = str(clean_decimal(realized - fees))
+            range_pnl = str(clean_decimal(realized - fees))
+        # 累计盈亏：全历史成交的已实现盈亏扣除手续费。
+        realized_all, fees_all, fill_count_all = await repository.realized_pnl_totals()
+        total_pnl: str | None = None
+        if fill_count_all > 0:
+            total_pnl = str(clean_decimal(realized_all - fees_all))
         return {
             "range_pnl": range_pnl,
             "total_pnl": total_pnl,

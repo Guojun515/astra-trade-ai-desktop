@@ -330,6 +330,33 @@ def test_exchange_page_master_detail() -> None:
     app.processEvents()
 
 
+def test_exchange_page_cash_flow_action_only_on_demo_accounts() -> None:
+    """资金流水入口只出现在模拟账户上，真实账户没有可查的本地流水。"""
+    from astra_trade.desktop.viewmodels.context import DesktopContext
+    from astra_trade.desktop.views.exchange import ExchangePage
+    from astra_trade.desktop.widgets.inline_actions import InlineActionsCell
+
+    app = _app()
+    context = DesktopContext()
+    page = ExchangePage(context)
+    page.apply_data({"exchanges": _EXCHANGES, "accounts": _ACCOUNTS, "account": {}})
+    page._select("2")
+
+    demo_actions = page._account_cards[21].actions
+    assert isinstance(demo_actions, InlineActionsCell)
+    # 模拟账户既能充入，也能核对流水。
+    assert demo_actions.button("deposit|21") is not None
+    assert demo_actions.button("cashflow|21") is not None
+
+    page._select("1")
+    real_actions = page._account_cards[11].actions
+    assert isinstance(real_actions, InlineActionsCell)
+    assert real_actions.button("cashflow|11") is None
+    page.deleteLater()
+    context.close()
+    app.processEvents()
+
+
 def test_exchange_test_result_formats_amounts() -> None:
     """测试连接的成功提示统一金额格式，不出现 18 位小数。"""
     from astra_trade.desktop.views.exchange import _test_result_text
@@ -738,6 +765,68 @@ def test_model_logs_dialog_shows_account_column() -> None:
         ],
     )
     assert dialog.table.item(0, 1).text() == "HTXG001 · guojun-futures"
+    dialog.deleteLater()
+    app.processEvents()
+
+
+def test_cash_flow_dialog_lists_transfers() -> None:
+    """资金流水弹窗逐笔展示方向、金额与划转后余额。"""
+    from astra_trade.desktop.views.cash_flow_dialog import CashFlowDialog
+
+    app = _app()
+    dialog = CashFlowDialog(
+        None,  # type: ignore[arg-type]
+        "模拟账户",
+        [
+            {
+                "created_at_ms": 1765336800000,
+                "flow_type": "deposit",
+                "amount": "500",
+                "balance_after": "1500",
+                "currency": "USDT",
+                "remark": "充入模拟资金",
+            },
+            {
+                "created_at_ms": 1765333200000,
+                "flow_type": "withdraw",
+                "amount": "100",
+                "balance_after": "1000",
+                "currency": "USDT",
+                "remark": "",
+            },
+            {
+                "created_at_ms": 1765329600000,
+                "flow_type": "transfer",
+                "amount": "20",
+                "balance_after": "1100",
+                "currency": "USDT",
+                "remark": "内部划转",
+            },
+        ],
+        balance="1000",
+    )
+    assert dialog.windowTitle() == "模拟账户 · 资金流水"
+    assert dialog.table.rowCount() == 3
+    # 方向用中文文案，备注为空时用占位符。
+    assert dialog.table.item(0, 1).text() == "充入"
+    assert dialog.table.item(0, 2).text() == "500.00"
+    assert dialog.table.item(0, 3).text() == "1,500.00"
+    assert dialog.table.item(1, 1).text() == "划出"
+    assert dialog.table.item(1, 4).text() == "--"
+    # 未登记的新方向原样展示，便于后续类型暴露出来而不是被吞成占位符。
+    assert dialog.table.item(2, 1).text() == "transfer"
+    dialog.deleteLater()
+    app.processEvents()
+
+
+def test_cash_flow_dialog_empty_state() -> None:
+    """没有流水时弹窗给出空状态说明，而不是一张空表。"""
+    from astra_trade.desktop.views.cash_flow_dialog import CashFlowDialog
+
+    app = _app()
+    dialog = CashFlowDialog(None, "模拟账户", [], balance="0")  # type: ignore[arg-type]
+    assert dialog.table.rowCount() == 0
+    assert dialog.table._empty.title_label.text() == "暂无资金流水"
     dialog.deleteLater()
     app.processEvents()
 
@@ -2078,6 +2167,127 @@ def test_trading_cancel_and_close_run_async_with_loading(
     close_fail("交易所超时")  # type: ignore[operator]
     app.processEvents()
     assert not page.overlay.isVisibleTo(page)
+
+    page.deleteLater()
+    context.close()
+    app.processEvents()
+
+
+def test_exchange_page_cash_flow_fetches_async_and_opens_dialog(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """点击资金流水应异步拉取流水、期间显示遮罩，返回后弹窗展示流水。"""
+    import astra_trade.desktop.views.exchange as exchange_module
+    from astra_trade.desktop.viewmodels.context import DesktopContext
+    from astra_trade.desktop.views.exchange import ExchangePage
+
+    app = _app()
+    context = DesktopContext()
+    pending: list[tuple[object, object, object]] = []
+    context.fetch_async = lambda fetcher, ok, err: pending.append((fetcher, ok, err))  # type: ignore[method-assign]
+
+    opened: list[tuple[object, ...]] = []
+
+    class _StubDialog:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            opened.append((*args, kwargs))
+
+        def exec(self) -> int:
+            return 0
+
+    monkeypatch.setattr(exchange_module, "CashFlowDialog", _StubDialog)
+
+    page = ExchangePage(context)
+    page.show()
+    page.apply_data(
+        {"exchanges": _EXCHANGES, "accounts": _ACCOUNTS, "account": {}, "fetched_at_ms": 1_000}
+    )
+    app.processEvents()
+
+    # 资金流水按钮只在模拟交易所的账户上出现。
+    page._select("2")
+    button = page._account_cards[21].actions.button("cashflow|21")
+    assert button is not None
+    button.click()
+    app.processEvents()
+
+    # 请求在途：遮罩可见，弹窗还没打开。
+    assert len(pending) == 1
+    assert page.overlay.isVisibleTo(page)
+    assert opened == []
+
+    _, ok, _ = pending[0]
+    ok(
+        [
+            {
+                "flow_id": 1,
+                "flow_type": "deposit",
+                "amount": "500",
+                "balance_after": "1500",
+                "currency": "USDT",
+                "remark": "充入模拟资金",
+                "created_at_ms": 1_000,
+            }
+        ]
+    )  # type: ignore[operator]
+    app.processEvents()
+
+    # 返回后收起遮罩，并用账户名 + 流水 + 当前余额打开弹窗。
+    assert not page.overlay.isVisibleTo(page)
+    assert len(opened) == 1
+    assert opened[0][1] == "HTX 备用"
+    flows = opened[0][2]
+    assert isinstance(flows, list) and len(flows) == 1
+    assert opened[0][3]["balance"] == "10000.00"
+
+    page.deleteLater()
+    context.close()
+    app.processEvents()
+
+
+def test_exchange_page_cash_flow_failure_shows_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """读取流水失败时收起遮罩并报错，不弹空弹窗。"""
+    import astra_trade.desktop.views.exchange as exchange_module
+    from astra_trade.desktop.viewmodels.context import DesktopContext
+    from astra_trade.desktop.views.exchange import ExchangePage
+
+    app = _app()
+    context = DesktopContext()
+    pending: list[tuple[object, object, object]] = []
+    context.fetch_async = lambda fetcher, ok, err: pending.append((fetcher, ok, err))  # type: ignore[method-assign]
+
+    errors: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        exchange_module,
+        "error",
+        lambda _parent, title, message, **_kwargs: errors.append((title, message)),
+    )
+    opened: list[object] = []
+    monkeypatch.setattr(
+        exchange_module, "CashFlowDialog", lambda *args, **kwargs: opened.append(args) or None
+    )
+
+    page = ExchangePage(context)
+    page.show()
+    page.apply_data(
+        {"exchanges": _EXCHANGES, "accounts": _ACCOUNTS, "account": {}, "fetched_at_ms": 1_000}
+    )
+    app.processEvents()
+
+    page.show_cash_flows(_ACCOUNTS[1])
+    app.processEvents()
+    assert len(pending) == 1
+    assert page.overlay.isVisibleTo(page)
+
+    _, _, failed = pending[0]
+    failed("连接被拒绝")  # type: ignore[operator]
+    app.processEvents()
+
+    assert not page.overlay.isVisibleTo(page)
+    assert opened == []
+    assert errors == [("读取失败", "连接被拒绝")]
 
     page.deleteLater()
     context.close()

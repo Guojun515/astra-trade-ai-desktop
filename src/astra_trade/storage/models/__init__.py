@@ -11,6 +11,7 @@ from astra_trade.storage.models.exchange import (
     IMPLEMENTED_ACCOUNT_TYPES,
     AccountLeverage,
     ExchangeAccount,
+    ExchangeCashFlow,
     ExchangeInfo,
 )
 from astra_trade.storage.models.market import MarketKline
@@ -43,6 +44,7 @@ __all__ = [
     "AgentToolCall",
     "Base",
     "ExchangeAccount",
+    "ExchangeCashFlow",
     "ExchangeInfo",
     "MarketKline",
     "RiskConfigRow",

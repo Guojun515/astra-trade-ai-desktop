@@ -360,3 +360,89 @@ def test_market_data_reuses_cache() -> None:
     }
     assert second.json() == first.json()
     assert sorted(name for name, _ in runtime.tools.calls) == ["get_kline", "get_market_data"]
+
+
+class PnlRepository:
+    """按区间返回成交汇总的假交易仓储。
+
+    区间内的充入资金只体现在权益快照上，成交汇总里没有任何痕迹，
+    因此两个盈亏都必须与资金划转无关。
+    """
+
+    def __init__(self) -> None:
+        self.since_ms: list[int] = []
+
+    async def realized_pnl_totals(self, since_ms: int = 0) -> tuple[Decimal, Decimal, int]:
+        """记录区间起点，返回该区间的已实现盈亏、手续费与成交笔数。"""
+        self.since_ms.append(since_ms)
+        if since_ms == 0:
+            return Decimal("-6.8"), Decimal("0.4"), 3
+        if since_ms <= 5_000:
+            return Decimal("3.2"), Decimal("0.2"), 1
+        return Decimal("0"), Decimal("0"), 0
+
+
+class FakeTradingAccount:
+    """返回固定权益快照的假交易能力。"""
+
+    def __init__(self, equity: Decimal) -> None:
+        self._equity = equity
+
+    async def account(self) -> Any:
+        """返回一条权益快照。"""
+        return SimpleNamespace(equity=self._equity, updated_at_ms=9_000)
+
+
+def _bind_pnl_runtime(runtime: FakeRuntime, repository: PnlRepository, equity: Decimal) -> None:
+    """把假仓储与假权益快照挂到运行时上。"""
+    runtime.account = lambda account=None: SimpleNamespace(  # type: ignore[attr-defined]
+        trading_repository=repository,
+        trading=FakeTradingAccount(equity),
+    )
+
+
+def test_account_pnl_uses_fills_not_equity_delta() -> None:
+    """区间盈亏与累计盈亏都取成交汇总，充入本金不算盈利。"""
+    client, runtime = build_client()
+    repository = PnlRepository()
+    # 权益从 1000 涨到 1500 是充入本金，不是赚了 500。
+    _bind_pnl_runtime(runtime, repository, Decimal("1500"))
+
+    with client:
+        payload = client.get("/api/account/pnl", headers=HEADERS, params={"start_ms": 1_000}).json()
+
+    assert payload["range_pnl"] == "3"
+    assert payload["total_pnl"] == "-7.2"
+    # 权益快照仍返回，供账户卡片展示。
+    assert payload["latest_equity"] == "1500"
+    assert payload["updated_at_ms"] == 9_000
+    # 区间起点透传给成交汇总，累计盈亏取全历史（0）。
+    assert repository.since_ms == [1_000, 0]
+
+
+def test_account_pnl_empty_range_without_fills() -> None:
+    """区间内没有成交时区间盈亏留空，不会把 0 当成盈亏。"""
+    client, runtime = build_client()
+    repository = PnlRepository()
+    _bind_pnl_runtime(runtime, repository, Decimal("1500"))
+
+    with client:
+        payload = client.get(
+            "/api/account/pnl", headers=HEADERS, params={"start_ms": 10_000}
+        ).json()
+
+    assert payload["range_pnl"] is None
+    assert payload["total_pnl"] == "-7.2"
+
+
+def test_account_pnl_hides_non_positive_equity() -> None:
+    """异常权益读数（0）不作为有效权益返回，避免界面显示 0 资产。"""
+    client, runtime = build_client()
+    repository = PnlRepository()
+    _bind_pnl_runtime(runtime, repository, Decimal("0"))
+
+    with client:
+        payload = client.get("/api/account/pnl", headers=HEADERS, params={"start_ms": 0}).json()
+
+    assert payload["latest_equity"] is None
+    assert payload["range_pnl"] == "-7.2"

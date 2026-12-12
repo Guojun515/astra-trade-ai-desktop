@@ -25,6 +25,7 @@ from astra_trade.storage.models.agent import AgentDecision, AgentModelCall, Agen
 from astra_trade.storage.models.exchange import (
     AccountLeverage,
     ExchangeAccount,
+    ExchangeCashFlow,
     ExchangeInfo,
 )
 from astra_trade.storage.models.risk import RiskConfigRow, RiskRecord, RiskSymbolOverride
@@ -53,6 +54,7 @@ _ACCOUNT_SCOPED_MODELS: tuple[type[Any], ...] = (
     AgentModelCall,
     AgentDecision,
     AgentToolCall,
+    ExchangeCashFlow,
     RiskConfigRow,
     RiskSymbolOverride,
     RiskRecord,
@@ -443,7 +445,10 @@ class ExchangeRepository:
     async def deposit_demo_funds(
         self, account_id: int, amount: Decimal | str | float
     ) -> ExchangeAccountConfig:
-        """给模拟交易所的账户充入虚拟资金。
+        """给模拟交易所的账户充入虚拟资金，并记一笔资金流水。
+
+        余额与流水在同一事务内写入：``balance_after`` 等于本次充入后的
+        ``demo_balance``，因此流水可以逐笔对账出当前余额。
 
         Args:
             account_id: 账户主键。
@@ -465,10 +470,61 @@ class ExchangeRepository:
                 raise KeyError(f"交易所不存在: {row.exchange_id}")
             if not exchange.demo:
                 raise ValueError("只有模拟交易所的账户可以充入金额")
-            row.demo_balance = (row.demo_balance or Decimal("0")) + delta
-            row.updated_at_ms = utc_now_ms()
+            now_ms = utc_now_ms()
+            balance_after = (row.demo_balance or Decimal("0")) + delta
+            row.demo_balance = balance_after
+            row.updated_at_ms = now_ms
+            session.add(
+                ExchangeCashFlow(
+                    exchange_id=row.exchange_id,
+                    account_id=row.id,
+                    flow_type="deposit",
+                    amount=delta,
+                    balance_after=balance_after,
+                    currency="USDT",
+                    remark="充入模拟资金",
+                    created_at_ms=now_ms,
+                )
+            )
             await session.commit()
             return self._to_account(row, exchange, include_secret=False)
+
+    async def list_cash_flows(self, account_id: int, *, limit: int = 200) -> list[dict[str, Any]]:
+        """按时间倒序列出账户的资金流水。
+
+        Args:
+            account_id: 账户主键。
+            limit: 最多返回条数，默认 200。
+
+        Returns:
+            流水列表，每项含方向、金额、划转后余额与时间。
+
+        Raises:
+            KeyError: 账户不存在。
+        """
+        async with self._session_factory() as session:
+            if await session.get(ExchangeAccount, account_id) is None:
+                raise KeyError(f"账户不存在: {account_id}")
+            rows = await session.scalars(
+                select(ExchangeCashFlow)
+                .where(ExchangeCashFlow.account_id == account_id)
+                .order_by(ExchangeCashFlow.created_at_ms.desc(), ExchangeCashFlow.id.desc())
+                .limit(limit)
+            )
+            return [
+                {
+                    "flow_id": row.id,
+                    "exchange_id": row.exchange_id,
+                    "account_id": row.account_id,
+                    "flow_type": row.flow_type,
+                    "amount": str(row.amount or Decimal("0")),
+                    "balance_after": str(row.balance_after or Decimal("0")),
+                    "currency": row.currency,
+                    "remark": row.remark,
+                    "created_at_ms": row.created_at_ms,
+                }
+                for row in rows
+            ]
 
     async def set_default_account(self, account_id: int) -> ExchangeAccountConfig:
         """设置账户为所属交易所下的默认账户。"""

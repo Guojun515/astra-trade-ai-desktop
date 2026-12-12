@@ -1,7 +1,8 @@
 """交易所对接与账户持久化模型。
 
 ``ExchangeInfo`` 一行代表一个交易所对接（一个 UID 及其 API 凭证、限频参数），
-``ExchangeAccount`` 一行代表该对接下的一个资金账户（现货 / 合约 / 杠杆等）。
+``ExchangeAccount`` 一行代表该对接下的一个资金账户（现货 / 合约 / 杠杆等），
+``ExchangeCashFlow`` 一行代表一次资金划转（充入 / 划出），构成可对账的资金流水。
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ from sqlalchemy import (
     Boolean,
     Float,
     ForeignKey,
+    Index,
     Integer,
     Numeric,
     String,
@@ -138,10 +140,39 @@ class AccountLeverage(Base):
     __table_args__ = (UniqueConstraint("account_id", "symbol", name="uq_account_leverage_symbol"),)
 
 
+class ExchangeCashFlow(Base):
+    """账户资金划转流水（充入 / 划出）。
+
+    一行对应一次资金划转，``amount`` 恒为正数、方向由 ``flow_type`` 表达，
+    ``balance_after`` 记录划转完成后的账户余额，便于和 ``demo_balance`` 逐笔对账。
+    只保存逻辑 ``exchange_id`` / ``account_id``（不建外键）：流水是历史事实，
+    与交易流水保持一致，删除账户时由仓储按 ``account_id`` 显式清理。
+    """
+
+    __tablename__ = "exchange_cash_flow"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    exchange_id: Mapped[int] = mapped_column(Integer, index=True, default=0)
+    # 账户维度的流水查询总带时间排序，用组合索引，不再单独建单列索引。
+    account_id: Mapped[int] = mapped_column(Integer, default=0)
+    # deposit = 充入本金，withdraw = 划出本金。
+    flow_type: Mapped[str] = mapped_column(String(16), default="deposit")
+    amount: Mapped[Decimal] = mapped_column(Numeric(precision=38, scale=18), default=Decimal("0"))
+    balance_after: Mapped[Decimal] = mapped_column(
+        Numeric(precision=38, scale=18), default=Decimal("0")
+    )
+    currency: Mapped[str] = mapped_column(String(16), default="USDT")
+    remark: Mapped[str] = mapped_column(Text, default="")
+    created_at_ms: Mapped[int] = mapped_column(BigInteger, default=utc_now_ms)
+
+    __table_args__ = (Index("ix_exchange_cash_flow_account_time", "account_id", "created_at_ms"),)
+
+
 __all__ = [
     "ACCOUNT_TYPES",
     "IMPLEMENTED_ACCOUNT_TYPES",
     "AccountLeverage",
     "ExchangeAccount",
+    "ExchangeCashFlow",
     "ExchangeInfo",
 ]

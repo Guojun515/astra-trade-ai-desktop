@@ -217,6 +217,41 @@ async def test_deposit_demo_funds_accumulates(
         await repository.deposit_demo_funds(999_999, "1")
 
 
+async def test_deposit_writes_cash_flow_ledger(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """验证每次充入都写一条资金流水，划转后余额可与虚拟资金逐笔对账。"""
+    from decimal import Decimal
+
+    repository = _repository(session_factory)
+    exchange = await repository.save_exchange(exchange_code="htx", demo=True)
+    account = await repository.save_account(exchange_id=exchange.id, demo_balance="100")
+
+    await repository.deposit_demo_funds(account.id, "250.5")
+    await repository.deposit_demo_funds(account.id, "0.5")
+    # 被拒绝的金额不能留下流水。
+    with pytest.raises(ValueError):
+        await repository.deposit_demo_funds(account.id, "0")
+
+    flows = await repository.list_cash_flows(account.id)
+    assert len(flows) == 2
+    # 时间倒序：最新一笔在最前。
+    latest, earliest = flows
+    assert latest["flow_type"] == "deposit"
+    assert Decimal(latest["amount"]) == Decimal("0.5")
+    assert Decimal(latest["balance_after"]) == Decimal("351")
+    assert latest["currency"] == "USDT"
+    assert Decimal(earliest["amount"]) == Decimal("250.5")
+    assert Decimal(earliest["balance_after"]) == Decimal("350.5")
+    # 最后一笔的划转后余额必须等于账户当前虚拟资金。
+    assert (
+        Decimal(latest["balance_after"]) == (await repository.get_account(account.id)).demo_balance
+    )
+
+    with pytest.raises(KeyError):
+        await repository.list_cash_flows(999_999)
+
+
 async def test_editing_account_keeps_demo_balance(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:

@@ -33,6 +33,7 @@ from astra_trade.desktop.viewmodels.formatting import decimal_text
 from astra_trade.desktop.viewmodels.labels import ACCOUNT_TYPE, MARGIN_MODE, POSITION_MODE
 from astra_trade.desktop.views.account_leverage_dialog import AccountLeverageDialog
 from astra_trade.desktop.views.base import BasePage
+from astra_trade.desktop.views.cash_flow_dialog import CashFlowDialog
 from astra_trade.desktop.views.exchange_account_dialog import (
     DepositDialog,
     ExchangeAccountDialog,
@@ -845,8 +846,9 @@ class ExchangePage(BasePage):
                 ),
             ]
             if item.get("demo"):
-                # 只有模拟交易所的账户可以充入本地虚拟资金。
+                # 只有模拟交易所的账户可以充入本地虚拟资金，也只有它有资金流水。
                 actions.append(InlineAction("充入金额", f"deposit|{account_id}"))
+                actions.append(InlineAction("资金流水", f"cashflow|{account_id}"))
             actions.append(InlineAction("删除", f"delete|{account_id}", "danger"))
             cell = InlineActionsCell(actions)
             cell.action_triggered.connect(self._on_account_action)
@@ -859,7 +861,7 @@ class ExchangePage(BasePage):
                     RowColumn("模拟资金 / 余额", balance_label, 2),
                 ],
                 cell,
-                actions_width=330,
+                actions_width=400,
             )
             self._account_rows.addWidget(card)
             self._account_cards[account_id] = card
@@ -888,6 +890,8 @@ class ExchangePage(BasePage):
             self.set_default_account(item)
         elif action == "deposit":
             self.deposit_funds(item)
+        elif action == "cashflow":
+            self.show_cash_flows(item)
         elif action == "delete":
             self.delete_account(item)
 
@@ -1139,6 +1143,30 @@ class ExchangePage(BasePage):
 
         self.context.fetch_async(
             lambda client: client.deposit_demo_funds(account_id, amount), done, failed
+        )
+
+    def show_cash_flows(self, account: dict[str, Any]) -> None:
+        """查看账户的资金流水，用于核对本金与余额。"""
+        account_id = int(account.get("account_id") or 0)
+        name = str(account.get("account_name") or account.get("account_code") or "")
+        self._begin_busy("正在读取资金流水…")
+
+        def done(result: Any) -> None:
+            self._end_busy()
+            flows = result if isinstance(result, list) else []
+            CashFlowDialog(
+                self,
+                name,
+                [item for item in flows if isinstance(item, dict)],
+                balance=account.get("demo_balance"),
+            ).exec()
+
+        def failed(message: str) -> None:
+            self._end_busy()
+            error(self, "读取失败", message or "请求失败")
+
+        self.context.fetch_async(
+            lambda client: client.exchange_cash_flows(account_id), done, failed
         )
 
     def delete_account(self, account: dict[str, Any]) -> None:
