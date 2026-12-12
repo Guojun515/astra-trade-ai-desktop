@@ -264,17 +264,24 @@ class AiLogsPage(BasePage):
             ("调用次数", calls_label),
         ]
 
-    def _token_metric_box(self, column_title: str, content: QLabel) -> QWidget:
-        """构建固定宽度的「列标题 + 值」小盒。"""
+    def _token_metric_box(
+        self, column_title: str, content: QLabel, *, show_title: bool = True
+    ) -> QWidget:
+        """构建固定宽度的「列标题 + 值」小盒；show_title=False 时仅垂直居中显示数值。"""
         box = QWidget()
         box.setFixedWidth(130 if column_title != "调用次数" else 100)
         column = QVBoxLayout(box)
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(1)
-        title_label = QLabel(column_title)
-        title_label.setObjectName("StructuredColumnTitle")
-        column.addWidget(title_label)
+        if show_title:
+            title_label = QLabel(column_title)
+            title_label.setObjectName("StructuredColumnTitle")
+            column.addWidget(title_label)
+        else:
+            column.addStretch(1)
         column.addWidget(content)
+        if not show_title:
+            column.addStretch(1)
         return box
 
     def _token_group_card(
@@ -337,8 +344,9 @@ class AiLogsPage(BasePage):
         name_label.setFixedWidth(150)
         row_layout.addWidget(name_label)
         row_layout.addStretch(1)
+        # 内层行不带列标题（标题只在外层标题条出现一次），仅对齐显示数值。
         for column_title, content in self._token_metric_values(item):
-            row_layout.addWidget(self._token_metric_box(column_title, content))
+            row_layout.addWidget(self._token_metric_box(column_title, content, show_title=False))
         if clickable_key:
             row.setCursor(Qt.CursorShape.PointingHandCursor)
             row.mousePressEvent = self._make_token_card_click(  # type: ignore[method-assign]
