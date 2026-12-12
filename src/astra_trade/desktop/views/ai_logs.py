@@ -234,7 +234,7 @@ class AiLogsPage(BasePage):
         """构建「Token 用量」页签：总计行 + 每模型行卡片的分层表格。"""
         panel = Panel(
             "Token 消耗统计",
-            "总计与各模型小计；按日、按月分组，点击模型行可跳转查看调用明细",
+            "「总计 / 模型」看累计与各模型小计；「每天 / 每月」按周期分组，合计见右上角",
             self,
             spacing=4,
             header_gap=8,
@@ -308,12 +308,7 @@ class AiLogsPage(BasePage):
         return box
 
     def _token_group_card(
-        self,
-        title: str,
-        item: dict[str, Any],
-        *,
-        summary: bool = False,
-        badge_text: str = "",
+        self, title: str, item: dict[str, Any], *, summary: bool = False
     ) -> QFrame:
         """构建外层大卡片：标题条（名称 + 徽章 + 四列小计）+ 内嵌模型行容器。"""
         card = QFrame()
@@ -331,7 +326,7 @@ class AiLogsPage(BasePage):
         name_label = QLabel(title)
         name_label.setObjectName("StructuredTitle")
         bar_row.addWidget(name_label)
-        badge = QLabel(badge_text or ("全部" if summary else "小计"))
+        badge = QLabel("全部" if summary else "小计")
         badge.setObjectName("MiniChip")
         badge.setFixedHeight(20)
         if summary:
@@ -542,11 +537,6 @@ class AiLogsPage(BasePage):
         """渲染 Token 统计：总计行 + 分组（模型 / 日期 / 月份）与每模型小计。"""
         total = self._token_stats.get("total")
         total = total if isinstance(total, dict) else {}
-        self.token_summary_label.setText(
-            f"累计 {_format_int(total.get('total_tokens'))} Tokens · "
-            f"输入 {_format_int(total.get('prompt_tokens'))} · "
-            f"输出 {_format_int(total.get('completion_tokens'))}"
-        )
         mode = self.token_mode.current
         # 分组：每项为 (周期小计行, 该周期内各模型小计)；总计 / 模型 模式整表一组。
         # 默认只展示当前周期（每天→当月，每月→今年），历史数据等查询条件上线后再放开；
@@ -559,8 +549,9 @@ class AiLogsPage(BasePage):
                 for item in self._token_stats.get("daily") or []
                 if isinstance(item, dict) and str(item.get("date") or "").startswith(prefix)
             ]
-            # 「总计」卡片与下方周期卡片同口径：只合计当前窗口内的数据。
+            # 汇总行与下方周期卡片同口径：只合计当前窗口内的数据。
             window_total = _sum_metrics([item for item, _ in groups])
+            summary_prefix = "本月累计"
         elif mode == "每月":
             prefix = f"{now:%Y}"
             groups = [
@@ -569,9 +560,16 @@ class AiLogsPage(BasePage):
                 if isinstance(item, dict) and str(item.get("month") or "").startswith(prefix)
             ]
             window_total = _sum_metrics([item for item, _ in groups])
+            summary_prefix = "本年累计"
         else:
             groups = [(None, self._token_stats.get("models") or [])]
             window_total = total
+            summary_prefix = "累计"
+        self.token_summary_label.setText(
+            f"{summary_prefix} {_format_int(window_total.get('total_tokens'))} Tokens · "
+            f"输入 {_format_int(window_total.get('prompt_tokens'))} · "
+            f"输出 {_format_int(window_total.get('completion_tokens'))}"
+        )
         self._rebuild_token_rows(window_total, groups)
 
     def _rebuild_token_rows(
@@ -579,7 +577,7 @@ class AiLogsPage(BasePage):
         total: dict[str, Any],
         groups: list[tuple[dict[str, Any] | None, list[Any]]],
     ) -> None:
-        """重建「大框套小框」：总计/日期大卡片，内嵌各模型小卡片行；空数据显示空态。"""
+        """重建「大框套小框」：周期大卡片内嵌各模型小卡片行；空数据显示空态。"""
         while self._token_rows_layout.count():
             entry = self._token_rows_layout.takeAt(0)
             widget = entry.widget() if entry is not None else None
@@ -614,21 +612,16 @@ class AiLogsPage(BasePage):
             # stretch 固定在末尾，新卡片插入到它之前。
             self._token_rows_layout.insertWidget(self._token_rows_layout.count() - 1, widget)
 
-        # 总计大卡片常驻顶部：标题条带四列小计，内嵌各模型小卡片行。
-        # 每天 / 每月 只合计当前窗口，标题与徽章随之变化，避免被读成全量累计。
+        # 总计大卡片只在「总计 / 模型」模式常驻顶部；每天 / 每月 的合计已移到右上角汇总行，
+        # 列表里直接是周期卡片，不再重复一行「按天合计 / 按月合计」。
         mode = self.token_mode.current
-        if mode == "每天":
-            total_title, total_badge = "按天合计", "当月"
-        elif mode == "每月":
-            total_title, total_badge = "按月合计", "今年"
+        if mode == "总计 / 模型":
+            total_card = self._token_group_card("总计", total, summary=True)
+            total_body = self._token_group_body(total_card)
+            self._token_model_cards["总计"] = total_card
+            _add_card(total_card)
         else:
-            total_title, total_badge = "总计", "全部"
-        total_card = self._token_group_card(
-            total_title, total, summary=True, badge_text=total_badge
-        )
-        total_body = self._token_group_body(total_card)
-        self._token_model_cards["总计"] = total_card
-        _add_card(total_card)
+            total_body = None
 
         def _add_model_row(layout: QVBoxLayout, model_item: dict[str, Any]) -> None:
             key = str(model_item.get("model_id") or model_item.get("model") or "")
@@ -639,9 +632,10 @@ class AiLogsPage(BasePage):
                 self._token_model_cards[key] = row
 
         total_models = groups[0][1] if groups and groups[0][0] is None else []
-        for model_item in total_models:
-            if isinstance(model_item, dict):
-                _add_model_row(total_body, model_item)
+        if total_body is not None:
+            for model_item in total_models:
+                if isinstance(model_item, dict):
+                    _add_model_row(total_body, model_item)
 
         for period, models in groups:
             if period is None:
