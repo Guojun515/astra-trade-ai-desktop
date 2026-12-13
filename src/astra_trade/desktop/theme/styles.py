@@ -389,6 +389,15 @@ QLabel#PositionPnl {{
 QLabel#PositionPnl[trend="up"] {{ color: {tokens.up}; }}
 QLabel#PositionPnl[trend="down"] {{ color: {tokens.down}; }}
 QLabel#PositionPnl[trend="flat"] {{ color: {tokens.muted}; }}
+/* 按交易对已实现盈亏：与持仓浮动盈亏同一套红涨绿跌。 */
+QLabel#SymbolPnl {{
+    font-size: 13px;
+    font-weight: 700;
+    background: transparent;
+}}
+QLabel#SymbolPnl[trend="up"] {{ color: {tokens.up}; }}
+QLabel#SymbolPnl[trend="down"] {{ color: {tokens.down}; }}
+QLabel#SymbolPnl[trend="flat"] {{ color: {tokens.muted}; }}
 QFrame#CardHeader {{
     background: transparent;
     border: none;

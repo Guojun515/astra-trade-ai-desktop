@@ -446,65 +446,6 @@ class BidirectionalBarChart(QWidget):
             )
 
 
-class RatioBar(QWidget):
-    """表格「盈亏占比」单元格：文字后带按比例着色的背景进度条。"""
-
-    def __init__(
-        self,
-        tokens: ThemeTokens,
-        parent: QWidget | None = None,
-    ) -> None:
-        """创建占比条单元。"""
-        super().__init__(parent)
-        self._tokens = tokens
-        self._ratio = 0.0
-        self._positive = True
-        self._text = ""
-        self._color = tokens.up
-
-    def set_ratio(
-        self,
-        ratio: float,
-        *,
-        positive: bool,
-        color: str,
-        text: str,
-    ) -> None:
-        """更新比例、颜色与展示文本。"""
-        self._ratio = max(0.0, min(1.0, ratio))
-        self._positive = positive
-        self._color = color
-        self._text = text
-        self.update()
-
-    def apply_theme(self, tokens: ThemeTokens) -> None:
-        """主题切换后重绘。"""
-        self._tokens = tokens
-        self.update()
-
-    def paintEvent(self, event: object) -> None:
-        """仿深度条：单元格底色按占比填充，文字叠在其上。"""
-        painter = QPainter(self)
-        rect = self.rect().adjusted(2, 4, -2, -4)
-        bar = QColor(self._color)
-        bar.setAlpha(34)
-        fill_w = int(rect.width() * self._ratio)
-        if fill_w > 0:
-            painter.fillRect(
-                rect.x(),
-                rect.y(),
-                fill_w,
-                rect.height(),
-                bar,
-            )
-        painter.setPen(QColor(self._color))
-        painter.drawText(
-            self.rect(),
-            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
-            self._text,
-        )
-
-
 class MiniBar(QWidget):
     """迷你水平比例条：轨道 + 填充，用于卡片内的占比对比行。"""
 
@@ -552,7 +493,6 @@ __all__ = [
     "BidirectionalBarChart",
     "MiniBar",
     "PnlAreaChart",
-    "RatioBar",
     "Sparkline",
     "SymbolDonutChart",
     "pnl_color",

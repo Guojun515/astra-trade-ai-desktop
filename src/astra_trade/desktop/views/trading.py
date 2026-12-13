@@ -49,13 +49,19 @@ from astra_trade.desktop.widgets.pnl_charts import (
     BidirectionalBarChart,
     MiniBar,
     PnlAreaChart,
-    RatioBar,
     Sparkline,
     SymbolDonutChart,
     pnl_color,
 )
 from astra_trade.desktop.widgets.position_row_card import PositionRowCard
 from astra_trade.desktop.widgets.segmented_control import SegmentedControl
+from astra_trade.desktop.widgets.symbol_row_card import (
+    SymbolRowCard,
+    fill_count,
+    is_position_only,
+    share_text,
+    win_rate_text,
+)
 from astra_trade.desktop.widgets.toast import show_toast
 
 _OPEN_STATUSES = {
@@ -274,52 +280,38 @@ class TradingPage(BasePage):
         compare_card.body.addWidget(compare_wrap)
         compare_card.body.addStretch(1)
 
-        self.pnl_symbols = DataTable(
-            [
-                Column("交易对", align=Qt.AlignmentFlag.AlignLeft),
-                Column(
-                    "成交笔数",
-                    align=Qt.AlignmentFlag.AlignRight,
-                    resize=QHeaderView.ResizeMode.Fixed,
-                    width=90,
-                ),
-                Column(
-                    "已实现盈亏 (USDT)",
-                    align=Qt.AlignmentFlag.AlignRight,
-                    resize=QHeaderView.ResizeMode.Fixed,
-                    width=150,
-                ),
-                Column(
-                    "未实现盈亏 (USDT)",
-                    align=Qt.AlignmentFlag.AlignRight,
-                    resize=QHeaderView.ResizeMode.Fixed,
-                    width=150,
-                ),
-                Column(
-                    "手续费 (USDT)",
-                    align=Qt.AlignmentFlag.AlignRight,
-                    resize=QHeaderView.ResizeMode.Fixed,
-                    width=130,
-                ),
-                Column(
-                    "胜率",
-                    align=Qt.AlignmentFlag.AlignRight,
-                    resize=QHeaderView.ResizeMode.Fixed,
-                    width=80,
-                ),
-                Column("盈亏占比", align=Qt.AlignmentFlag.AlignRight),
-            ],
-            self,
-            sortable=False,
+        # 明细同样用行卡片：固定列宽的表格在窄窗口下会被裁切，
+        # 换成与策略管理一致的行卡片后各列按比例收缩，宽度自适应。
+        symbol_detail = Panel("交易对盈亏明细", "按交易对汇总成交与盈亏", symbol_block)
+        # 不再套内层滚动区：页面本身已有滚动，双层滚动会把第二张卡片压掉，
+        # 看起来仍像「表格不全」。这里让卡片随内容撑高，由页面统一滚动。
+        symbol_list_content = QWidget(symbol_detail)
+        symbol_list_content.setObjectName("SymbolListContent")
+        self._symbol_list_content = symbol_list_content
+        self._symbol_list_layout = QVBoxLayout(symbol_list_content)
+        self._symbol_list_layout.setContentsMargins(0, 0, 0, 0)
+        self._symbol_list_layout.setSpacing(0)
+        self._symbol_rows_layout = QVBoxLayout()
+        self._symbol_rows_layout.setContentsMargins(0, 0, 0, 0)
+        self._symbol_rows_layout.setSpacing(8)
+        self._symbol_list_layout.addLayout(self._symbol_rows_layout)
+        self.symbol_empty = EmptyStateWidget(
+            "暂无成交",
+            "区间内没有成交记录",
+            symbol_list_content,
         )
-        self.pnl_symbols.set_empty_state("暂无成交", "区间内没有成交记录")
+        self.symbol_empty.hide()
+        self._symbol_list_layout.addWidget(self.symbol_empty)
+        symbol_detail.add_widget(symbol_list_content)
+        symbol_detail.body.addStretch(1)
+        self.symbol_cards: list[SymbolRowCard] = []
         self.symbol_rows: list[dict[str, Any]] = []
 
         symbol_split = QHBoxLayout()
         symbol_split.setContentsMargins(0, 0, 0, 0)
         symbol_split.setSpacing(14)
         symbol_split.addWidget(compare_card, 1)
-        symbol_split.addWidget(self.pnl_symbols, 2)
+        symbol_split.addWidget(symbol_detail, 2)
         symbol_block.body.addLayout(symbol_split, 1)
         analysis_layout.addWidget(symbol_block, 1)
 
@@ -331,7 +323,9 @@ class TradingPage(BasePage):
         self.daily_range.changed.connect(self._on_daily_range_changed)
         daily_block.add_header_action(self.daily_range)
 
-        distribution_card = Panel("每日盈亏分布", "盈利向上、亏损向下，柱端标注当日数值", daily_block)
+        distribution_card = Panel(
+            "每日盈亏分布", "盈利向上、亏损向下，柱端标注当日数值", daily_block
+        )
         self.daily_chart = BidirectionalBarChart(tokens, distribution_card)
         distribution_card.add_widget(self.daily_chart, 1)
 
@@ -431,6 +425,12 @@ class TradingPage(BasePage):
         self.trend_chart.apply_theme(tokens)
         self.donut_chart.apply_theme(tokens)
         self.daily_chart.apply_theme(tokens)
+        # 行卡片没有独立的 apply_theme：按新主题重建一次。
+        self._render_symbol_section()
+        self._render_symbol_pnl_list(
+            self._pnl.get("symbols") if isinstance(self._pnl.get("symbols"), list) else [],
+            self._pnl_scheme,
+        )
 
     def fetch_data(self, client: SupervisorApiClient) -> Any:
         """后台读取当前账户的订单、持仓与盈亏汇总。"""
@@ -452,9 +452,11 @@ class TradingPage(BasePage):
         self._pnl = data.get("pnl") if isinstance(data.get("pnl"), dict) else {}
         # 「按交易对」明细行的原始数据，供搜索过滤与导出使用。
         symbols = self._pnl.get("symbols")
-        self.symbol_rows = [item for item in symbols if isinstance(item, dict)] if isinstance(
-            symbols, list
-        ) else []
+        self.symbol_rows = (
+            [item for item in symbols if isinstance(item, dict)]
+            if isinstance(symbols, list)
+            else []
+        )
         self._refresh_symbol_filter()
         self._render_tables()
 
@@ -571,6 +573,16 @@ class TradingPage(BasePage):
                 widget.deleteLater()
         self.position_cards.clear()
 
+    def _clear_symbol_cards(self) -> None:
+        """移除全部交易对行卡片，避免重建时控件泄漏。"""
+        while self._symbol_rows_layout.count():
+            entry = self._symbol_rows_layout.takeAt(0)
+            widget = entry.widget() if entry is not None else None
+            if widget is not None:
+                widget.setParent(None)
+                widget.deleteLater()
+        self.symbol_cards.clear()
+
     def _render_analysis(self) -> None:
         """渲染盈亏分析 KPI、走势图表与「按交易对 / 按交易日」区块。
 
@@ -603,7 +615,9 @@ class TradingPage(BasePage):
             symbol = str(item.get("symbol") or "")
             by_symbol[symbol] = by_symbol.get(symbol, Decimal("0")) + value
 
-        realized_color = pnl_color(self.context.theme.tokens, is_positive(realized) is not False, scheme=scheme)
+        realized_color = pnl_color(
+            self.context.theme.tokens, is_positive(realized) is not False, scheme=scheme
+        )
         self.pnl_cards["realized"].set_value(
             signed_text(realized),
             f"{days} 日已平仓",
@@ -689,7 +703,12 @@ class TradingPage(BasePage):
         self._render_symbol_pnl_list(symbols, scheme)
 
     def _render_symbol_pnl_list(self, symbols: list[Any], scheme: str) -> None:
-        """重建环图右侧的每交易对盈亏横向条列表。"""
+        """重建环图右侧的每交易对盈亏条列表。
+
+        Note:
+            文字与比例条并排摆放，不再把盈亏文案压在满格色条上，
+            深色主题下也不会出现红底红字看不清的问题。
+        """
         tokens = self.context.theme.tokens
         while self.symbol_pnl_list.count():
             entry = self.symbol_pnl_list.takeAt(0)
@@ -714,22 +733,21 @@ class TradingPage(BasePage):
             color = pnl_color(tokens, value >= 0, scheme=scheme)
             ratio = abs(value) / max_abs if max_abs > 0 else 0.0
             row = QWidget(self.analysis)
-            layout = QVBoxLayout(row)
+            row.setMinimumHeight(22)
+            layout = QHBoxLayout(row)
             layout.setContentsMargins(0, 0, 0, 0)
-            layout.setSpacing(4)
-            head = QHBoxLayout()
-            head.setContentsMargins(0, 0, 0, 0)
+            layout.setSpacing(8)
             label = QLabel(symbol, row)
             label.setStyleSheet(f"color: {tokens.text}; font-size: 12px;")
+            bar = MiniBar(tokens, row, height=6)
+            bar.setFixedWidth(64)
+            bar.set_ratio(ratio, color)
             value_label = QLabel(f"{value:+.4f} USDT", row)
             value_label.setStyleSheet(f"color: {color}; font-size: 12px;")
-            head.addWidget(label)
-            head.addStretch(1)
-            head.addWidget(value_label)
-            layout.addLayout(head)
-            bar = MiniBar(tokens, row)
-            bar.set_ratio(ratio, color)
-            layout.addWidget(bar)
+            layout.addWidget(label)
+            layout.addStretch(1)
+            layout.addWidget(bar, 0, Qt.AlignmentFlag.AlignVCenter)
+            layout.addWidget(value_label)
             self.symbol_pnl_list.addWidget(row)
         self.symbol_pnl_list.addStretch(1)
 
@@ -738,7 +756,7 @@ class TradingPage(BasePage):
         by_symbol: dict[str, Decimal] | None = None,
         scheme: str | None = None,
     ) -> None:
-        """渲染「按交易对」区块：对比条 + 明细表。"""
+        """渲染「按交易对」区块：对比条 + 明细行卡片。"""
         if by_symbol is None:
             by_symbol = self._positions_unrealized_map()
         if scheme is None:
@@ -794,45 +812,26 @@ class TradingPage(BasePage):
                 self.symbol_compare_layout.addWidget(row)
         self.symbol_compare_layout.addStretch(1)
 
-        # 右侧明细表：盈亏占比列使用进度块。
+        # 右侧明细：行卡片列表，窄窗口下按比例收缩而不是被裁切。
         total_abs = sum(
             abs(float(item.get("realized_pnl") or 0))
             for item in symbols
             if not item.get("unrealized_only")
         )
-        rows: list[list[Any]] = []
+        self._clear_symbol_cards()
         for item in symbols:
             symbol = str(item.get("symbol") or "")
             pnl_value = float(item.get("realized_pnl") or 0)
             share = abs(pnl_value) / total_abs if total_abs > 0 else 0.0
-            share_text = f"{share * 100:.1f}%" if not item.get("unrealized_only") else "--"
-            rows.append(
-                [
-                    symbol,
-                    0 if item.get("unrealized_only") else int(item.get("fill_count") or 0),
-                    "0.00" if item.get("unrealized_only") else signed_text(item.get("realized_pnl")),
-                    signed_text(by_symbol[symbol]) if symbol in by_symbol else "--",
-                    "--" if item.get("unrealized_only") else decimal_text(item.get("fees")),
-                    "--"
-                    if item.get("unrealized_only")
-                    else f"{float(item.get('win_rate') or 0.0) * 100:.0f}%",
-                    share_text,
-                ]
+            card = SymbolRowCard(
+                item,
+                share=share,
+                unrealized=(signed_text(by_symbol[symbol]) if symbol in by_symbol else "--"),
+                parent=self._symbol_list_content,
             )
-        self.pnl_symbols.set_rows(rows)
-        for index, item in enumerate(symbols):
-            if item.get("unrealized_only"):
-                continue
-            pnl_value = float(item.get("realized_pnl") or 0)
-            share = abs(pnl_value) / total_abs if total_abs > 0 else 0.0
-            cell = RatioBar(tokens, self.pnl_symbols)
-            cell.set_ratio(
-                share,
-                positive=pnl_value >= 0,
-                color=pnl_color(tokens, pnl_value >= 0, scheme=scheme),
-                text=f"{share * 100:.1f}%",
-            )
-            self.pnl_symbols.set_cell_widget(index, 6, cell, text=f"{share * 100:.1f}%")
+            self._symbol_rows_layout.addWidget(card)
+            self.symbol_cards.append(card)
+        self.symbol_empty.setVisible(not symbols)
 
     def _render_daily_section(self) -> None:
         """渲染「按交易日」区块：双向柱图 + 每日明细表。"""
@@ -924,30 +923,22 @@ class TradingPage(BasePage):
             if not item.get("unrealized_only")
         )
         lines = [",".join(header)]
+        unrealized_map = self._positions_unrealized_map()
         for item in rows:
-            only_position = bool(item.get("unrealized_only"))
+            only_position = is_position_only(item)
+            symbol = str(item.get("symbol") or "")
             pnl_value = float(item.get("realized_pnl") or 0)
             share = abs(pnl_value) / total_abs if total_abs > 0 else 0.0
-            unrealized = next(
-                (
-                    signed_text(value)
-                    for symbol, value in self._positions_unrealized_map().items()
-                    if symbol == str(item.get("symbol") or "")
-                ),
-                "",
-            )
             lines.append(
                 ",".join(
                     [
-                        str(item.get("symbol") or ""),
-                        "0" if only_position else str(int(item.get("fill_count") or 0)),
+                        symbol,
+                        str(fill_count(item)),
                         "0.00" if only_position else str(item.get("realized_pnl") or ""),
-                        unrealized,
+                        signed_text(unrealized_map[symbol]) if symbol in unrealized_map else "",
                         "--" if only_position else str(item.get("fees") or ""),
-                        "--"
-                        if only_position
-                        else f"{float(item.get('win_rate') or 0.0) * 100:.0f}%",
-                        "--" if only_position else f"{share * 100:.1f}%",
+                        win_rate_text(item),
+                        share_text(item, share),
                     ]
                 )
             )

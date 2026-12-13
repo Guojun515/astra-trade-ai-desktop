@@ -923,8 +923,6 @@ def test_trading_page_pnl_analysis_and_market_price() -> None:
         }
     )
     # 市价单没有委托价，价格列回退成成交均价的具体数额；历史订单按时间降序。
-    from astra_trade.desktop.widgets.pnl_charts import RatioBar
-
     assert page.history.item(0, 4).text() == "96,500.00"
     assert page.history.item(1, 4).text() == "90,000.00"
     assert page.pnl_cards["realized"].value_label.text() == "+175.50"
@@ -934,14 +932,16 @@ def test_trading_page_pnl_analysis_and_market_price() -> None:
     assert page.pnl_cards["fees"].value_label.text() == "1.20"
     assert page.pnl_cards["win_rate"].value_label.text() == "50%"
     assert page.pnl_cards["win_rate"].hint_label.text() == "胜 1 负 1"
-    # 没有持仓：浮盈卡片隐藏，未实现列留空；明细表为 7 列（含盈亏占比）。
+    # 没有持仓：浮盈卡片隐藏，未实现列留空；明细用与策略管理一致的行卡片。
     assert page.pnl_cards["unrealized"].isHidden() is True
-    assert page.pnl_symbols.item(0, 0).text() == "BTC-USDT"
-    assert page.pnl_symbols.item(0, 2).text() == "+175.50"
-    assert page.pnl_symbols.item(0, 3).text() == "--"
-    assert page.pnl_symbols.item(0, 5).text() == "50%"
-    assert page.pnl_symbols.item(0, 6).text() == "100.0%"
-    assert isinstance(page.pnl_symbols.cellWidget(0, 6), RatioBar)
+    assert len(page.symbol_cards) == 1
+    card = page.symbol_cards[0]
+    assert card.symbol_label.text() == "BTC-USDT"
+    assert card.realized_label.text() == "+175.50 USDT"
+    assert card.realized_label.property("trend") == "up"
+    assert card.unrealized_label.text() == "--"
+    assert card.win_rate_label.text() == "50%"
+    assert card.share_value_label.text() == "100.0%"
     assert page.pnl_daily.item(0, 0).text() == "12-10"
     assert page.pnl_daily.item(0, 2).text() == "2"
     assert page.pnl_daily.item(0, 3).text() == "+175.50"
@@ -949,9 +949,12 @@ def test_trading_page_pnl_analysis_and_market_price() -> None:
     # 已实现盈亏卡内嵌迷你走势线；按交易对搜索可过滤明细。
     assert page.realized_sparkline.parent() is page.pnl_cards["realized"]
     page.symbol_search.setText("ETH")
-    assert page.pnl_symbols.rowCount() == 0
+    assert len(page.symbol_cards) == 0
+    # 过滤到空集时显示空态，避免只剩一块空白面板。
+    assert page.symbol_empty.isHidden() is False
     page.symbol_search.setText("BTC")
-    assert page.pnl_symbols.rowCount() == 1
+    assert len(page.symbol_cards) == 1
+    assert page.symbol_empty.isHidden() is True
     page.deleteLater()
     context.close()
     app.processEvents()
@@ -1072,9 +1075,9 @@ def test_trading_page_pnl_without_positions() -> None:
     assert page.pnl_cards["win_rate"].value_label.text() == "100%"
     # 未实现盈亏来自实时持仓：无持仓时卡片隐藏。
     assert page.pnl_cards["unrealized"].isHidden() is True
-    assert page.pnl_symbols.rowCount() == 1
-    assert page.pnl_symbols.item(0, 2).text() == "+12.50"
-    assert page.pnl_symbols.item(0, 3).text() == "--"
+    assert len(page.symbol_cards) == 1
+    assert page.symbol_cards[0].realized_label.text() == "+12.50 USDT"
+    assert page.symbol_cards[0].unrealized_label.text() == "--"
     # 持仓页签保留空态，不残留上一次的卡片。
     assert page.position_cards == []
     assert page.positions_empty.isHidden() is False
@@ -1150,13 +1153,17 @@ def test_trading_page_pnl_merges_live_positions() -> None:
     assert page.pnl_cards["unrealized"].value_label.text() == "+15.00"
     assert page.pnl_cards["unrealized"].hint_label.text() == "当前 2 个持仓"
     # 成交行补充本币种浮盈。
-    assert page.pnl_symbols.item(0, 0).text() == "BTC-USDT"
-    assert page.pnl_symbols.item(0, 3).text() == "+10.00"
+    assert len(page.symbol_cards) == 2
+    assert page.symbol_cards[0].symbol_label.text() == "BTC-USDT"
+    assert page.symbol_cards[0].unrealized_label.text() == "+10.00"
     # 只有持仓、区间无成交的币种也补一行。
-    assert page.pnl_symbols.rowCount() == 2
-    assert page.pnl_symbols.item(1, 0).text() == "ETH-USDT"
-    assert page.pnl_symbols.item(1, 2).text() == "0.00"
-    assert page.pnl_symbols.item(1, 3).text() == "+5.00"
+    assert page.symbol_cards[1].symbol_label.text() == "ETH-USDT"
+    assert page.symbol_cards[1].realized_label.text() == "--"
+    assert page.symbol_cards[1].fills_label.text() == "0"
+    assert page.symbol_cards[1].fees_label.text() == "--"
+    assert page.symbol_cards[1].win_rate_label.text() == "--"
+    assert page.symbol_cards[1].share_value_label.text() == "--"
+    assert page.symbol_cards[1].unrealized_label.text() == "+5.00"
     page.deleteLater()
     context.close()
     app.processEvents()
