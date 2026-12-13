@@ -938,7 +938,16 @@ class AgentService:
         )
         margin_known = available is not None and available > 0 and leverage > 0
         if margin_known:
-            scale = min(scale, available * leverage / max_exposure)
+            # 中性网格买卖两侧都占用保证金，必须按整网需求而不是最大单侧
+            # 计算，否则会把张数放大到账户实际承接不了的水平，随后被
+            # 交易所以 1047 拒单。
+            margin_need = _decimal_or_none(info.get("required_margin"))
+            if margin_need is None or margin_need <= 0:
+                exposure_for_margin = _decimal_or_none(info.get("both_side_exposure"))
+                if exposure_for_margin is None or exposure_for_margin <= 0:
+                    exposure_for_margin = max_exposure
+                margin_need = exposure_for_margin / leverage
+            scale = min(scale, available / margin_need)
         if scale >= 1:
             # 上调只在仓位与保证金上限都拿到时才做：只有单笔上限约束时，
             # 把张数放大到「单笔上限」会让整体敞口失去约束。

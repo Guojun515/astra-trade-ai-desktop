@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from decimal import Decimal
+from decimal import ROUND_DOWN, Decimal
 
 import pytest
 from fakes import FakeTradingAdapter
@@ -690,6 +690,96 @@ async def test_worker_calculate_grid_needs_valid_atr_for_band(
 
     with pytest.raises(StrategyValidationError, match="ATR 无效"):
         await backend.calculate_grid("BTC-USDT")
+
+
+async def test_worker_grid_preflight_uses_both_side_margin(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """网格预检按买卖两侧合计的保证金占用判断，而不是最大单侧。
+
+    历史缺陷：中性网格上下同时挂单，预检只比 ``max_exposure / leverage``，
+    把需求低估近一半，放行后交易所以 1047（可用保证金不足）逐条拒单。
+    """
+    strategies, trading_repo, risk, trading, market = await build_services(session_factory)
+    backend = _worker_backend(market, risk, trading, strategies, trading_repo)
+    await risk.update_config(
+        RiskConfig(
+            enable_trading=True,
+            max_leverage=10,
+            max_order_amount=Decimal("100000"),
+            max_position_amount=Decimal("1000000"),
+        )
+    )
+    await trading.refresh_account()
+
+    result = await backend.check_strategy_risk(
+        {
+            "symbol": "BTC-USDT",
+            "mode": "GRID",
+            "grid_mode": "NEUTRAL",
+            "lower_price": "90",
+            "upper_price": "110",
+            "grid_count": 5,
+            "quantity_per_grid": "1",
+        }
+    )
+
+    plan = result["plan"]
+    assert plan["both_sides"] is True
+    # 5 格：买单 90、95，卖单 105、110，合约面值 1，杠杆 3。
+    # 单侧最大 215 / 3，双边 (185 + 215) / 3；输出按 8 位小数量化。
+    single = Decimal("215") / Decimal("3")
+    both = (Decimal("185") + Decimal("215")) / Decimal("3")
+    assert Decimal(plan["required_margin"]) == both.quantize(
+        Decimal("0.00000001"), rounding=ROUND_DOWN
+    )
+    assert Decimal(plan["required_margin"]) > single
+    assert result["checks"]["grid_available_margin"] is True
+
+
+async def test_worker_grid_preflight_rejects_when_both_side_margin_short(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """可用保证金只够单侧、不够双边时必须拒绝，而不是放行后被动拒单。
+
+    8 张、3x 时单侧需 215×8/3≈573（旧口径下可用 800 会放行），双边需
+    (185+215)×8/3≈1067，超过可用 800，必须拒绝。
+    """
+    strategies, trading_repo, risk, trading, market = await build_services(session_factory)
+    backend = _worker_backend(market, risk, trading, strategies, trading_repo)
+    await risk.update_config(
+        RiskConfig(
+            enable_trading=True,
+            max_leverage=10,
+            max_order_amount=Decimal("100000"),
+            max_position_amount=Decimal("1000000"),
+        )
+    )
+    await trading.refresh_account()
+
+    result = await backend.check_strategy_risk(
+        {
+            "symbol": "BTC-USDT",
+            "mode": "GRID",
+            "grid_mode": "NEUTRAL",
+            "lower_price": "90",
+            "upper_price": "110",
+            "grid_count": 5,
+            "quantity_per_grid": "8",
+        }
+    )
+
+    single_side = Decimal("215") * Decimal("8") / Decimal("3")
+    both_side = (Decimal("185") + Decimal("215")) * Decimal("8") / Decimal("3")
+    # 旧口径（单侧）会放行，这正是缺陷所在。
+    assert Decimal("800") >= single_side
+    assert Decimal("800") < both_side
+    assert result["approved"] is False
+    assert result["checks"]["grid_available_margin"] is False
+    assert "保证金" in result["reason"]
+    assert Decimal(result["plan"]["required_margin"]) == both_side.quantize(
+        Decimal("0.00000001"), rounding=ROUND_DOWN
+    )
 
 
 async def test_worker_create_grid_strategy_starts_under_risk_gate(

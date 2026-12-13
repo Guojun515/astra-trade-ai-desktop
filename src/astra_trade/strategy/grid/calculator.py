@@ -194,10 +194,46 @@ def exposure_for_levels(levels: Sequence[GridLevel], contract_size: Decimal) -> 
     )
 
 
+def margin_requirement(
+    levels: Sequence[GridLevel],
+    contract_size: Decimal,
+    leverage: int,
+    *,
+    both_sides: bool = False,
+) -> Decimal:
+    """计算挂出网格所需占用的保证金。
+
+    中性网格会同时在参考价上下挂出买单与卖单，两侧都占用保证金；只按
+    最大单侧估算会把需求低估接近一半，导致预检放行后交易所拒单。
+
+    Args:
+        levels: 网格价位。
+        contract_size: 合约面值。
+        leverage: 杠杆倍数。
+        both_sides: 是否按买卖两侧合计；中性网格应传 True。
+
+    Returns:
+        所需保证金（USDT）；杠杆非法时返回 0。
+    """
+    if leverage <= 0:
+        return Decimal("0")
+    buy = sum(
+        (level.price * level.volume * contract_size for level in levels if level.side == "buy"),
+        Decimal("0"),
+    )
+    sell = sum(
+        (level.price * level.volume * contract_size for level in levels if level.side == "sell"),
+        Decimal("0"),
+    )
+    notional = buy + sell if both_sides else max(buy, sell)
+    return notional / Decimal(leverage)
+
+
 __all__ = [
     "GridLevel",
     "GridPlan",
     "calculate_grid",
     "exposure_for_levels",
+    "margin_requirement",
     "round_to_tick",
 ]

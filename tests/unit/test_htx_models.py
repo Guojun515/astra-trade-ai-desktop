@@ -84,6 +84,62 @@ def test_balance_falls_back_to_usdt_detail() -> None:
     assert balance.profit_unreal == Decimal("-0.12")
 
 
+def test_free_margin_deducts_occupied_margin() -> None:
+    """可用保证金按「权益 - 已占用保证金」推导，不信交易所的 available 字段。
+
+    实测 HTX 顶层 ``available_margin`` 与 USDT 明细的 ``available`` 在已持仓
+    账户上会等于 ``equity``，直接把该字段当可用资金会把下单能力高估一个数量级。
+    这里刻意让两个字段（1000）与真实可用（800）明显不同，防止回归。
+    """
+    balance = HtxAccountBalance.from_api(
+        {
+            "state": "normal",
+            "equity": "1000",
+            "available_margin": "1000",
+            "profit_unreal": "0",
+            "initial_margin": "200",
+            "maintenance_margin": "20",
+            "created_time": 1700000000000,
+            "updated_time": 1700000001000,
+            "details": [
+                {
+                    "currency": "USDT",
+                    "equity": "1000",
+                    "available": "1000",
+                    "withdraw_available": "1000",
+                    "profit_unreal": "0",
+                    "initial_margin": "200",
+                    "maintenance_margin": "20",
+                    "isolated_equity": "0",
+                }
+            ],
+        }
+    )
+    # 交易所字段被如实解析，但不作为可用资金使用。
+    assert balance.available_for("USDT") == Decimal("1000")
+    assert balance.available_margin == Decimal("1000")
+    # 真实可用 = 1000 - 200。
+    assert balance.free_margin() == Decimal("800")
+
+
+def test_free_margin_never_negative() -> None:
+    """保证金占用超过权益时，可用保证金收敛到 0 而不是负数。"""
+    balance = HtxAccountBalance.from_api(
+        {
+            "state": "normal",
+            "equity": "100",
+            "available_margin": "100",
+            "profit_unreal": "-30",
+            "initial_margin": "150",
+            "maintenance_margin": "20",
+            "created_time": 1700000000000,
+            "updated_time": 1700000001000,
+            "details": [],
+        }
+    )
+    assert balance.free_margin() == Decimal("0")
+
+
 def test_parse_position() -> None:
     """验证仓位响应中的价格、数量与杠杆字段被正确解析。"""
     position = HtxPosition.from_api(

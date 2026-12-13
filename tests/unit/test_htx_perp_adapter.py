@@ -205,19 +205,23 @@ async def test_positions_mapping() -> None:
 
 
 async def test_balance_mapping() -> None:
-    """验证账户余额与 USDT 明细映射。"""
+    """验证账户余额映射：可用资金取「权益 - 已占用保证金」。
+
+    交易所返回的 ``available_margin`` / 明细 ``available`` 在已持仓账户上等于
+    权益，不能当作可用资金，否则会把下单能力高估一个数量级。
+    """
     adapter, client = make_adapter()
     client.get_balance.return_value = HtxAccountBalance.from_api(
         {
             "state": "normal",
             "equity": "1000",
-            "available_margin": "800",
+            "available_margin": "1000",
             "profit_unreal": "5",
             "initial_margin": "200",
             "maintenance_margin": "10",
             "created_time": 1000,
             "updated_time": 1001,
-            "details": [{"currency": "USDT", "available": "800"}],
+            "details": [{"currency": "USDT", "available": "1000"}],
         }
     )
 
@@ -225,9 +229,36 @@ async def test_balance_mapping() -> None:
 
     assert account.currency == "USDT"
     assert account.equity == Decimal("1000")
+    # 真实可用 = 权益 - 初始保证金，而不是交易所给的 1000。
     assert account.available == Decimal("800")
     assert account.margin == Decimal("200")
     assert account.updated_at_ms == 1001
+
+
+async def test_balance_available_never_exceeds_equity_when_margin_used() -> None:
+    """已有持仓占用保证金时，可用资金必须严格小于权益。"""
+    adapter, client = make_adapter()
+    client.get_balance.return_value = HtxAccountBalance.from_api(
+        {
+            "state": "normal",
+            "equity": "104.101291730899510161",
+            "available_margin": "104.101291730899510161",
+            "profit_unreal": "0",
+            "initial_margin": "95.8877",
+            "maintenance_margin": "9.5",
+            "created_time": 1000,
+            "updated_time": 1001,
+            "details": [
+                {"currency": "USDT", "available": "104.101291730899510161"},
+            ],
+        }
+    )
+
+    account = await adapter.get_balance()
+
+    # 线上真实案例：权益 104.10、占用 95.89，真实可用只有 8.21。
+    assert account.available < account.equity
+    assert account.available == account.equity - Decimal("95.8877")
 
 
 async def test_get_leverages_reads_once_and_keeps_max() -> None:

@@ -169,6 +169,60 @@ async def test_grid_metadata_cannot_bypass_stop_check(
     assert "止损" in decision.reason
 
 
+async def test_grid_order_uses_both_side_margin_requirement(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """网格单层订单的保证金按整网双边需求校验，而不是只看这一格。
+
+    中性网格在参考价上下同时挂单，买卖两侧都要占用保证金；若只按单格
+    ``notional / leverage`` 校验，预检会放行一个账户根本承接不了的网格，
+    随后交易所按 1047（可用保证金不足）逐条拒单。
+    """
+    _, risk = await build(session_factory)
+    metadata = {
+        **_grid_open_metadata(),
+        # 单格名义 200 / 2x = 100 保证金，账户可用 150 本可通过；
+        # 但整网双边需要 400，必须拒绝。
+        "grid_required_margin": "400",
+    }
+    decision = await risk.evaluate(
+        open_request(metadata=metadata),
+        account=account("150"),
+        positions=[],
+    )
+    assert decision.approved is False
+    assert dict(decision.checks)["available_margin"] is False
+    assert "400" in decision.reason
+
+
+async def test_grid_order_approved_when_both_side_margin_fits(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """整网双边保证金在可用额度内时正常放行。"""
+    _, risk = await build(session_factory)
+    decision = await risk.evaluate(
+        open_request(metadata={**_grid_open_metadata(), "grid_required_margin": "120"}),
+        account=account("150"),
+        positions=[],
+    )
+    assert decision.approved is True
+    assert dict(decision.checks)["available_margin"] is True
+
+
+async def test_non_grid_order_ignores_grid_margin_metadata(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """非网格订单没有整网概念，仍按自身名义金额计算保证金。"""
+    _, risk = await build(session_factory)
+    decision = await risk.evaluate(
+        open_request(metadata={"grid_required_margin": "999999"}),
+        account=account("150"),
+        positions=[],
+    )
+    # 单笔 200 / 2x = 100 <= 150，放行。
+    assert decision.approved is True
+
+
 async def test_limits_leverage_order_position_and_margin(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:

@@ -294,7 +294,7 @@ class RiskManager:
                 tuple(checks),
             )
 
-        margin_required = notional / Decimal(leverage)
+        margin_required = _required_margin(request, notional, leverage)
         margin_ok = account is not None and account.available >= margin_required
         checks.append(("available_margin", margin_ok))
         if not margin_ok:
@@ -660,6 +660,27 @@ def _min_volume(request: OrderRequest) -> Decimal:
     except (InvalidOperation, TypeError, ValueError):
         return Decimal("1")
     return value if value > 0 else Decimal("1")
+
+
+def _required_margin(request: OrderRequest, notional: Decimal, leverage: int) -> Decimal:
+    """计算订单需要占用的保证金。
+
+    网格开仓单只代表其中一格，但中性网格会在参考价上下同时挂单，买卖
+    两侧都要占用保证金。调用方会把整网的双边保证金需求写进
+    ``grid_required_margin``，这里优先采用，避免按单格低估一个数量级。
+    """
+    if leverage <= 0:
+        return Decimal("0")
+    raw = request.metadata.get("grid_required_margin")
+    # 只有网格开仓单才认这份整网口径，避免普通订单被伪造的元数据带偏。
+    if request.metadata.get("grid_order") and raw is not None and raw != "":
+        try:
+            value = Decimal(str(raw))
+        except (InvalidOperation, TypeError, ValueError):
+            value = None
+        if value is not None and value > 0:
+            return value
+    return notional / Decimal(leverage)
 
 
 def _adjustment_payload(request: OrderRequest, decision: RiskDecision) -> dict[str, Any]:

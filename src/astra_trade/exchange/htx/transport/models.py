@@ -240,6 +240,20 @@ class HtxAccountBalance:
         item = self.detail(currency)
         return item.available if item is not None else Decimal("0")
 
+    def free_margin(self) -> Decimal:
+        """计算真正可用的保证金（权益减去已占用的初始保证金）。
+
+        实测 HTX 顶层 ``available_margin`` 与 USDT 明细的 ``available``
+        在已持仓账户上会等于 ``equity``（没有扣除已占用保证金），直接
+        当作可用资金会把下单能力高估一个数量级。这里改用
+        ``equity - initial_margin`` 推导，语义与模拟盘一致。
+
+        Returns:
+            可用保证金；结果小于 0 时返回 0。
+        """
+        free = self.equity - self.initial_margin
+        return free if free > 0 else Decimal("0")
+
 
 @dataclass(frozen=True, slots=True)
 class HtxPosition:

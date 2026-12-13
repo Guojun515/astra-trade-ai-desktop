@@ -11,7 +11,7 @@ from astra_trade.market.in_memory import InMemoryMarketData
 from astra_trade.storage.repositories.risk import RiskRepository
 from astra_trade.storage.repositories.strategy import StrategyRepository
 from astra_trade.storage.repositories.trading import TradingRepository
-from astra_trade.strategy.grid.calculator import calculate_grid
+from astra_trade.strategy.grid.calculator import calculate_grid, margin_requirement
 from astra_trade.strategy.grid.engine import GridStrategyEngine
 from astra_trade.strategy.grid.port import EngineGridPort, GridOrderRef
 from astra_trade.strategy.models import (
@@ -76,6 +76,34 @@ def test_long_and_short_grid_levels() -> None:
     )
     assert all(level.side == "sell" for level in short_plan.levels)
     assert len(short_plan.levels) == 2
+
+
+def test_margin_requirement_neutral_grid_counts_both_sides() -> None:
+    """中性网格两侧同时挂单，保证金需求必须按买卖合计而不是最大单侧。"""
+    plan = calculate_grid(grid_config(), reference_price=Decimal("100"), atr=Decimal("5"))
+    # 买单 90+95=185，卖单 105+110=215，合约面值 1。
+    single = margin_requirement(plan.levels, Decimal("1"), 5, both_sides=False)
+    both = margin_requirement(plan.levels, Decimal("1"), 5, both_sides=True)
+    assert single == Decimal("215") / Decimal("5")
+    assert both == (Decimal("185") + Decimal("215")) / Decimal("5")
+    # 只按单侧估算会把需求低估近一半。
+    assert both > single
+
+
+def test_margin_requirement_single_side_for_directional_grid() -> None:
+    """单向网格只有一侧挂单，两侧口径与单侧口径一致。"""
+    plan = calculate_grid(
+        grid_config(GridMode.LONG), reference_price=Decimal("100"), atr=Decimal("5")
+    )
+    single = margin_requirement(plan.levels, Decimal("1"), 5, both_sides=False)
+    both = margin_requirement(plan.levels, Decimal("1"), 5, both_sides=True)
+    assert single == both == plan.max_exposure / Decimal("5")
+
+
+def test_margin_requirement_rejects_invalid_leverage() -> None:
+    """杠杆非法时保证金需求按 0 处理，不抛异常。"""
+    plan = calculate_grid(grid_config(), reference_price=Decimal("100"), atr=Decimal("5"))
+    assert margin_requirement(plan.levels, Decimal("1"), 0) == Decimal("0")
 
 
 def test_grid_budget_rejected() -> None:

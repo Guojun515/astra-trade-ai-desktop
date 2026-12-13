@@ -1306,6 +1306,123 @@ async def test_agent_caps_grid_quantity_raise(
     assert backend.created[0]["quantity_per_grid"] == pytest.approx(10000.0)
 
 
+async def test_agent_limits_grid_quantity_by_both_side_margin(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """每格张数必须按买卖两侧合计的保证金反算，而不是最大单侧。
+
+    旧口径 ``available × leverage / max_exposure`` 把中性网格的保证金需求
+    低估近一半，会把张数放大到账户承接不了的水平，随后被交易所以
+    1047（可用保证金不足）逐条拒单。
+    """
+    backend = FakeBackend()
+
+    async def risk_config() -> dict[str, object]:
+        return {"max_order_amount": "100000", "max_position_amount": "1000000"}
+
+    async def calculate_grid(symbol: str, **params: Any) -> dict[str, object]:
+        return {
+            "symbol": symbol,
+            "level_notional": "500",
+            "max_exposure": "500",
+            "both_side_exposure": "1400",
+            "required_margin": "1400",
+            "leverage": 1,
+            "contract_size": "1",
+        }
+
+    async def account_info() -> dict[str, object]:
+        return {"equity": "1500", "available": "1500"}
+
+    backend.get_risk_config = risk_config  # type: ignore[method-assign]
+    backend.calculate_grid = calculate_grid  # type: ignore[method-assign]
+    backend.get_account_info = account_info  # type: ignore[method-assign]
+    registry = build_tool_registry(backend)  # type: ignore[arg-type]
+    llm = FakeLlm(
+        [
+            json.dumps(
+                {
+                    "action": "create_grid",
+                    "symbol": "BTC-USDT",
+                    "grid_mode": "NEUTRAL",
+                    "lower_price": 90000,
+                    "upper_price": 100000,
+                    "grid_count": 10,
+                    "quantity_per_grid": 1,
+                    "reason": "震荡",
+                    "confidence": 0.7,
+                }
+            )
+        ]
+    )
+    repository = AgentRepository(session_factory)
+    service = AgentService(repository, backend, AgentWorkflow(llm, registry))  # type: ignore[arg-type]
+
+    await service.run_cycle(["BTC-USDT"])
+
+    # 旧口径：1500 × 1 / 500 = 3 张（会放大到 3 张）。
+    # 新口径：1500 / 1400 = 1.07 张，向下取整仍是 1 张，保持原请求。
+    assert backend.created[0]["quantity_per_grid"] == pytest.approx(1.0)
+
+
+async def test_agent_raises_grid_quantity_within_both_side_margin(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """双边保证金充裕时仍按上限上调，只是幅度受整网需求约束。"""
+    backend = FakeBackend()
+
+    async def risk_config() -> dict[str, object]:
+        return {"max_order_amount": "100000", "max_position_amount": "1000000"}
+
+    async def calculate_grid(symbol: str, **params: Any) -> dict[str, object]:
+        return {
+            "symbol": symbol,
+            "level_notional": "500",
+            "max_exposure": "500",
+            "both_side_exposure": "1400",
+            "required_margin": "1400",
+            "leverage": 1,
+            "contract_size": "1",
+        }
+
+    async def account_info() -> dict[str, object]:
+        return {"equity": "3000", "available": "3000"}
+
+    backend.get_risk_config = risk_config  # type: ignore[method-assign]
+    backend.calculate_grid = calculate_grid  # type: ignore[method-assign]
+    backend.get_account_info = account_info  # type: ignore[method-assign]
+    registry = build_tool_registry(backend)  # type: ignore[arg-type]
+    llm = FakeLlm(
+        [
+            json.dumps(
+                {
+                    "action": "create_grid",
+                    "symbol": "BTC-USDT",
+                    "grid_mode": "NEUTRAL",
+                    "lower_price": 90000,
+                    "upper_price": 100000,
+                    "grid_count": 10,
+                    "quantity_per_grid": 1,
+                    "reason": "震荡",
+                    "confidence": 0.7,
+                }
+            )
+        ]
+    )
+    repository = AgentRepository(session_factory)
+    service = AgentService(repository, backend, AgentWorkflow(llm, registry))  # type: ignore[arg-type]
+
+    await service.run_cycle(["BTC-USDT"])
+
+    # 旧口径会放大到 3000 × 1 / 500 = 6 张；新口径 3000 / 1400 = 2.14 → 2 张。
+    assert backend.created[0]["quantity_per_grid"] == pytest.approx(2.0)
+    decisions = await repository.list_decisions()
+    payload = decisions[0]["decision"]
+    assert payload["grid_quantity_limited"] is True
+    assert Decimal(payload["grid_quantity_requested"]) == Decimal("1")
+    assert Decimal(payload["grid_quantity_effective"]) == Decimal("2")
+
+
 class ReverseBackend(FakeBackend):
     """平仓前有持仓、平仓后清空持仓并停止策略的反向研判后端。"""
 

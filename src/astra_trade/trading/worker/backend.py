@@ -19,7 +19,7 @@ from astra_trade.storage.repositories.strategy import StrategyRepository
 from astra_trade.storage.repositories.trading import TradingRepository
 from astra_trade.strategy.direct.planner import build_direct_plan
 from astra_trade.strategy.dispatcher import StrategyEngine
-from astra_trade.strategy.grid.calculator import calculate_grid, round_to_tick
+from astra_trade.strategy.grid.calculator import calculate_grid, margin_requirement, round_to_tick
 from astra_trade.strategy.models import (
     DirectConfig,
     GridConfig,
@@ -438,6 +438,15 @@ class WorkerToolBackend:
                         quantity_per_grid=str(quantity),
                         max_order_amount=str(risk_config.max_order_amount),
                     )
+            # 中性网格在参考价上下同时挂单，买卖两侧都占用保证金；只按最大单侧
+            # 估算会把需求低估近一半，预检放行后交易所会以 1047 拒单。
+            grid_both_sides = grid.grid_mode is GridMode.NEUTRAL
+            required_margin = margin_requirement(
+                grid_plan.levels,
+                contract_size,
+                leverage,
+                both_sides=grid_both_sides,
+            )
             request = OrderRequest(
                 symbol=symbol,
                 side=OrderSide.BUY if level.side == "buy" else OrderSide.SELL,
@@ -454,6 +463,8 @@ class WorkerToolBackend:
                     # 风控只认整体止损元数据，避免预检靠 ``atr`` 蒙对而启动被拒。
                     "grid_order": True,
                     "grid_overall_stop_price": str(grid_plan.overall_stop_price),
+                    # 让风控按整个网格的双边保证金占用判断，而不是只看这一格。
+                    "grid_required_margin": str(required_margin),
                 },
             )
             decision = await self._risk.evaluate(request, account=account, positions=positions)
@@ -463,10 +474,7 @@ class WorkerToolBackend:
                 and grid.max_position_amount <= risk_config.max_position_amount
                 and existing + grid_plan.max_exposure <= risk_config.max_position_amount
             )
-            margin_ok = (
-                account is not None
-                and account.available >= grid_plan.max_exposure / Decimal(leverage)
-            )
+            margin_ok = account is not None and account.available >= required_margin
             checks.extend(
                 [
                     ("grid_max_exposure", exposure_ok),
@@ -482,13 +490,18 @@ class WorkerToolBackend:
                 )
             elif decision.approved and not margin_ok:
                 decision = type(decision)(
-                    False, "可用保证金不足，无法承接网格整体敞口", tuple(checks)
+                    False,
+                    f"可用保证金不足，无法承接网格整体敞口：需要 {amount_text(required_margin)}，"
+                    f"可用 {amount_text(account.available) if account is not None else '未知'}",
+                    tuple(checks),
                 )
             summary = {
                 "max_exposure": str(grid_plan.max_exposure),
                 "level_count": len(grid_plan.levels),
                 "overall_stop_price": str(grid_plan.overall_stop_price),
                 "leverage": leverage,
+                "required_margin": amount_text(required_margin),
+                "both_sides": grid_both_sides,
             }
             if requested_notional != level_notional:
                 summary["requested_level_notional"] = str(requested_notional)
@@ -668,6 +681,22 @@ class WorkerToolBackend:
             (abs(level.price * level.volume * config.contract_size) for level in plan.levels),
             default=Decimal("0"),
         )
+        # 中性网格同时在参考价上下挂单，买卖两侧都占用保证金；只报最大单侧
+        # 会让下游把下单能力高估近一倍，这里直接给出真实占用。
+        both_sides = config.grid_mode is GridMode.NEUTRAL
+        if both_sides:
+            both_side_exposure = sum(
+                (abs(level.price * level.volume * config.contract_size) for level in plan.levels),
+                Decimal("0"),
+            )
+        else:
+            both_side_exposure = plan.max_exposure
+        required_margin = margin_requirement(
+            plan.levels,
+            config.contract_size,
+            leverage,
+            both_sides=both_sides,
+        )
         return {
             "symbol": symbol,
             "grid_mode": config.grid_mode.value,
@@ -682,6 +711,8 @@ class WorkerToolBackend:
             "spacing": str(plan.spacing),
             "overall_stop_price": str(plan.overall_stop_price),
             "max_exposure": str(plan.max_exposure),
+            "both_side_exposure": str(both_side_exposure),
+            "required_margin": str(required_margin),
             "level_notional": str(level_notional),
             "contract_size": str(config.contract_size),
             "price_tick": str(config.price_tick),

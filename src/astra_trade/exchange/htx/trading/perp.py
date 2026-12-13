@@ -340,7 +340,7 @@ class HtxPerpAdapter:
         return AccountSnapshot(
             currency="USDT",
             equity=balance.equity,
-            available=balance.available_for("USDT"),
+            available=balance.free_margin(),
             margin=balance.initial_margin,
             unrealized_pnl=balance.profit_unreal,
             updated_at_ms=balance.updated_time_ms,
