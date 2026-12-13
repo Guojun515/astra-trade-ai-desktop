@@ -987,12 +987,7 @@ class AgentService:
                 continue
             if str(item.get("symbol") or "").strip().upper() != symbol:
                 continue
-            notional = _decimal_or_none(item.get("notional"))
-            if notional is None:
-                volume = _decimal_or_none(item.get("volume")) or Decimal("0")
-                price = _decimal_or_none(item.get("mark_price") or item.get("entry_price"))
-                notional = abs(volume * (price or Decimal("0")))
-            total += abs(notional)
+            total += _position_notional(item)
         return total
 
     def _strategy_params(self, decision: AgentDecision) -> dict[str, object]:
@@ -1160,6 +1155,30 @@ def _decimal_or_none(value: object) -> Decimal | None:
         return None
 
 
+def _position_notional(item: Mapping[str, Any]) -> Decimal:
+    """取单条持仓的名义金额，与 Worker 风控口径保持一致。
+
+    优先用交易所口径的 ``notional``，其次用 ``initial_margin × leverage``
+    反推，两者都缺失时才退回 ``volume × 价格``。
+
+    ``volume`` 是「张数」，必须再乘合约面值 ``contract_size`` 才是名义金额；
+    只有最后一步拿不到面值，是明确的降级路径，调用方应尽量提供前两个字段。
+    """
+    notional = _decimal_or_none(item.get("notional"))
+    if notional is not None and notional > 0:
+        return abs(notional)
+    initial_margin = _decimal_or_none(item.get("initial_margin"))
+    leverage = _decimal_or_none(item.get("leverage"))
+    if initial_margin is not None and initial_margin > 0 and leverage is not None and leverage > 0:
+        return abs(initial_margin * leverage)
+    volume = _decimal_or_none(item.get("volume")) or Decimal("0")
+    price = _decimal_or_none(item.get("mark_price") or item.get("entry_price")) or Decimal("0")
+    contract_size = _decimal_or_none(item.get("contract_size"))
+    if contract_size is not None and contract_size > 0:
+        return abs(volume * price * contract_size)
+    return abs(volume * price)
+
+
 def _margin_limits_context(
     risk_config: Mapping[str, Any],
     positions: list[dict[str, Any]],
@@ -1182,11 +1201,12 @@ def _margin_limits_context(
         symbol = str(item.get("symbol") or "").strip().upper()
         if scoped and symbol not in scoped:
             continue
-        volume = _decimal_or_none(item.get("volume")) or Decimal("0")
-        price = _decimal_or_none(item.get("mark_price") or item.get("entry_price")) or Decimal("0")
-        existing_by_symbol[symbol] = existing_by_symbol.get(symbol, Decimal("0")) + abs(
-            volume * price
-        )
+        # 必须按名义金额累加：volume 是张数，直接乘价格会漏掉合约面值，
+        # 在 BTC/ETH 这类 contract_size < 1 的币种上把已有持仓放大上百倍，
+        # 使剩余仓位额度变成负数、每一档保证金上限都被算成 0。
+        existing_by_symbol[symbol] = existing_by_symbol.get(
+            symbol, Decimal("0")
+        ) + _position_notional(item)
     available = _decimal_or_none(account.get("available")) if account else None
     if available is not None and available <= 0:
         # 账户快照未刷新时后端会返回 0；上下文不据此封死额度，

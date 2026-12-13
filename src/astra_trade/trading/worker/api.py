@@ -1200,6 +1200,10 @@ def _symbol_exposure(snapshot: dict[str, Any], symbol: str) -> Decimal:
             continue
         if position.notional > 0:
             total += abs(position.notional)
+        elif position.initial_margin > 0 and position.leverage > 0:
+            # 没有交易所口径的名义金额时用保证金反推，避免退回价格乘张数
+            # ——那条路径漏了合约面值，会把 BTC/ETH 的敞口放大上百倍。
+            total += abs(position.initial_margin * Decimal(position.leverage))
         else:
             price = position.mark_price or position.entry_price
             total += abs(price * position.volume)

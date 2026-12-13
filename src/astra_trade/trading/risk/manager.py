@@ -697,9 +697,16 @@ def _adjustment_payload(request: OrderRequest, decision: RiskDecision) -> dict[s
 
 
 def _position_notional(position: PositionSnapshot) -> Decimal:
-    """估算已有持仓名义金额。"""
+    """估算已有持仓名义金额。
+
+    优先用交易所口径的 ``notional``；缺失时用 ``initial_margin × leverage``
+    反推。只有两者都没有才退回价格乘张数——那条路径忽略了合约面值，在
+    BTC/ETH 这类 ``contract_size < 1`` 的币种上会放大上百倍。
+    """
     if position.notional > 0:
         return abs(position.notional)
+    if position.initial_margin > 0 and position.leverage > 0:
+        return abs(position.initial_margin * Decimal(position.leverage))
     price = position.mark_price or position.entry_price
     return abs(price * position.volume)
 

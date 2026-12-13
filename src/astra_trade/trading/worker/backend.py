@@ -209,7 +209,12 @@ class WorkerToolBackend:
         }
 
     async def get_position(self, symbol: str | None = None) -> list[dict[str, Any]]:
-        """获取持仓。"""
+        """获取持仓。
+
+        ``notional`` 与 ``initial_margin`` 必须一并返回：调用方（例如 Agent
+        上下文）要按名义金额累计已有敞口，只给 ``volume`` 与 ``mark_price``
+        时无法还原名义金额——``volume`` 是张数，还差一个合约面值。
+        """
         positions = await self._trading.positions()
         return [
             {
@@ -221,6 +226,8 @@ class WorkerToolBackend:
                 "mark_price": str(item.mark_price),
                 "unrealized_pnl": str(item.unrealized_pnl),
                 "leverage": item.leverage,
+                "notional": str(item.notional),
+                "initial_margin": str(item.initial_margin),
             }
             for item in positions
             if symbol is None or item.symbol == symbol
@@ -1107,9 +1114,16 @@ def _grid_leverage_for(config: GridConfig) -> int:
 
 
 def _position_notional(position: PositionSnapshot) -> Decimal:
-    """估算已有持仓名义金额，与风控检查使用同一口径。"""
+    """估算已有持仓名义金额，与风控检查使用同一口径。
+
+    优先用交易所口径的 ``notional``；缺失时用 ``initial_margin × leverage``
+    反推。只有两者都没有才退回价格乘张数——那条路径忽略了合约面值，在
+    BTC/ETH 这类 ``contract_size < 1`` 的币种上会放大上百倍。
+    """
     if position.notional > 0:
         return abs(position.notional)
+    if position.initial_margin > 0 and position.leverage > 0:
+        return abs(position.initial_margin * Decimal(position.leverage))
     price = position.mark_price or position.entry_price
     return abs(price * position.volume)
 

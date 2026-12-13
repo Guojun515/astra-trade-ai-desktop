@@ -36,6 +36,7 @@ from astra_trade.agent.workflows.workflow import (
     parse_json_objects,
 )
 from astra_trade.storage.repositories.agent import AgentRepository
+from astra_trade.trading.worker.backend import WorkerToolBackend
 
 
 class FakeLlm:
@@ -727,6 +728,100 @@ async def test_agent_context_suggested_leverage_follows_max_leverage(
     assert limits["suggested_amount"] == "20.00000000"
     assert limits["max_margin_by_leverage"]["20"] == "20.00000000"
     assert limits["by_symbol"]["BTC-USDT"]["suggested_leverage"] == 20
+
+
+def test_position_notional_prefers_exchange_fields() -> None:
+    """持仓名义优先用交易所口径，退路依次是保证金反推、张数乘面值。"""
+    from astra_trade.agent.runtime.service import _position_notional
+
+    base = {"symbol": "BTC-USDT", "volume": "8", "mark_price": "47749.1", "leverage": 20}
+    # 交易所口径最可信
+    assert _position_notional({**base, "notional": "381.9928"}) == Decimal("381.9928")
+    # 没有 notional 时用 initial_margin × leverage 反推
+    assert _position_notional({**base, "initial_margin": "19.09964"}) == Decimal("381.9928")
+    # 再退一步：张数 × 价格 × 合约面值
+    assert _position_notional({**base, "contract_size": "0.001"}) == Decimal("381.9928")
+    # 一条可用字段都没有时保持旧的兜底行为，不抛异常
+    assert _position_notional(base) == Decimal("381992.8")
+    assert _position_notional({}) == Decimal("0")
+
+
+def test_margin_limits_not_zeroed_by_contract_size() -> None:
+    """有持仓时各档保证金上限不能被合约面值放大成 0。
+
+    回归 ``volume × price`` 漏乘 ``contract_size`` 的缺陷：BTC 面值是
+    0.001，漏乘会把 381.99 的名义算成 381992.8，剩余仓位额度变负，
+    于是每一档 ``max_margin_by_leverage`` 都返回 0，模型据此误判
+    「额度已耗尽」并平掉健康持仓。
+    """
+    from astra_trade.agent.runtime.service import _margin_limits_context
+
+    risk_config = {
+        "max_leverage": 20,
+        "max_order_amount": "1000",
+        "max_position_amount": "2000",
+    }
+    account = {"available": "84.90477941"}
+    position = {
+        "symbol": "BTC-USDT",
+        "position_side": "long",
+        "volume": "8",
+        "entry_price": "47745.2",
+        "mark_price": "47749.1",
+        "leverage": 20,
+        "notional": "381.9928",
+        "initial_margin": "19.09964",
+    }
+
+    limits = _margin_limits_context(risk_config, [position], account, ["BTC-USDT"])
+    caps = limits["by_symbol"]["BTC-USDT"]["max_margin_by_leverage"]
+
+    # 1/2/3/5/10 档受可用保证金约束，20 档受单笔上限 1000/20 约束
+    for level in ("1", "2", "3", "5", "10"):
+        assert caps[level] == "84.90477941", f"杠杆 {level} 档不应为 0"
+    assert caps["20"] == "50.00000000"
+    assert limits["suggested_amount"] == "50.00000000"
+
+    # 没有持仓的币种不该被这笔持仓影响
+    other = _margin_limits_context(risk_config, [position], account, ["ETH-USDT"])
+    assert other["by_symbol"]["ETH-USDT"]["max_margin_by_leverage"]["1"] == "84.90477941"
+
+
+async def test_worker_get_position_exposes_notional() -> None:
+    """Worker 后端必须把 notional / initial_margin 暴露给上层。
+
+    只返回 ``volume`` 与 ``mark_price`` 时，调用方无法还原名义金额，
+    只能退回漏乘合约面值的估算。
+    """
+    from astra_trade.trading.domain import PositionSide, PositionSnapshot
+
+    position = PositionSnapshot(
+        symbol="BTC-USDT",
+        position_side=PositionSide.LONG,
+        margin_mode="cross",
+        volume=Decimal("8"),
+        available=Decimal("8"),
+        entry_price=Decimal("47745.2"),
+        mark_price=Decimal("47749.1"),
+        unrealized_pnl=Decimal("0.3"),
+        leverage=20,
+        notional=Decimal("381.9928"),
+        initial_margin=Decimal("19.09964"),
+    )
+
+    class _Trading:
+        async def positions(self) -> list[PositionSnapshot]:
+            return [position]
+
+    backend = WorkerToolBackend.__new__(WorkerToolBackend)
+    backend._trading = _Trading()  # type: ignore[attr-defined]
+
+    items = await backend.get_position("BTC-USDT")
+
+    assert items[0]["notional"] == "381.9928"
+    assert items[0]["initial_margin"] == "19.09964"
+    assert items[0]["volume"] == "8"
+
 
 
 async def test_agent_service_rejects_preflight_before_create(
