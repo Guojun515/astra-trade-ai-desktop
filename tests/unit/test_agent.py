@@ -464,15 +464,16 @@ async def test_calculate_grid_tool_does_not_duplicate_symbol() -> None:
 
 
 def test_calculate_grid_tool_schema_exposes_grid_params() -> None:
-    """网格工具要把区间参数暴露给模型，且只把 symbol 设为必填。
+    """网格工具要把区间参数暴露给模型，并要求显式给出每格张数。
 
     早期 schema 只声明 symbol，而后台计算需要上下限，导致模型每次调用
-    该工具都失败，只能退化成 hold。
+    该工具都失败，只能退化成 hold。现在 quantity_per_grid 也是必填：
+    不填时后台会静默按 1 张落库，网格单笔名义只占风控预算的零头。
     """
     registry = build_tool_registry(FakeBackend())  # type: ignore[arg-type]
     spec = next(item for item in registry.specs() if item["name"] == "calculate_grid")
 
-    assert spec["parameters"]["required"] == ["symbol"]
+    assert spec["parameters"]["required"] == ["symbol", "quantity_per_grid"]
     properties = spec["parameters"]["properties"]
     assert {
         "grid_mode",
@@ -483,6 +484,7 @@ def test_calculate_grid_tool_schema_exposes_grid_params() -> None:
         "stop_atr_multiplier",
     } <= set(properties)
     assert "band_source" in spec["description"]
+    assert "suggested_quantity_per_grid" in spec["description"]
 
 
 def test_scope_from_status_extracts_primary_account() -> None:
@@ -1193,6 +1195,115 @@ async def test_agent_limits_grid_quantity_to_risk_limits(
     assert payload["grid_quantity_limited"] is True
     assert Decimal(payload["grid_quantity_requested"]) == Decimal("3")
     assert Decimal(payload["grid_quantity_effective"]) == Decimal("2")
+
+
+async def test_agent_raises_grid_quantity_up_to_risk_limits(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """模型给 1 张时，按上限上调到风控允许的张数，而不是长期只占预算零头。"""
+    backend = FakeBackend()
+
+    async def risk_config() -> dict[str, object]:
+        return {"max_order_amount": "1000", "max_position_amount": "5000"}
+
+    async def calculate_grid(symbol: str, **params: Any) -> dict[str, object]:
+        return {
+            "symbol": symbol,
+            "level_notional": "15",
+            "max_exposure": "75",
+            "leverage": 3,
+            "contract_size": "0.001",
+        }
+
+    async def account_info() -> dict[str, object]:
+        return {"equity": "1000", "available": "1000"}
+
+    backend.get_risk_config = risk_config  # type: ignore[method-assign]
+    backend.calculate_grid = calculate_grid  # type: ignore[method-assign]
+    backend.get_account_info = account_info  # type: ignore[method-assign]
+    registry = build_tool_registry(backend)  # type: ignore[arg-type]
+    llm = FakeLlm(
+        [
+            json.dumps(
+                {
+                    "action": "create_grid",
+                    "symbol": "BTC-USDT",
+                    "grid_mode": "NEUTRAL",
+                    "lower_price": 90000,
+                    "upper_price": 100000,
+                    "grid_count": 10,
+                    "quantity_per_grid": 1,
+                    "reason": "震荡",
+                    "confidence": 0.7,
+                }
+            )
+        ]
+    )
+    repository = AgentRepository(session_factory)
+    service = AgentService(repository, backend, AgentWorkflow(llm, registry))  # type: ignore[arg-type]
+
+    result = await service.run_cycle(["BTC-USDT"])
+
+    assert result.executed is True
+    # 单笔上限 1000 / 15 = 66.7，仓位上限 5000 / 75 = 66.7，
+    # 保证金 1000×3 / 75 = 40，最小者为 40 张。
+    assert backend.created[0]["quantity_per_grid"] == pytest.approx(40.0)
+    decisions = await repository.list_decisions()
+    payload = decisions[0]["decision"]
+    assert payload["grid_quantity_limited"] is True
+    assert Decimal(payload["grid_quantity_requested"]) == Decimal("1")
+    assert Decimal(payload["grid_quantity_effective"]) == Decimal("40")
+
+
+async def test_agent_caps_grid_quantity_raise(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """上调每格张数有硬上限，避免单格张数被推到离谱量级。"""
+    backend = FakeBackend()
+
+    async def risk_config() -> dict[str, object]:
+        return {"max_order_amount": "1000000", "max_position_amount": "10000000"}
+
+    async def calculate_grid(symbol: str, **params: Any) -> dict[str, object]:
+        return {
+            "symbol": symbol,
+            "level_notional": "1",
+            "max_exposure": "5",
+            "leverage": 3,
+            "contract_size": "0.001",
+        }
+
+    async def account_info() -> dict[str, object]:
+        return {"equity": "10000000", "available": "10000000"}
+
+    backend.get_risk_config = risk_config  # type: ignore[method-assign]
+    backend.calculate_grid = calculate_grid  # type: ignore[method-assign]
+    backend.get_account_info = account_info  # type: ignore[method-assign]
+    registry = build_tool_registry(backend)  # type: ignore[arg-type]
+    llm = FakeLlm(
+        [
+            json.dumps(
+                {
+                    "action": "create_grid",
+                    "symbol": "BTC-USDT",
+                    "grid_mode": "NEUTRAL",
+                    "lower_price": 90000,
+                    "upper_price": 100000,
+                    "grid_count": 10,
+                    "quantity_per_grid": 1,
+                    "reason": "震荡",
+                    "confidence": 0.7,
+                }
+            )
+        ]
+    )
+    repository = AgentRepository(session_factory)
+    service = AgentService(repository, backend, AgentWorkflow(llm, registry))  # type: ignore[arg-type]
+
+    await service.run_cycle(["BTC-USDT"])
+
+    # 各项上限允许数百万张，但硬上限把建议值收敛到 10000 张。
+    assert backend.created[0]["quantity_per_grid"] == pytest.approx(10000.0)
 
 
 class ReverseBackend(FakeBackend):

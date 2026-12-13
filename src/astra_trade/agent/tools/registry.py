@@ -331,7 +331,9 @@ def build_tool_registry(
         ToolDefinition(
             "calculate_grid",
             "按网格区间计算上下限、格数、间距、每格方向与整体止损，并返回合约面值与价格步长；"
-            "只传 symbol 时返回按当前价 ± N×ATR 的建议区间（band_source=derived）。",
+            "只传 symbol 时返回按当前价 ± N×ATR 的建议区间（band_source=derived）。"
+            "另返回 suggested_quantity_per_grid：按单笔上限与仓位上限反算的每格建议张数，"
+            "可直接作为 create_grid 的 quantity_per_grid。",
             calculate_grid,
             schema=_calculate_grid_schema(),
         )
@@ -404,7 +406,13 @@ def _symbol_schema(*, required: bool = True) -> dict[str, Any]:
 
 
 def _calculate_grid_schema() -> dict[str, Any]:
-    """生成 calculate_grid 参数 schema；网格区间参数均可选，缺失时后台按行情给出建议值。"""
+    """生成 calculate_grid 参数 schema。
+
+    区间参数均可选，缺失时后台按行情给出建议值；但 ``quantity_per_grid`` 必填，
+    因为历史上模型总是不传，后台只能静默按 1 张计算，导致网格规模远小于
+    风控允许的上限。必填后模型必须先用 ``suggested_quantity_per_grid``
+    反算，再显式传入。
+    """
     schema = _symbol_schema()
     schema["properties"].update(
         {
@@ -416,6 +424,7 @@ def _calculate_grid_schema() -> dict[str, Any]:
             "stop_atr_multiplier": {"type": "number", "exclusiveMinimum": 0, "maximum": 20},
         }
     )
+    schema["required"] = ["symbol", "quantity_per_grid"]
     return schema
 
 

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import replace
-from decimal import Decimal
+from decimal import ROUND_DOWN, Decimal
 from typing import Any
 
 import structlog
@@ -54,6 +54,9 @@ logger = structlog.get_logger(__name__)
 # 行情断流导致预检拒绝时，提示模型的重试间隔；与 hub 的 REST 兜底节流同档。
 _PREFLIGHT_RETRY_AFTER_MS = 5_000
 
+# 反算每格建议张数时用的单位计划预算：只取「每张」的名义量，先给足避免被拒。
+_UNIT_PLAN_BUDGET = Decimal("1000000000")
+
 
 def _decimal(value: Any, default: Decimal | None = None) -> Decimal:
     """把参数转换为 Decimal。"""
@@ -96,6 +99,38 @@ def _suggest_grid_band(
     if upper <= price or upper <= lower:
         upper = round_to_tick(price + distance, price_tick, up=True)
     return lower, upper
+
+
+def _suggest_grid_quantity(
+    *,
+    max_order_amount: Decimal,
+    max_position_amount: Decimal,
+    unit_level_notional: Decimal,
+    unit_exposure: Decimal,
+) -> Decimal:
+    """按单笔上限与仓位上限反算每格建议张数。
+
+    网格每格的张数相同，所以「最贵挂单名义金额」和「单侧最大敞口」都与张数
+    成正比：用每格 1 张时的值做单位量，两个上限分别除以单位量就是允许的
+    最大张数，取较小值向下取整即为建议值。
+
+    Args:
+        max_order_amount: 单笔名义金额上限（USDT）。
+        max_position_amount: 单策略/单交易对持仓名义金额上限（USDT）。
+        unit_level_notional: 每格 1 张时最贵挂单的名义金额。
+        unit_exposure: 每格 1 张时的单侧最大敞口。
+
+    Returns:
+        建议每格张数，至少 1 张；单位量缺失时退化为 1 张。
+    """
+    caps: list[Decimal] = []
+    if unit_level_notional > 0:
+        caps.append(max_order_amount / unit_level_notional)
+    if unit_exposure > 0:
+        caps.append(max_position_amount / unit_exposure)
+    if not caps:
+        return Decimal("1")
+    return max(min(caps).to_integral_value(rounding=ROUND_DOWN), Decimal("1"))
 
 
 class WorkerToolBackend:
@@ -550,6 +585,10 @@ class WorkerToolBackend:
         此时按当前价±N×ATR 给出建议区间，而不是报「缺少数字参数」，
         否则该工具对模型永远失败。返回体中的 ``band_source`` 用于区分
         区间是调用方指定的还是后台推导的。
+
+        同时返回 ``suggested_quantity_per_grid``：按单笔上限与仓位上限
+        反算出的每格建议张数。历史缺陷是缺省按 1 张落库，网格单笔名义
+        远低于风控允许值，模型也无从得知该填多少。
         """
         risk_config = await self._risk.config_for(symbol)
         rule = await self._contract_rule(symbol)
@@ -579,20 +618,49 @@ class WorkerToolBackend:
         else:
             lower_price, upper_price = requested_lower, requested_upper
             band_source = "requested"
-        config = GridConfig(
-            grid_mode=GridMode(str(params.get("grid_mode") or "NEUTRAL").upper()),
+        contract_size = _contract_value(
+            rule, "contract_size", _decimal(params.get("contract_size"), Decimal("1"))
+        )
+        grid_mode = GridMode(str(params.get("grid_mode") or "NEUTRAL").upper())
+        grid_count = int(params.get("grid_count") or 10)
+        max_position_amount = _decimal(
+            params.get("max_position_amount"), risk_config.max_position_amount
+        )
+        # 每格张数按调用方传值（缺省 1 张）计算，保持既有返回语义；
+        # 建议张数另用「1 张」的单位计划反算，两者互不干扰。
+        unit_config = GridConfig(
+            grid_mode=grid_mode,
             lower_price=lower_price,
             upper_price=upper_price,
-            grid_count=int(params.get("grid_count") or 10),
-            quantity_per_grid=_decimal(params.get("quantity_per_grid"), Decimal("1")),
-            contract_size=_contract_value(
-                rule, "contract_size", _decimal(params.get("contract_size"), Decimal("1"))
-            ),
+            grid_count=grid_count,
+            quantity_per_grid=Decimal("1"),
+            contract_size=contract_size,
             price_tick=price_tick,
             stop_atr_multiplier=stop_atr_multiplier,
-            max_position_amount=_decimal(
-                params.get("max_position_amount"), risk_config.max_position_amount
+            # 单位计划只用来取「每张」的名义量，预算给足，避免反算阶段先被拒。
+            max_position_amount=_UNIT_PLAN_BUDGET,
+        )
+        unit_plan = calculate_grid(unit_config, reference_price=price, atr=atr)
+        suggested_quantity = _suggest_grid_quantity(
+            max_order_amount=risk_config.max_order_amount,
+            # 调用方给的预算只能更严，不能越过账户风控上限。
+            max_position_amount=min(max_position_amount, risk_config.max_position_amount),
+            unit_level_notional=max(
+                (abs(level.price * level.volume * contract_size) for level in unit_plan.levels),
+                default=Decimal("0"),
             ),
+            unit_exposure=unit_plan.max_exposure,
+        )
+        config = GridConfig(
+            grid_mode=grid_mode,
+            lower_price=lower_price,
+            upper_price=upper_price,
+            grid_count=grid_count,
+            quantity_per_grid=_decimal(params.get("quantity_per_grid"), Decimal("1")),
+            contract_size=contract_size,
+            price_tick=price_tick,
+            stop_atr_multiplier=stop_atr_multiplier,
+            max_position_amount=max_position_amount,
         )
         plan = calculate_grid(config, reference_price=price, atr=atr)
         leverage = await self._leverage_rate(symbol, _grid_leverage_for(config))
@@ -608,6 +676,8 @@ class WorkerToolBackend:
             "upper_price": str(config.upper_price),
             "grid_count": config.grid_count,
             "quantity_per_grid": str(config.quantity_per_grid),
+            "suggested_quantity_per_grid": str(suggested_quantity),
+            "max_order_amount": str(risk_config.max_order_amount),
             "band_source": band_source,
             "spacing": str(plan.spacing),
             "overall_stop_price": str(plan.overall_stop_price),

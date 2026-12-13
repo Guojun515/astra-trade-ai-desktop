@@ -655,6 +655,28 @@ async def test_worker_calculate_grid_derives_band_without_prices(
     assert requested["grid_count"] == 5
 
 
+async def test_worker_calculate_grid_suggests_quantity_from_risk_limits(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """反算建议张数：单笔上限与仓位上限取较小值，避免永远只挂 1 张。
+
+    价格 100、ATR 5、默认 2×ATR ⇒ 区间 90~110、10 格、面值 1。
+    单侧 5 格敞口 ≈ 5×100 = 500，单笔最贵 ≈ 110；风控 1000 / 5000。
+    单笔上限允许 1000/110 = 9.09 张，仓位上限允许 5000/500 = 10 张，
+    取较小者向下取整 ⇒ 9 张。
+    """
+    strategies, trading_repo, risk, trading, market = await build_services(session_factory)
+    backend = _worker_backend(market, risk, trading, strategies, trading_repo)
+
+    preview = await backend.calculate_grid("BTC-USDT")
+
+    assert preview["suggested_quantity_per_grid"] == "9"
+    assert Decimal(preview["max_order_amount"]) == Decimal("1000")
+    # 建议值不能把计划撑爆：按建议张数重算仍在仓位上限内。
+    applied = await backend.calculate_grid("BTC-USDT", quantity_per_grid="9")
+    assert Decimal(applied["max_exposure"]) <= Decimal("5000")
+
+
 async def test_worker_calculate_grid_needs_valid_atr_for_band(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:

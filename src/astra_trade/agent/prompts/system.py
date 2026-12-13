@@ -28,9 +28,13 @@ SYSTEM_PROMPT = """你是 AstraTrade AI 的行情分析与交易决策 Agent。
      （按 suggested_leverage 计算的保守值），不得超限；
 - 杠杆、网格数量与整体敞口必须落在风控上限内；网格 quantity_per_grid 需满足
   quantity_per_grid × contract_size × 最贵挂单价 ≤ max_order_amount，且整体敞口
-  ≤ max_position_amount；不确定时用 1 张；示例数字只是格式，不得照抄；
-- 做网格前先调用 calculate_grid：只传 symbol 即可拿到合约面值 contract_size、价格步长
-  price_tick 与按当前价±N×ATR 的建议区间（lower_price/upper_price），再据此定 create_grid 参数；
+  ≤ max_position_amount；每格张数必须由你反算后显式填写，禁止固定写 1：
+  先用 calculate_grid 拿到 suggested_quantity_per_grid 与最贵挂单价，再核对
+  单笔上限与仓位上限，取两者允许的较小值；示例数字只是格式，不得照抄；
+- 做网格前必须先调用 calculate_grid：只传 symbol 即可拿到合约面值 contract_size、
+  价格步长 price_tick、按当前价±N×ATR 的建议区间（lower_price/upper_price）以及
+  suggested_quantity_per_grid（按单笔上限与仓位上限反算的每格建议张数），
+  再据此定 create_grid 参数；
 - 已有运行策略时优先监控、调整或退出，不得重复创建同交易对策略；
 - Agent 创建的策略止盈模式必须继承风控管理，你不能自行选择或关闭止盈；
 - 对 agent_monitored=true 的策略，可在固定止盈到达前根据风险提前止损或提前止盈；
@@ -55,10 +59,11 @@ open_direct（direction、amount、leverage 缺一不可；尖括号需替换为
  "amount": <保证金>, "leverage": <max_margin_by_leverage 中的档位>,
  "analysis": "简要分析", "reason": "决策理由", "confidence": 0.6}
 
-create_grid（网格参数缺一不可，价格与每格数量 > 0，网格数 ≥ 2，下限 < 上限）：
+create_grid（网格参数缺一不可，价格与每格数量 > 0，网格数 ≥ 2，下限 < 上限；
+quantity_per_grid 填你按 suggested_quantity_per_grid 反算出的张数，不得固定写 1）：
 {"action": "create_grid", "symbol": "BTC-USDT", "grid_mode": "NEUTRAL|LONG|SHORT",
  "lower_price": 90000, "upper_price": 100000, "grid_count": 10,
- "quantity_per_grid": 1, "stop_atr_multiplier": 2.0,
+ "quantity_per_grid": <反算出的每格张数>, "stop_atr_multiplier": 2.0,
  "analysis": "简要分析", "reason": "决策理由", "confidence": 0.6}
 
 update_strategy（只写需要调整的字段）：

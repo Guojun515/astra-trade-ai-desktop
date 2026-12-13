@@ -869,11 +869,15 @@ class AgentService:
     async def _limit_grid_quantity(
         self, params: dict[str, object], decision: AgentDecision
     ) -> tuple[Decimal, Decimal] | None:
-        """按单笔/仓位/保证金上限收敛网格每格数量，返回 ``(原始, 生效)``。
+        """按单笔/仓位/保证金上限校正网格每格数量，返回 ``(原始, 生效)``。
 
         网格预检校验两件事：最贵一层的名义金额 ≤ 单笔上限，整体敞口
         ≤ 仓位上限与可用保证金。这里先用 ``calculate_grid`` 预估计划，
-        再按最小比例同时下调 ``quantity_per_grid``。
+        再按最小比例校正 ``quantity_per_grid``。
+
+        比例来自各项上限除以当前名义量，因此两个方向都成立：模型给多了就
+        下调，给少了（历史缺陷是永远给 1 张）就上调到上限允许的张数，让
+        网格单笔名义真正落在风控预算内，而不是长期只占预算的零头。
         """
         if decision.action is not AgentAction.CREATE_GRID:
             return None
@@ -922,7 +926,8 @@ class AgentService:
         if not level_notional or level_notional <= 0 or not max_exposure or max_exposure <= 0:
             return None
         scale = max_order / level_notional
-        if max_position is not None and max_position > 0:
+        position_known = max_position is not None and max_position > 0
+        if position_known:
             remaining = max_position - await self._symbol_notional(symbol_key)
             if remaining <= 0:
                 return None
@@ -931,22 +936,34 @@ class AgentService:
         available = (
             _decimal_or_none(account.get("available")) if isinstance(account, Mapping) else None
         )
-        if available is not None and available > 0 and leverage > 0:
+        margin_known = available is not None and available > 0 and leverage > 0
+        if margin_known:
             scale = min(scale, available * leverage / max_exposure)
         if scale >= 1:
+            # 上调只在仓位与保证金上限都拿到时才做：只有单笔上限约束时，
+            # 把张数放大到「单笔上限」会让整体敞口失去约束。
+            if not (position_known and margin_known):
+                return requested, requested
+            target = min(requested * scale, _GRID_MAX_QUANTITY)
+        else:
+            target = requested * scale
+        adjusted = target.to_integral_value(rounding=ROUND_DOWN)
+        if adjusted == requested:
             return requested, requested
-        adjusted = (requested * scale).to_integral_value(rounding=ROUND_DOWN)
         if adjusted < 1:
             # 上限凑不出 1 张时不能收敛，交给预检拒绝并记录原因。
             return None
         params["quantity_per_grid"] = float(adjusted)
-        logger.warning(
-            "agent.grid_quantity_limited",
-            symbol=symbol_key,
-            requested=str(requested),
-            quantity=str(adjusted),
-            max_order_amount=str(max_order),
-        )
+        fields = {
+            "symbol": symbol_key,
+            "requested": str(requested),
+            "quantity": str(adjusted),
+            "max_order_amount": str(max_order),
+        }
+        if adjusted > requested:
+            logger.info("agent.grid_quantity_raised", **fields)
+        else:
+            logger.warning("agent.grid_quantity_limited", **fields)
         return requested, adjusted
 
     async def _symbol_notional(self, symbol: str) -> Decimal:
@@ -1001,6 +1018,8 @@ _ACTIVE_STRATEGY_STATUSES = frozenset({"running", "starting", "stopping", "pause
 # 仅用于让 calculate_grid 预估完整计划，不参与风控；真实预算由预检校验。
 _GRID_PLAN_BUDGET = Decimal("1000000000")
 _GRID_DEFAULT_LEVERAGE = Decimal("3")
+# 上调每格张数时的硬上限，避免单格张数被推到离谱量级。
+_GRID_MAX_QUANTITY = Decimal("10000")
 
 
 def _agent_idempotency_key(prefix: str, execution_id: str, decision_id: str) -> str:
