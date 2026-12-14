@@ -1,4 +1,4 @@
-"""DeepSeek / OpenAI 兼容聊天客户端。
+﻿"""OpenAI 协议聊天客户端。
 
 只依赖 httpx，不强制安装 LangChain 才能做连接测试；
 LangGraph 工作流在具备依赖时使用，否则退化为确定性线性工作流。
@@ -61,7 +61,7 @@ def describe_http_error(status: int, body: str) -> str:
     else:
         hint = "请求被拒绝，请检查模型参数"
     suffix = f"（{detail}）" if detail else ""
-    return f"DeepSeek HTTP {status} {hint}{suffix}"
+    return f"LLM HTTP {status} {hint}{suffix}"
 
 
 def _error_detail(body: str) -> str:
@@ -138,8 +138,8 @@ class LlmClient(Protocol):
         ...
 
 
-class DeepSeekClient:
-    """DeepSeek OpenAI 兼容客户端。"""
+class OpenAIClient:
+    """OpenAI Chat Completions 协议客户端。"""
 
     def __init__(
         self,
@@ -192,7 +192,7 @@ class DeepSeekClient:
             LlmInvalidResponse: 响应缺少 choices；或正文为空且未允许空正文。
         """
         if not self.api_key:
-            raise LlmUnavailable("未配置 DeepSeek API Key")
+            raise LlmUnavailable("未配置 API Key")
         payload: dict[str, Any] = {
             "model": self.model,
             "messages": list(messages),
@@ -219,7 +219,7 @@ class DeepSeekClient:
                         headers={"Authorization": f"Bearer {self.api_key}"},
                     )
         except httpx.HTTPError as exc:
-            raise LlmUnavailable(f"DeepSeek 请求失败: {exc}") from exc
+            raise LlmUnavailable(f"LLM 请求失败: {exc}") from exc
         latency_ms = int((time.perf_counter() - started) * 1000)
         if response.status_code >= 400:
             # 完整响应体只进日志：网关上常带 attempts/uid/账号名等内部诊断，
@@ -235,16 +235,16 @@ class DeepSeekClient:
         try:
             data = response.json()
         except ValueError as exc:
-            raise LlmInvalidResponse("DeepSeek 返回非 JSON 响应") from exc
+            raise LlmInvalidResponse("LLM 返回非 JSON 响应") from exc
         choices = data.get("choices") if isinstance(data, dict) else None
         if not isinstance(choices, list) or not choices:
-            raise LlmInvalidResponse("DeepSeek 响应缺少 choices")
+            raise LlmInvalidResponse("LLM 响应缺少 choices")
         message = choices[0].get("message") if isinstance(choices[0], dict) else None
         content = message.get("content") if isinstance(message, dict) else None
         if not isinstance(content, str) or not content.strip():
             # 推理模型可能把预算全部用在 reasoning 上，正文为空；探测场景放行。
             if not allow_empty:
-                raise LlmInvalidResponse("DeepSeek 响应缺少 content")
+                raise LlmInvalidResponse("LLM 响应缺少 content")
             content = content if isinstance(content, str) else ""
         usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
         return ModelResponse(
@@ -266,7 +266,7 @@ class DeepSeekClient:
 
 
 __all__ = [
-    "DeepSeekClient",
+    "OpenAIClient",
     "LlmClient",
     "LlmError",
     "LlmInvalidResponse",

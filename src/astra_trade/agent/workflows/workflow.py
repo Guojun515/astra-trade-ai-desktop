@@ -1,4 +1,4 @@
-"""Agent 工作流：行情上下文 → 分析 → 工具调用 → 结构化决策。
+﻿"""Agent 工作流：行情上下文 → 分析 → 工具调用 → 结构化决策。
 
 LangGraph 为可选依赖。安装时使用 StateGraph 组织循环；未安装时退化为
 等价的线性状态机，保证核心交易能力不依赖 AI 依赖是否齐全。
@@ -23,7 +23,7 @@ from astra_trade.agent.config import (
     TASK_TOOL_CALL,
 )
 from astra_trade.agent.contracts import AgentContext, AgentDecision, format_decision_error
-from astra_trade.agent.deepseek import LlmClient, LlmError, LlmInvalidResponse, ModelResponse
+from astra_trade.agent.client import LlmClient, LlmError, LlmInvalidResponse, ModelResponse
 from astra_trade.agent.prompts import REVERSE_PROBE_PROMPT, SYSTEM_PROMPT, context_prompt
 from astra_trade.agent.router import LlmRouter
 from astra_trade.agent.tools.registry import ToolError, ToolRegistry

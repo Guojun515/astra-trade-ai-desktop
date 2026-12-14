@@ -1,4 +1,4 @@
-"""Supervisor 业务数据代理 API 测试。"""
+﻿"""Supervisor 业务数据代理 API 测试。"""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import httpx
 from fastapi.testclient import TestClient
 from test_supervisor_api import FakeManager
 
-from astra_trade.agent.deepseek import LlmUnavailable, ModelResponse
+from astra_trade.agent.client import LlmUnavailable, ModelResponse
 from astra_trade.supervisor.api import create_app
 from astra_trade.trading.account.config import ExchangeAccountConfig, ExchangeConfig
 

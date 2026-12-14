@@ -1,4 +1,4 @@
-"""按任务选择模型的 LLM 路由器。
+﻿"""按任务选择模型的 LLM 路由器。
 
 一个供应商可以提供多个模型，不同任务可以绑定不同模型；未绑定的任务回退到
 默认模型。路由器同时携带模型级采样参数，调用方只需按任务发起请求。
@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 
-from astra_trade.agent.deepseek import LlmClient, LlmUnavailable, ModelResponse
+from astra_trade.agent.client import LlmClient, LlmUnavailable, ModelResponse
 
 
 @dataclass(frozen=True, slots=True)

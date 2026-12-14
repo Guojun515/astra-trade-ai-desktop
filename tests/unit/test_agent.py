@@ -1,4 +1,4 @@
-"""Agent schema、工作流、服务与 DeepSeek 客户端测试。"""
+﻿"""Agent schema、工作流、服务与 DeepSeek 客户端测试。"""
 
 from __future__ import annotations
 
@@ -19,8 +19,8 @@ from astra_trade.agent.contracts import (
     AgentDecision,
     format_decision_error,
 )
-from astra_trade.agent.deepseek import (
-    DeepSeekClient,
+from astra_trade.agent.client import (
+    OpenAIClient,
     LlmInvalidResponse,
     LlmUnavailable,
     ModelResponse,
@@ -1001,7 +1001,7 @@ async def test_deepseek_client_parses_response() -> None:
         )
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-        deepseek = DeepSeekClient("key", client=client)
+        deepseek = OpenAIClient("key", client=client)
         response = await deepseek.complete([{"role": "user", "content": "hi"}])
 
     assert response.content == '{"ok": true}'
@@ -1012,7 +1012,7 @@ async def test_deepseek_client_parses_response() -> None:
 async def test_deepseek_client_requires_key() -> None:
     """验证缺少 Key 时明确失败。"""
     with pytest.raises(LlmUnavailable):
-        await DeepSeekClient("").complete([{"role": "user", "content": "hi"}])
+        await OpenAIClient("").complete([{"role": "user", "content": "hi"}])
 
 
 async def test_deepseek_client_accepts_empty_content_when_probing() -> None:
@@ -1039,7 +1039,7 @@ async def test_deepseek_client_accepts_empty_content_when_probing() -> None:
         )
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-        deepseek = DeepSeekClient("key", client=client)
+        deepseek = OpenAIClient("key", client=client)
         # 真实分析场景拿不到正文就该失败，不能被探测开关放宽。
         with pytest.raises(LlmInvalidResponse):
             await deepseek.complete([{"role": "user", "content": "ping"}], max_tokens=32)
@@ -1060,7 +1060,7 @@ async def test_deepseek_client_http_error() -> None:
         return httpx.Response(500, text="boom")
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-        deepseek = DeepSeekClient("key", client=client)
+        deepseek = OpenAIClient("key", client=client)
         with pytest.raises(LlmUnavailable):
             await deepseek.complete([{"role": "user", "content": "hi"}])
 
@@ -1076,7 +1076,7 @@ async def test_deepseek_client_http_error_is_readable() -> None:
         return httpx.Response(400, text=body)
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-        deepseek = DeepSeekClient("key", client=client)
+        deepseek = OpenAIClient("key", client=client)
         with pytest.raises(LlmUnavailable) as excinfo:
             await deepseek.complete([{"role": "user", "content": "hi"}])
 
@@ -1091,7 +1091,7 @@ async def test_deepseek_client_http_error_is_readable() -> None:
 
 def test_describe_http_error_keeps_short_detail() -> None:
     """验证可读的错误说明会被保留并限制长度。"""
-    from astra_trade.agent.deepseek import describe_http_error
+    from astra_trade.agent.client import describe_http_error
 
     readable = describe_http_error(404, '{"error":{"message":"model not found"}}')
     assert "HTTP 404" in readable

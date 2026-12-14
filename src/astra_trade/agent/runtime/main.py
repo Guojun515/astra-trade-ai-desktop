@@ -1,7 +1,7 @@
-"""Agent Runtime 进程入口。
+﻿"""Agent Runtime 进程入口。
 
 职责（Phase 8 完善）：
-1. 运行 DeepSeek + LangGraph 分析工作流；
+1. 运行 LLM + LangGraph 分析工作流；
 2. 通过 MCP 工具读取行情、账户、持仓并生成策略；
 3. 所有交易动作提交给 Trading Worker，绝不直连交易所。
 

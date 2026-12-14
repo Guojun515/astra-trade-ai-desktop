@@ -1,4 +1,4 @@
-"""Supervisor 本地 HTTP / WebSocket API。
+﻿"""Supervisor 本地 HTTP / WebSocket API。
 
 安全约定：
 - ``/api/health`` 不校验令牌，仅用于存活探测；
@@ -41,7 +41,7 @@ from astra_trade.agent.config import (
     AIModelConfig,
     AIProviderConfig,
 )
-from astra_trade.agent.deepseek import LlmError
+from astra_trade.agent.client import LlmError
 from astra_trade.agent.factory import UnsupportedProviderError, create_llm_client
 from astra_trade.common.config import get_settings
 from astra_trade.common.contracts import (
