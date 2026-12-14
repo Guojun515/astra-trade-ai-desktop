@@ -8,9 +8,9 @@ import json
 from decimal import Decimal
 from typing import Any
 
-from astra_trade.exchange.htx.transport.auth import ws_auth_payload
-from astra_trade.exchange.htx.transport.config import HtxConfig
-from astra_trade.exchange.htx.transport.ws import (
+from astra_trade.libs.exchange.htx.transport.auth import ws_auth_payload
+from astra_trade.libs.exchange.htx.transport.config import HtxConfig
+from astra_trade.libs.exchange.htx.transport.ws import (
     HtxWebSocketClient,
     decode_payload,
     depth_topic,
@@ -463,7 +463,7 @@ async def test_trade_detail_subscription_and_parse() -> None:
 
 async def test_trade_detail_not_swallowed_by_ticker_branch() -> None:
     """验证 trade.detail 不会被 .detail 的 ticker 分支误解析。"""
-    from astra_trade.exchange.htx.transport.ws import _parse_public_message
+    from astra_trade.libs.exchange.htx.transport.ws import _parse_public_message
 
     payload = {
         "ch": "market.BTC-USDT.trade.detail",
@@ -513,8 +513,8 @@ async def test_unsubscribe_sends_unsub_and_updates_resubscribe_set() -> None:
 
 async def test_invalid_depth_step_rejected() -> None:
     """验证非法深度档位被拒绝。"""
-    from astra_trade.exchange.htx.transport.errors import HtxProtocolError
-    from astra_trade.exchange.htx.transport.ws import depth_topic
+    from astra_trade.libs.exchange.htx.transport.errors import HtxProtocolError
+    from astra_trade.libs.exchange.htx.transport.ws import depth_topic
 
     try:
         depth_topic("BTC-USDT", "step99")

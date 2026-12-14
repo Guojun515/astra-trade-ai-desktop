@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from astra_trade.supervisor.restart import (
+from astra_trade.apps.supervisor.restart import (
     RestartPolicy,
     compute_restart_delay,
     should_give_up,

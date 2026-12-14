@@ -6,22 +6,16 @@ from decimal import Decimal
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from astra_trade.common.time import utc_now_ms
-from astra_trade.market.in_memory import InMemoryMarketData
-from astra_trade.storage.repositories.risk import RiskRepository
-from astra_trade.storage.repositories.strategy import StrategyRepository
-from astra_trade.storage.repositories.trading import TradingRepository
-from astra_trade.strategy.grid.calculator import calculate_grid, margin_requirement
-from astra_trade.strategy.grid.engine import GridStrategyEngine
-from astra_trade.strategy.grid.port import EngineGridPort, GridOrderRef
-from astra_trade.strategy.models import (
+from astra_trade.libs.common.time import utc_now_ms
+from astra_trade.libs.domain.risk import RiskConfig
+from astra_trade.libs.domain.strategy import (
     GridConfig,
     GridMode,
     StrategyDefinition,
     StrategyMode,
     StrategyStatus,
 )
-from astra_trade.trading.domain import (
+from astra_trade.libs.domain.trading import (
     OrderRequest,
     OrderSide,
     OrderSnapshot,
@@ -31,8 +25,14 @@ from astra_trade.trading.domain import (
     PositionSnapshot,
     TimeInForce,
 )
-from astra_trade.trading.risk.config import RiskConfig
-from astra_trade.trading.risk.manager import RiskManager
+from astra_trade.libs.market.in_memory import InMemoryMarketData
+from astra_trade.libs.storage.repositories.risk import RiskRepository
+from astra_trade.libs.storage.repositories.strategy import StrategyRepository
+from astra_trade.libs.storage.repositories.trading import TradingRepository
+from astra_trade.libs.strategy.grid.calculator import calculate_grid, margin_requirement
+from astra_trade.libs.strategy.grid.engine import GridStrategyEngine
+from astra_trade.libs.strategy.grid.port import EngineGridPort, GridOrderRef
+from astra_trade.libs.trading.risk.manager import RiskManager
 
 
 def grid_config(mode: GridMode = GridMode.NEUTRAL) -> GridConfig:

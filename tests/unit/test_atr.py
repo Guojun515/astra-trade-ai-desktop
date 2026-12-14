@@ -6,8 +6,8 @@ from decimal import Decimal
 
 import pytest
 
-from astra_trade.exchange.models import Kline
-from astra_trade.market.indicators.atr import (
+from astra_trade.libs.exchange.models import Kline
+from astra_trade.libs.market.indicators.atr import (
     AtrError,
     calculate_atr,
     calculate_atr_result,

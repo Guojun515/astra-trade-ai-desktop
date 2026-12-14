@@ -11,7 +11,7 @@ from urllib.parse import quote, urlencode
 
 import pytest
 
-from astra_trade.exchange.htx.transport.auth import (
+from astra_trade.libs.exchange.htx.transport.auth import (
     encode_params,
     redact_auth_params,
     sign,
@@ -20,7 +20,7 @@ from astra_trade.exchange.htx.transport.auth import (
     utc_timestamp,
     ws_auth_payload,
 )
-from astra_trade.exchange.htx.transport.errors import HtxConfigError
+from astra_trade.libs.exchange.htx.transport.errors import HtxConfigError
 
 
 def independent_signature(

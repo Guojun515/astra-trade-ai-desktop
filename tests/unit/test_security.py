@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from astra_trade.common.security import redact_mapping, redact_secret
+from astra_trade.libs.common.security import redact_mapping, redact_secret
 
 
 def test_redact_secret() -> None:

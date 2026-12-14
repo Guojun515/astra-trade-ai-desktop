@@ -9,17 +9,17 @@ import pytest
 from fakes import FakeMarketData
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from astra_trade.common.security.secrets import SecretBox, generate_fernet_key
-from astra_trade.exchange.simulated.adapter import SimulatedTradingAdapter
-from astra_trade.storage.repositories.exchange import ExchangeRepository
-from astra_trade.trading.domain import (
+from astra_trade.libs.common.security.secrets import SecretBox, generate_fernet_key
+from astra_trade.libs.domain.errors import AdapterRejectedError
+from astra_trade.libs.domain.trading import (
     OrderRequest,
     OrderSide,
     OrderStatus,
     OrderType,
     PositionSide,
 )
-from astra_trade.trading.errors import AdapterRejectedError
+from astra_trade.libs.exchange.simulated.adapter import SimulatedTradingAdapter
+from astra_trade.libs.storage.repositories.exchange import ExchangeRepository
 
 SYMBOL = "BTC-USDT"
 

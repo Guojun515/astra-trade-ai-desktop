@@ -5,7 +5,7 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-from astra_trade.storage.backup import backup_database, restore_database
+from astra_trade.libs.storage.backup import backup_database, restore_database
 
 
 def test_backup_and_restore(tmp_path: Path) -> None:

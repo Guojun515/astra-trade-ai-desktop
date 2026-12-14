@@ -6,7 +6,8 @@ from collections.abc import Callable, Sequence
 from decimal import Decimal
 from typing import Any
 
-from astra_trade.trading.domain import (
+from astra_trade.libs.domain.errors import AdapterRejectedError, AdapterUnavailableError
+from astra_trade.libs.domain.trading import (
     AccountSnapshot,
     CancelOutcome,
     ExchangeOrder,
@@ -14,7 +15,6 @@ from astra_trade.trading.domain import (
     OrderStatus,
     PositionSnapshot,
 )
-from astra_trade.trading.errors import AdapterRejectedError, AdapterUnavailableError
 
 
 class FakeMarketData:

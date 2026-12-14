@@ -8,7 +8,7 @@
 
 from __future__ import annotations
 
-from astra_trade.launcher.main import main
+from astra_trade.apps.launcher.main import main
 
 if __name__ == "__main__":
     # 把 main() 的返回值转换为进程退出码，便于脚本或父进程判断启动结果。

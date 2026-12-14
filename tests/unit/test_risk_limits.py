@@ -4,8 +4,7 @@ from __future__ import annotations
 
 from decimal import Decimal
 
-from astra_trade.trading.risk.config import RiskConfig
-from astra_trade.trading.risk.limits import amount_text, margin_cap, margins_by_leverage
+from astra_trade.libs.domain.risk import RiskConfig, amount_text, margin_cap, margins_by_leverage
 
 
 def _config(**overrides: object) -> RiskConfig:

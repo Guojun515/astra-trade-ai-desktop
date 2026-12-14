@@ -1,4 +1,4 @@
-﻿"""Agent schema、工作流、服务与 DeepSeek 客户端测试。"""
+"""Agent schema、工作流、服务与 DeepSeek 客户端测试。"""
 
 from __future__ import annotations
 
@@ -13,28 +13,28 @@ import pytest
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from astra_trade.agent.contracts.context import AgentContext
-from astra_trade.agent.contracts.decision import (
+from astra_trade.apps.agent.contracts.context import AgentContext
+from astra_trade.apps.agent.contracts.decision import (
     AgentAction,
     AgentDecision,
     format_decision_error,
 )
-from astra_trade.agent.llm.errors import LlmInvalidResponse, LlmUnavailable
-from astra_trade.agent.llm.model_response import ModelResponse
-from astra_trade.agent.llm.openai_client import OpenAIClient
-from astra_trade.agent.llm.router import LlmRouter, TaskRoute
-from astra_trade.agent.runtime.service import AgentService
-from astra_trade.agent.tools import build_tool_registry
-from astra_trade.agent.tools.backend import ToolError
-from astra_trade.agent.workflow import (
+from astra_trade.apps.agent.runtime.service import AgentService
+from astra_trade.apps.agent.tools import build_tool_registry
+from astra_trade.libs.common.tools import ToolError
+from astra_trade.apps.agent.workflow import (
     AgentWorkflow,
     WorkflowError,
     WorkflowResult,
     parse_json_object,
     parse_json_objects,
 )
-from astra_trade.storage.repositories.agent import AgentRepository
-from astra_trade.trading.worker.backend import WorkerToolBackend
+from astra_trade.apps.worker.backend import WorkerToolBackend
+from astra_trade.libs.llm.errors import LlmInvalidResponse, LlmUnavailable
+from astra_trade.libs.llm.model_response import ModelResponse
+from astra_trade.libs.llm.openai_client import OpenAIClient
+from astra_trade.libs.llm.router import LlmRouter, TaskRoute
+from astra_trade.libs.storage.repositories.agent import AgentRepository
 
 
 class FakeLlm:
@@ -488,7 +488,7 @@ def test_calculate_grid_tool_schema_exposes_grid_params() -> None:
 
 def test_scope_from_status_extracts_primary_account() -> None:
     """Worker 状态摘要能还原主账户归属（交易所编号 + 账户名）。"""
-    from astra_trade.agent.tools.remote import _scope_from_status
+    from astra_trade.apps.agent.tools.remote import _scope_from_status
 
     scope = _scope_from_status(
         {
@@ -730,7 +730,7 @@ async def test_agent_context_suggested_leverage_follows_max_leverage(
 
 def test_position_notional_prefers_exchange_fields() -> None:
     """持仓名义优先用交易所口径，退路依次是保证金反推、张数乘面值。"""
-    from astra_trade.agent.runtime.limits import _position_notional
+    from astra_trade.apps.agent.runtime.limits import _position_notional
 
     base = {"symbol": "BTC-USDT", "volume": "8", "mark_price": "47749.1", "leverage": 20}
     # 交易所口径最可信
@@ -752,7 +752,7 @@ def test_margin_limits_not_zeroed_by_contract_size() -> None:
     于是每一档 ``max_margin_by_leverage`` 都返回 0，模型据此误判
     「额度已耗尽」并平掉健康持仓。
     """
-    from astra_trade.agent.runtime.limits import _margin_limits_context
+    from astra_trade.apps.agent.runtime.limits import _margin_limits_context
 
     risk_config = {
         "max_leverage": 20,
@@ -791,7 +791,7 @@ async def test_worker_get_position_exposes_notional() -> None:
     只返回 ``volume`` 与 ``mark_price`` 时，调用方无法还原名义金额，
     只能退回漏乘合约面值的估算。
     """
-    from astra_trade.trading.domain import PositionSide, PositionSnapshot
+    from astra_trade.libs.domain.trading import PositionSide, PositionSnapshot
 
     position = PositionSnapshot(
         symbol="BTC-USDT",
@@ -819,7 +819,6 @@ async def test_worker_get_position_exposes_notional() -> None:
     assert items[0]["notional"] == "381.9928"
     assert items[0]["initial_margin"] == "19.09964"
     assert items[0]["volume"] == "8"
-
 
 
 async def test_agent_service_rejects_preflight_before_create(
@@ -1089,7 +1088,7 @@ async def test_deepseek_client_http_error_is_readable() -> None:
 
 def test_describe_http_error_keeps_short_detail() -> None:
     """验证可读的错误说明会被保留并限制长度。"""
-    from astra_trade.agent.llm.http_errors import describe_http_error
+    from astra_trade.libs.llm.http_errors import describe_http_error
 
     readable = describe_http_error(404, '{"error":{"message":"model not found"}}')
     assert "HTTP 404" in readable
@@ -2097,8 +2096,8 @@ async def test_token_summary_nests_per_model_subtotals_in_period_buckets(
     assert day_models[0]["calls"] == 2
     assert day_models[1]["total_tokens"] == 50
     month_models = summary["monthly"][0]["models"]
-    assert sum(item["total_tokens"] for item in month_models) == (
-        summary["daily"][0]["total_tokens"]
+    assert (
+        sum(item["total_tokens"] for item in month_models) == (summary["daily"][0]["total_tokens"])
     )
     assert summary["total"]["total_tokens"] == 205
     assert [item["model_id"] for item in summary["models"]] == ["model_1", "model_2"]
@@ -2133,11 +2132,11 @@ async def test_agent_runtime_allows_manual_run_when_auto_schedule_disabled(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """自动调度关闭但模型可用时，后台不启动周期循环，手动 run_once 仍可执行。"""
-    import astra_trade.agent.runtime.agent_runtime as runtime_api
-    from astra_trade.agent.config.agent import AgentRuntimeConfig
-    from astra_trade.agent.runtime.agent_runtime import AgentRuntime
-    from astra_trade.common.security.secrets import SecretBox, generate_fernet_key
-    from astra_trade.storage.repositories.ai import AIProviderRepository
+    import astra_trade.apps.agent.runtime.agent_runtime as runtime_api
+    from astra_trade.apps.agent.runtime.agent_runtime import AgentRuntime
+    from astra_trade.libs.common.security.secrets import SecretBox, generate_fernet_key
+    from astra_trade.libs.domain.agent import AgentRuntimeConfig
+    from astra_trade.libs.storage.repositories.ai import AIProviderRepository
 
     class _RemoteBackendStub(FakeBackend):
         """适配 AgentRuntime 构造参数的工具后端替身。"""
@@ -2208,9 +2207,11 @@ async def test_agent_runtime_start_reconciles_stale_executions(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """启动对账：遗留的 running 僵尸运行在 start 时被标记为 failed。"""
-    from astra_trade.agent.runtime.agent_runtime import AgentRuntime
+    from astra_trade.apps.agent.runtime.agent_runtime import AgentRuntime
 
-    monkeypatch.setattr("astra_trade.agent.runtime.agent_runtime.get_sessionmaker", lambda: session_factory)
+    monkeypatch.setattr(
+        "astra_trade.apps.agent.runtime.agent_runtime.get_sessionmaker", lambda: session_factory
+    )
     repository = AgentRepository(session_factory)
     stale_id = await repository.start_execution(model="")
     finished_id = await repository.start_execution(model="deepseek-chat")
@@ -2230,7 +2231,7 @@ async def test_list_decisions_cursor_pagination_and_filters(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     """验证决策列表游标分页（含同时间戳 id 消歧）与多维筛选。"""
-    from astra_trade.storage.models.agent import AgentDecision
+    from astra_trade.libs.storage.models.agent import AgentDecision
 
     repository = AgentRepository(session_factory)
     async with session_factory() as session:
@@ -2373,7 +2374,7 @@ async def test_workflow_backfills_symbol_from_context_strategy() -> None:
 
 async def test_workflow_retries_truncated_strategy_decision_with_larger_max_tokens() -> None:
     """策略决策阶段因 max_tokens 截断 JSON 时，自动提高上限并纠偏重试。"""
-    from astra_trade.agent.config.models import TASK_STRATEGY_DECISION, TASK_TOOL_CALL
+    from astra_trade.libs.llm.tasks import TASK_STRATEGY_DECISION, TASK_TOOL_CALL
 
     class RecordingLlm:
         def __init__(self, model: str, responses: Sequence[ModelResponse]) -> None:

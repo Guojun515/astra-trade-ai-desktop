@@ -7,18 +7,18 @@ from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any
 
-from astra_trade.common.time import utc_now_ms
-from astra_trade.exchange.htx.transport.ws import HtxWsMessage
-from astra_trade.exchange.models import (
+from astra_trade.apps.worker.runtime import TradingWorkerRuntime
+from astra_trade.libs.common.time import utc_now_ms
+from astra_trade.libs.exchange.htx.transport.ws import HtxWsMessage
+from astra_trade.libs.exchange.models import (
     DepthLevel,
     Kline,
     MarketDepth,
     MarketTrade,
     Ticker,
 )
-from astra_trade.market.freshness import MarketFreshnessGuard
-from astra_trade.market.stream import TRADE_BUFFER_LIMIT, MarketInterestRouter, MarketStreamHub
-from astra_trade.trading.worker.runtime import TradingWorkerRuntime
+from astra_trade.libs.market.freshness import MarketFreshnessGuard
+from astra_trade.libs.market.stream import TRADE_BUFFER_LIMIT, MarketInterestRouter, MarketStreamHub
 
 
 class FakeStreamClient:
@@ -515,7 +515,7 @@ def test_worker_ws_market_without_hub() -> None:
     """验证假运行时（无行情总线）时 /ws/market 返回断开状态并关闭。"""
     from fastapi.testclient import TestClient
 
-    from astra_trade.trading.worker.api import create_worker_app
+    from astra_trade.apps.worker.api import create_worker_app
 
     class MinimalRuntime:
         market = None

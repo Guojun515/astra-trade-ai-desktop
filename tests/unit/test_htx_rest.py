@@ -14,8 +14,8 @@ from urllib.parse import quote, urlencode
 import httpx
 import pytest
 
-from astra_trade.exchange.htx.transport.config import HtxConfig
-from astra_trade.exchange.htx.transport.errors import (
+from astra_trade.libs.exchange.htx.transport.config import HtxConfig
+from astra_trade.libs.exchange.htx.transport.errors import (
     HtxAuthError,
     HtxPermissionError,
     HtxProtocolError,
@@ -24,9 +24,9 @@ from astra_trade.exchange.htx.transport.errors import (
     HtxTransportError,
     HtxValidationError,
 )
-from astra_trade.exchange.htx.transport.rate_limit import HtxRateLimiter
-from astra_trade.exchange.htx.transport.rest import HtxRestClient, normalize_kline_period
-from astra_trade.exchange.htx.transport.symbols import HtxContract
+from astra_trade.libs.exchange.htx.transport.rate_limit import HtxRateLimiter
+from astra_trade.libs.exchange.htx.transport.rest import HtxRestClient, normalize_kline_period
+from astra_trade.libs.exchange.htx.transport.symbols import HtxContract
 
 Handler = Callable[[httpx.Request], httpx.Response]
 

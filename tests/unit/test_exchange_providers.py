@@ -9,13 +9,16 @@ import pytest
 from fakes import FakeMarketData
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from astra_trade.common.config import Settings
-from astra_trade.exchange.htx.market import HtxMarketProvider
-from astra_trade.exchange.htx.trading.perp import HtxPerpAdapter
-from astra_trade.exchange.htx.trading.provider import HtxLiveTradingSession
-from astra_trade.exchange.hub import ExchangeMarketHub
-from astra_trade.exchange.market import ExchangeMarket, backfill_limit
-from astra_trade.exchange.providers import (
+from astra_trade.apps.worker.accounts import AccountRuntime
+from astra_trade.libs.common.config import Settings
+from astra_trade.libs.domain.account import ExchangeAccountConfig, ExchangeConfig
+from astra_trade.libs.domain.trading import OrderRequest, OrderSide, OrderStatus, OrderType
+from astra_trade.libs.exchange.htx.market import HtxMarketProvider
+from astra_trade.libs.exchange.htx.trading.perp import HtxPerpAdapter
+from astra_trade.libs.exchange.htx.trading.provider import HtxLiveTradingSession
+from astra_trade.libs.exchange.hub import ExchangeMarketHub
+from astra_trade.libs.exchange.market import ExchangeMarket, backfill_limit
+from astra_trade.libs.exchange.providers import (
     DEMO_MODE,
     LIVE_MODE,
     ExchangeProviderRegistry,
@@ -23,14 +26,11 @@ from astra_trade.exchange.providers import (
     UnsupportedExchangeError,
     default_provider_registry,
 )
-from astra_trade.exchange.simulated import (
+from astra_trade.libs.exchange.simulated import (
     SimulatedTradingProvider,
     SimulatedTradingSession,
 )
-from astra_trade.exchange.simulated.adapter import SimulatedTradingAdapter
-from astra_trade.trading.account.config import ExchangeAccountConfig, ExchangeConfig
-from astra_trade.trading.domain import OrderRequest, OrderSide, OrderStatus, OrderType
-from astra_trade.trading.worker.accounts import AccountRuntime
+from astra_trade.libs.exchange.simulated.adapter import SimulatedTradingAdapter
 
 SYMBOL = "BTC-USDT"
 

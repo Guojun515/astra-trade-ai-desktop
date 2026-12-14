@@ -7,17 +7,8 @@ from decimal import Decimal
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from astra_trade.storage.repositories.risk import RiskRepository
-from astra_trade.trading.domain import (
-    AccountSnapshot,
-    OrderRequest,
-    OrderSide,
-    OrderType,
-    PositionSide,
-    PositionSnapshot,
-)
-from astra_trade.trading.errors import RiskRejectedError
-from astra_trade.trading.risk.config import (
+from astra_trade.libs.domain.errors import RiskRejectedError
+from astra_trade.libs.domain.risk import (
     ProtectionSource,
     ProtectionStatus,
     RiskConfig,
@@ -25,7 +16,16 @@ from astra_trade.trading.risk.config import (
     RiskRecordType,
     TakeProfitMode,
 )
-from astra_trade.trading.risk.manager import RiskManager, StopLossMonitor
+from astra_trade.libs.domain.trading import (
+    AccountSnapshot,
+    OrderRequest,
+    OrderSide,
+    OrderType,
+    PositionSide,
+    PositionSnapshot,
+)
+from astra_trade.libs.storage.repositories.risk import RiskRepository
+from astra_trade.libs.trading.risk.manager import RiskManager, StopLossMonitor
 
 
 def open_request(**overrides: object) -> OrderRequest:

@@ -6,7 +6,7 @@ import os
 
 from fastapi.testclient import TestClient
 
-from astra_trade.common.ipc.health import create_health_app
+from astra_trade.libs.common.ipc.health import create_health_app
 
 
 def test_health_requires_token() -> None:

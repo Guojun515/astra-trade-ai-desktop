@@ -6,7 +6,8 @@ from decimal import Decimal
 
 import pytest
 
-from astra_trade.trading.domain import (
+from astra_trade.libs.domain.errors import InvalidOrderTransition
+from astra_trade.libs.domain.trading import (
     OrderRequest,
     OrderSide,
     OrderStatus,
@@ -16,7 +17,6 @@ from astra_trade.trading.domain import (
     can_transition,
     ensure_transition,
 )
-from astra_trade.trading.errors import InvalidOrderTransition
 
 
 def test_market_order_rejects_price() -> None:

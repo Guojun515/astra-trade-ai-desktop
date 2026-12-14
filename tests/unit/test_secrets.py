@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from astra_trade.common.security.secrets import SecretBox, SecretError, mask_secret
+from astra_trade.libs.common.security.secrets import SecretBox, SecretError, mask_secret
 
 
 def test_secret_box_roundtrip(tmp_path: Path) -> None:

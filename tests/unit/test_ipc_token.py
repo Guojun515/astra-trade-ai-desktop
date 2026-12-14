@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from astra_trade.common.ipc.token import delete_token, ensure_token, read_token
+from astra_trade.libs.common.ipc.token import delete_token, ensure_token, read_token
 
 
 def test_ensure_token_is_stable(tmp_path: Path) -> None:

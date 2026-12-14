@@ -8,8 +8,8 @@ from typing import Any
 
 from fastapi.testclient import TestClient
 
-from astra_trade.trading.domain import FillSnapshot, OrderSide, PositionSide, PositionSnapshot
-from astra_trade.trading.worker.api import create_worker_app
+from astra_trade.apps.worker.api import create_worker_app
+from astra_trade.libs.domain.trading import FillSnapshot, OrderSide, PositionSide, PositionSnapshot
 
 TOKEN = "test-token"
 HEADERS = {"X-Astra-Token": TOKEN}
@@ -82,7 +82,7 @@ class FakeKlineStore:
 
 def _patch_shrink(monkeypatch: Any) -> None:
     """把 SQLite 收缩替成空操作，避免单元测试真的连库。"""
-    import astra_trade.storage.db as db_module
+    import astra_trade.libs.storage.db as db_module
 
     async def noop() -> None:
         return None

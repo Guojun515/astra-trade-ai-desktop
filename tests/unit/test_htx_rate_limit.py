@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from astra_trade.exchange.htx.transport.config import HtxConfig
-from astra_trade.exchange.htx.transport.rate_limit import (
+from astra_trade.libs.exchange.htx.transport.config import HtxConfig
+from astra_trade.libs.exchange.htx.transport.rate_limit import (
     AsyncRateLimiter,
     DisabledRateLimiter,
     HtxRateLimiter,
