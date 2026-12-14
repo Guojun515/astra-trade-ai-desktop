@@ -54,6 +54,7 @@ class AgentRepository:
         latency_ms: int = 0,
         prompt_hash: str = "",
         prompt_versions_json: str = "[]",
+        sentiment_refs_json: str = "[]",
     ) -> None:
         """更新运行记录状态。"""
         async with self._session_factory() as session:
@@ -73,6 +74,8 @@ class AgentRepository:
                 row.prompt_hash = prompt_hash
             if prompt_versions_json and prompt_versions_json != "[]":
                 row.prompt_versions_json = prompt_versions_json
+            if sentiment_refs_json and sentiment_refs_json != "[]":
+                row.sentiment_refs_json = sentiment_refs_json
             row.finished_at_ms = utc_now_ms()
             await session.commit()
 

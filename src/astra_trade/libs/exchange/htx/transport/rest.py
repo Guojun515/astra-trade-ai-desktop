@@ -641,6 +641,39 @@ class HtxRestClient:
         data = as_mapping(payload.get("data"))
         return {str(key): as_text(value) for key, value in data.items()}
 
+    async def get_elite_account_ratio(self, symbol: str, period: str = "60min") -> dict[str, str]:
+        """获取精英账户多空比（按账户数）。"""
+        return await self._get_elite_ratio(
+            "/linear-swap-api/v1/swap_elite_account_ratio",
+            symbol=symbol,
+            period=period,
+        )
+
+    async def get_elite_position_ratio(self, symbol: str, period: str = "60min") -> dict[str, str]:
+        """获取精英持仓多空比（按持仓量）。"""
+        return await self._get_elite_ratio(
+            "/linear-swap-api/v1/swap_elite_position_ratio",
+            symbol=symbol,
+            period=period,
+        )
+
+    async def _get_elite_ratio(
+        self, path: str, *, symbol: str, period: str = "60min"
+    ) -> dict[str, str]:
+        """查询 HTX 公开精英多空比接口并返回最新一条数据。"""
+        payload = await self._request_json(
+            "GET",
+            path,
+            params={"contract_code": symbol, "period": period},
+            kind="public",
+        )
+        data = as_mapping(payload.get("data"))
+        items = as_sequence(data.get("list") or payload.get("data"))
+        if not items:
+            raise HtxProtocolError(f"HTX 精英多空比接口返回空数据: {symbol}")
+        latest = as_mapping(items[-1])
+        return {str(key): as_text(value) for key, value in latest.items()}
+
     async def get_price_limit(self, symbol: str) -> tuple[Decimal, Decimal]:
         """获取当前价格上下限。
 

@@ -58,4 +58,31 @@ class MarketKline(Base):
     source: Mapped[str] = mapped_column(String(16), default="ws")  # ws / rest
 
 
-__all__ = ["MarketKline"]
+class MarketDerivativeMetric(Base):
+    """HTX 衍生品情绪指标采样（资金费率 / 持仓量 / 精英多空比）。"""
+
+    __tablename__ = "market_derivative_metric"
+    __table_args__ = (
+        UniqueConstraint(
+            "exchange_id",
+            "symbol",
+            "metric",
+            "period",
+            "ts_ms",
+            name="uq_market_derivative_metric_key",
+        ),
+        Index("ix_market_derivative_metric_lookup", "exchange_id", "symbol", "metric", "ts_ms"),
+    )
+
+    id: Mapped[int] = mapped_column(
+        BigInteger().with_variant(Integer, "sqlite"), primary_key=True, autoincrement=True
+    )
+    exchange_id: Mapped[int] = mapped_column(Integer, default=0)
+    symbol: Mapped[str] = mapped_column(String(64))
+    metric: Mapped[str] = mapped_column(String(32))
+    period: Mapped[str] = mapped_column(String(16), default="5m")
+    value_text: Mapped[str] = mapped_column(String(64), default="0")
+    ts_ms: Mapped[int] = mapped_column(BigInteger)
+
+
+__all__ = ["MarketDerivativeMetric", "MarketKline"]

@@ -1057,6 +1057,24 @@ def create_worker_app(
             raise HTTPException(status_code=502, detail=f"行情获取失败: {exc}") from exc
         return {"ticker": ticker, "klines": klines.get("items", [])}
 
+    @app.get("/api/market/derivatives", dependencies=[Depends(require_token)])
+    async def market_derivatives(
+        symbol: str = Query(default="BTC-USDT"),
+        metric: str | None = Query(default=None),
+        limit: int = Query(default=200, ge=1, le=2000),
+    ) -> dict[str, Any]:
+        """查询衍生品情绪汇总与可选指标历史序列。"""
+        exchange_id = runtime.primary.config.exchange_id
+        summary = await runtime.derivative_repository.summarize_symbol(
+            symbol, exchange_id=exchange_id
+        )
+        if metric:
+            series = await runtime.derivative_repository.list_series(
+                symbol, metric, exchange_id=exchange_id, limit=limit
+            )
+            return {"summary": summary, "series": series}
+        return {"summary": summary}
+
     @app.get("/api/tools", dependencies=[Depends(require_token)])
     async def list_tools(account: str | None = Query(default=None)) -> dict[str, Any]:
         """返回 Worker 提供的工具规格目录（供 Agent 动态发现与 UI 展示）。"""

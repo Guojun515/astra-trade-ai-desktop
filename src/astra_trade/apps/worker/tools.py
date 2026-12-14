@@ -57,6 +57,10 @@ class WorkerToolHostBackend(Protocol):
         """计算网格参数。"""
         ...
 
+    async def get_derivatives_sentiment(self, symbol: str) -> dict[str, Any]:
+        """获取衍生品情绪指标（资金费率、持仓量、精英多空比及 30 天分位）。"""
+        ...
+
     async def create_strategy(self, params: Mapping[str, Any]) -> dict[str, Any]:
         """创建策略。"""
         ...
@@ -132,6 +136,10 @@ def build_worker_tool_registry(
         symbol = str(args.get("symbol") or "BTC-USDT")
         params = {key: value for key, value in args.items() if key != "symbol"}
         return await backend.calculate_grid(symbol, **params)
+
+    async def get_derivatives_sentiment(args: Mapping[str, Any]) -> dict[str, Any]:
+        symbol = str(args.get("symbol") or "BTC-USDT")
+        return await backend.get_derivatives_sentiment(symbol)
 
     async def create_strategy(args: Mapping[str, Any]) -> dict[str, Any]:
         mode = AgentTradeMode.normalize(args.get("mode") or AgentTradeMode.DIRECT.value)
@@ -267,6 +275,15 @@ def build_worker_tool_registry(
             "可直接作为 create_grid 的 quantity_per_grid。",
             calculate_grid,
             schema=_calculate_grid_schema(),
+        )
+    )
+    registry.register(
+        ToolDefinition(
+            "get_derivatives_sentiment",
+            "获取指定交易对的 HTX 衍生品情绪指标（资金费率、持仓量 OI、精英账户/持仓多空比、"
+            "24 小时变化及 30 天历史分位）。",
+            get_derivatives_sentiment,
+            schema=_symbol_schema(),
         )
     )
     registry.register(

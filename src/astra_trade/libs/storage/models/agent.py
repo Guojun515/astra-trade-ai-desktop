@@ -24,6 +24,7 @@ class AgentExecution(Base):
     error: Mapped[str] = mapped_column(Text, default="")
     prompt_hash: Mapped[str] = mapped_column(String(32), default="")
     prompt_versions_json: Mapped[str] = mapped_column(Text, default="[]")
+    sentiment_refs_json: Mapped[str] = mapped_column(Text, default="[]")
     started_at_ms: Mapped[int] = mapped_column(BigInteger, default=utc_now_ms)
     finished_at_ms: Mapped[int] = mapped_column(BigInteger, default=utc_now_ms)
 

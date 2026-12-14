@@ -69,6 +69,22 @@ class HtxMarketData:
             for item in items
         ]
 
+    async def funding_rate(self, symbol: str) -> Decimal:
+        """获取当前资金费率。"""
+        return await self._client.get_funding_rate(symbol)
+
+    async def open_interest(self, symbol: str) -> dict[str, str]:
+        """获取当前未平仓量。"""
+        return await self._client.get_open_interest(symbol)
+
+    async def elite_account_ratio(self, symbol: str, period: str = "60min") -> dict[str, str]:
+        """获取精英账户多空比。"""
+        return await self._client.get_elite_account_ratio(symbol, period)
+
+    async def elite_position_ratio(self, symbol: str, period: str = "60min") -> dict[str, str]:
+        """获取精英持仓多空比。"""
+        return await self._client.get_elite_position_ratio(symbol, period)
+
 
 def _ticker_dict(ticker: Ticker) -> dict[str, object]:
     """把行情模型转换为 JSON 友好的字典。"""

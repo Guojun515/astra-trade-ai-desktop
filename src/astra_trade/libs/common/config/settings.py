@@ -53,7 +53,8 @@ class Settings(BaseSettings):
     # ---------- 数据与数据库配置 ----------
     data_dir: Path = Field(default_factory=default_data_dir)  # 数据根目录
     logs_dir: Path = Field(default_factory=default_logs_dir)  # 日志根目录
-    database_filename: str = "astra_trade.db"  # SQLite 文件名
+    database_filename: str = "astra_trade.db"  # 主库 SQLite 文件名
+    intel_database_filename: str = "intel.db"  # 独立舆情 SQLite 文件名
     sql_echo: bool = False  # 是否打印 SQLAlchemy 生成的 SQL
     # 本地凭证加密密钥；为空时使用 data/.secret.key 自动生成的本地密钥。
     secret_key: str = ""
@@ -118,6 +119,16 @@ class Settings(BaseSettings):
         """SQLAlchemy 异步使用的数据库连接串。"""
         # SQLite 使用 POSIX 风格路径，兼容 Windows 盘符。
         return f"sqlite+aiosqlite:///{self.database_path.as_posix()}"
+
+    @property
+    def intel_database_path(self) -> Path:
+        """独立舆情库 SQLite 完整路径。"""
+        return self.data_dir / self.intel_database_filename
+
+    @property
+    def intel_database_url(self) -> str:
+        """独立舆情库异步 SQLite 连接串。"""
+        return f"sqlite+aiosqlite:///{self.intel_database_path.as_posix()}"
 
     @property
     def supervisor_url(self) -> str:

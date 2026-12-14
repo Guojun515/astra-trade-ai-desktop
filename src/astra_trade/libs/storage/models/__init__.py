@@ -19,8 +19,9 @@ from astra_trade.libs.storage.models.exchange import (
     ExchangeCashFlow,
     ExchangeInfo,
 )
-from astra_trade.libs.storage.models.market import MarketKline
+from astra_trade.libs.storage.models.market import MarketDerivativeMetric, MarketKline
 from astra_trade.libs.storage.models.risk import RiskConfigRow, RiskRecord, RiskSymbolOverride
+from astra_trade.libs.storage.models.sentiment import SentimentSource
 from astra_trade.libs.storage.models.strategy import (
     StrategyDirectConfig,
     StrategyExecution,
@@ -52,10 +53,12 @@ __all__ = [
     "ExchangeAccount",
     "ExchangeCashFlow",
     "ExchangeInfo",
+    "MarketDerivativeMetric",
     "MarketKline",
     "RiskConfigRow",
     "RiskRecord",
     "RiskSymbolOverride",
+    "SentimentSource",
     "StrategyDirectConfig",
     "StrategyExecution",
     "StrategyGridConfig",

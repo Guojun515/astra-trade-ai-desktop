@@ -39,6 +39,7 @@ from astra_trade.libs.domain.trading import (
     PositionSide,
     PositionSnapshot,
 )
+from astra_trade.libs.storage.repositories.derivative import DerivativeRepository
 from astra_trade.libs.storage.repositories.leverage import LeverageRepository
 from astra_trade.libs.storage.repositories.strategy import StrategyRepository
 from astra_trade.libs.storage.repositories.trading import TradingRepository
@@ -150,6 +151,7 @@ class WorkerToolBackend:
         trading_repository: TradingRepository,
         risk: RiskManager,
         leverage: LeverageRepository | None = None,
+        derivative_repository: DerivativeRepository | None = None,
         exchange_id: int = 0,
         account_id: int = 0,
     ) -> None:
@@ -163,6 +165,7 @@ class WorkerToolBackend:
             trading_repository: 交易仓储。
             risk: 风控管理器。
             leverage: 账户-合约杠杆配置；策略杠杆以它为准。
+            derivative_repository: 衍生品情绪指标仓储。
             exchange_id: 新建策略归属的交易所 ID，用于账户隔离。
             account_id: 新建策略归属的账户 ID；仓储按账户过滤时缺了它就查不到。
         """
@@ -173,6 +176,7 @@ class WorkerToolBackend:
         self._trading_repository = trading_repository
         self._risk = risk
         self._leverage = leverage
+        self._derivative_repository = derivative_repository
         self._exchange_id = exchange_id
         self._account_id = account_id
 
@@ -188,6 +192,23 @@ class WorkerToolBackend:
             data = await self._market.ticker(symbol)
             return dict(data)
         return {"symbol": symbol, "last_price": str(await self._market.price(symbol))}
+
+    async def get_derivatives_sentiment(self, symbol: str) -> dict[str, Any]:
+        """获取指定交易对的 HTX 衍生品情绪指标、24h 变化与 30 天历史分位。"""
+        if self._derivative_repository is None:
+            return {
+                "symbol": symbol,
+                "funding_rate": None,
+                "open_interest": None,
+                "elite_account_ls": None,
+                "elite_position_ls": None,
+                "changes_24h": {},
+                "percentiles_30d": {},
+                "updated_at_ms": 0,
+            }
+        return await self._derivative_repository.summarize_symbol(
+            symbol, exchange_id=self._exchange_id
+        )
 
     async def get_kline(self, symbol: str, timeframe: str, limit: int) -> list[dict[str, Any]]:
         """获取 K 线。"""

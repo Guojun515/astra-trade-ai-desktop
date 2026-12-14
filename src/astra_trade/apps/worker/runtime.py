@@ -19,6 +19,7 @@ from astra_trade.apps.worker.accounts import (
     UnsupportedExchangeError,
     placeholder_account_config,
 )
+from astra_trade.apps.worker.derivatives import DerivativeCollector
 from astra_trade.apps.worker.tools import build_worker_tool_registry
 from astra_trade.libs.common.tools import ToolRegistry
 from astra_trade.apps.worker.backend import WorkerToolBackend
@@ -33,6 +34,7 @@ from astra_trade.libs.market.store import KlineStore
 from astra_trade.libs.market.stream import MarketStreamHub
 from astra_trade.libs.storage.repositories.agent import AgentRepository
 from astra_trade.libs.storage.repositories.ai import AgentConfigRepository, AIProviderRepository
+from astra_trade.libs.storage.repositories.derivative import DerivativeRepository
 from astra_trade.libs.storage.repositories.exchange import ExchangeRepository
 from astra_trade.libs.storage.repositories.market import MarketKlineRepository
 
@@ -72,6 +74,11 @@ class TradingWorkerRuntime:
         self._market_interest_lock = asyncio.Lock()
         self.kline_repository = MarketKlineRepository(session_factory)
         self.kline_store = KlineStore(self.kline_repository, self._backfill_klines)
+        self.derivative_repository = DerivativeRepository(session_factory)
+        self.derivative_collector = DerivativeCollector(
+            self.derivative_repository,
+            lambda: self.market,
+        )
         self.primary = AccountRuntime(
             session_factory,
             self.settings,
@@ -82,6 +89,7 @@ class TradingWorkerRuntime:
         self._install_primary(self.primary)
         self.tools: ToolRegistry = self._build_tools()
         self._cycle_task: asyncio.Task[None] | None = None
+        self._derivative_task: asyncio.Task[None] | None = None
         self._stop_event = asyncio.Event()
         self._ready = False
 
@@ -128,16 +136,25 @@ class TradingWorkerRuntime:
         if self.settings.market_stream_enabled:
             self.market_hub.start()
         self._cycle_task = asyncio.create_task(self._bootstrap_and_run())
+        self._derivative_task = asyncio.create_task(
+            self.derivative_collector.run_loop(
+                self._stop_event,
+                symbols_provider=lambda: list(self.primary.config.exchange.symbols),
+                exchange_id_provider=lambda: self.primary.config.exchange_id,
+            )
+        )
 
     async def stop(self) -> None:
         """停止周期任务。"""
         self._stop_event.set()
-        if self._cycle_task is not None:
-            self._cycle_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await self._cycle_task
-            self._cycle_task = None
-            self._ready = False
+        for task_attr in ("_cycle_task", "_derivative_task"):
+            task = getattr(self, task_attr, None)
+            if task is not None:
+                task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await task
+                setattr(self, task_attr, None)
+        self._ready = False
         await self.market_hub.stop()
         for runtime in self.accounts.values():
             await runtime.close()
@@ -311,6 +328,7 @@ class TradingWorkerRuntime:
                 trading_repository=target.trading_repository,
                 risk=target.risk,
                 leverage=target.leverage_repository,
+                derivative_repository=self.derivative_repository,
                 # 新建策略必须落到当前账户，否则按账户过滤的列表永远查不到。
                 exchange_id=target.config.exchange_id,
                 account_id=target.config.account_id,
