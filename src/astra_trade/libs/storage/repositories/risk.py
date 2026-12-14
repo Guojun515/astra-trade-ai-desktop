@@ -25,7 +25,6 @@ from astra_trade.libs.storage.models.risk import RiskConfigRow, RiskRecord, Risk
 
 # 币种覆盖允许的字段；其他字段（开关、杠杆）只能账户级。
 OVERRIDE_FIELDS: tuple[str, ...] = (
-    "max_order_amount",
     "max_position_amount",
     "atr_timeframe",
     "atr_period",
@@ -34,7 +33,6 @@ OVERRIDE_FIELDS: tuple[str, ...] = (
     "take_profit",
 )
 _DECIMAL_OVERRIDE_FIELDS = (
-    "max_order_amount",
     "max_position_amount",
     "atr_multiplier",
     "take_profit",
@@ -49,8 +47,8 @@ def _to_config(row: RiskConfigRow) -> RiskConfig:
         take_profit_mode = TakeProfitMode.AGENT
     return RiskConfig(
         max_leverage=row.max_leverage,
-        max_order_amount=row.max_order_amount,
         max_position_amount=row.max_position_amount,
+        max_total_position_amount=row.max_total_position_amount,
         stop_loss_enabled=row.stop_loss_enabled,
         atr_timeframe=row.atr_timeframe,
         atr_period=row.atr_period,
@@ -130,8 +128,8 @@ class RiskRepository:
                 row = RiskConfigRow(exchange_id=self.exchange_id, account_id=self.account_id)
                 session.add(row)
             row.max_leverage = config.max_leverage
-            row.max_order_amount = config.max_order_amount
             row.max_position_amount = config.max_position_amount
+            row.max_total_position_amount = config.max_total_position_amount
             row.stop_loss_enabled = config.stop_loss_enabled
             row.atr_timeframe = config.atr_timeframe
             row.atr_period = config.atr_period
@@ -183,7 +181,7 @@ class RiskRepository:
 
         Raises:
             ValueError: 交易对为空。
-            RiskConfigError: 合并后的配置非法（如单笔上限超过仓位上限）。
+            RiskConfigError: 合并后的配置非法（如单策略最大名义仓位超过总名义额度）。
         """
         normalized = str(symbol or "").strip().upper()
         if not normalized:

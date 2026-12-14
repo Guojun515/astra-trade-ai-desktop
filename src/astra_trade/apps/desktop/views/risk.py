@@ -130,7 +130,7 @@ class RiskPage(BasePage):
         # 左卡：仓位与限额
         self.params_panel = Panel(
             "仓位与限额",
-            "单笔上限按名义金额（保证金 × 杠杆）计算，修改会立即影响后续下单。",
+            "名义金额 = 保证金 × 杠杆；单策略仓位控制单币种敞口，总名义额度控制全账户合计敞口。",
             global_tab,
         )
         self.enable_trading = ToggleSwitch(tokens, self.params_panel)
@@ -153,20 +153,28 @@ class RiskPage(BasePage):
         self.max_leverage.setReadOnly(True)
         self.max_leverage.setButtonSymbols(QSpinBox.ButtonSymbols.NoButtons)
         self.max_leverage.setToolTip("取账户杠杆配置中的最大值；请在账户行「杠杆」里修改")
-        self.max_order_amount = self._amount_box()
-        self.max_order_amount.setValue(1000)
-        self.max_order_amount.setSuffix(" USDT")
         self.max_position_amount = self._amount_box()
-        self.max_position_amount.setValue(5000)
+        self.max_position_amount.setValue(1000)
         self.max_position_amount.setSuffix(" USDT")
+        self.max_total_position_amount = self._amount_box()
+        self.max_total_position_amount.setValue(5000)
+        self.max_total_position_amount.setSuffix(" USDT")
         for label, control, hint in (
             (
                 "最大杠杆",
                 self.max_leverage,
                 "由账户杠杆配置决定，此处只读；修改请到账户行「杠杆」",
             ),
-            ("单笔下单上限（名义）", self.max_order_amount, "名义金额 = 保证金 × 杠杆"),
-            ("单策略最大名义仓位", self.max_position_amount, "策略预算统一取此值"),
+            (
+                "单策略最大名义仓位",
+                self.max_position_amount,
+                "策略预算统一取此值，限制单币种持仓名义金额",
+            ),
+            (
+                "总名义额度仓位",
+                self.max_total_position_amount,
+                "账户下所有币种持仓名义金额合计上限",
+            ),
         ):
             self.params_panel.add_widget(
                 Field(label, _expanding(control), width=0, hint=hint, parent=self.params_panel)
@@ -299,7 +307,7 @@ class RiskPage(BasePage):
 
         self.override_panel = Panel(
             "交易对风控覆盖",
-            "按交易对覆盖账户默认的单笔/仓位上限、ATR 与止盈距离；留空即继承账户默认。",
+            "按交易对覆盖账户默认的单策略最大名义仓位、ATR 与止盈距离；留空即继承账户默认。",
             override_tab,
         )
         add_override = QPushButton("+ 新增覆盖", self.override_panel)
@@ -310,8 +318,7 @@ class RiskPage(BasePage):
         self.overrides = DataTable(
             [
                 Column("交易对", resize=QHeaderView.ResizeMode.Fixed, width=130),
-                Column("单笔上限", resize=QHeaderView.ResizeMode.Fixed, width=140),
-                Column("仓位上限", resize=QHeaderView.ResizeMode.Fixed, width=140),
+                Column("单策略仓位上限", resize=QHeaderView.ResizeMode.Fixed, width=160),
                 Column("ATR", resize=QHeaderView.ResizeMode.Fixed, width=180),
                 Column("止盈", resize=QHeaderView.ResizeMode.Fixed, width=160),
                 Column("操作", resize=QHeaderView.ResizeMode.Fixed, width=130),
@@ -339,8 +346,8 @@ class RiskPage(BasePage):
     def _connect_dirty_signals(self) -> None:
         """把可编辑控件的变更信号接到未保存标记上。"""
         for box in (
-            self.max_order_amount,
             self.max_position_amount,
+            self.max_total_position_amount,
             self.atr_period,
             self.atr_multiplier,
             self.take_profit,
@@ -459,7 +466,6 @@ class RiskPage(BasePage):
         rows = [
             [
                 symbol,
-                _override_amount(self._overrides[symbol], "max_order_amount", self._last_config),
                 _override_amount(self._overrides[symbol], "max_position_amount", self._last_config),
                 _override_atr(self._overrides[symbol], self._last_config),
                 _override_take_profit(self._overrides[symbol], self._last_config),
@@ -476,7 +482,7 @@ class RiskPage(BasePage):
                 ]
             )
             cell.action_triggered.connect(self._on_override_action)
-            self.overrides.set_cell_widget(index, 5, cell, text="")
+            self.overrides.set_cell_widget(index, 4, cell, text="")
         if not rows:
             self.overrides.set_empty_state("暂无交易对覆盖", "所有交易对沿用账户默认风控参数")
 
@@ -530,8 +536,10 @@ class RiskPage(BasePage):
         self._applying = True
         try:
             self.max_leverage.setValue(int(config.get("max_leverage", 10)))
-            self.max_order_amount.setValue(float(config.get("max_order_amount", "1000")))
-            self.max_position_amount.setValue(float(config.get("max_position_amount", "5000")))
+            self.max_position_amount.setValue(float(config.get("max_position_amount", "1000")))
+            self.max_total_position_amount.setValue(
+                float(config.get("max_total_position_amount", "5000"))
+            )
             self.atr_timeframe.setCurrentText(str(config.get("atr_timeframe", "1h")))
             self.atr_period.setValue(int(config.get("atr_period", 14)))
             self.atr_multiplier.setValue(float(config.get("atr_multiplier", "2")))
@@ -584,8 +592,8 @@ class RiskPage(BasePage):
         ):
             return
         payload = {
-            "max_order_amount": self.max_order_amount.value(),
             "max_position_amount": self.max_position_amount.value(),
+            "max_total_position_amount": self.max_total_position_amount.value(),
             "stop_loss_enabled": True,
             "atr_timeframe": self.atr_timeframe.currentText(),
             "atr_period": self.atr_period.value(),

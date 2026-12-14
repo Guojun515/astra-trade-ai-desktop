@@ -20,7 +20,9 @@ from astra_trade.libs.domain.risk import RiskConfig, amount_text, margin_cap, ma
 logger = structlog.get_logger(__name__)
 
 
-_MONEY_CHECKS = frozenset({"max_order_amount", "max_position_amount", "available_margin"})
+_MONEY_CHECKS = frozenset(
+    {"max_position_amount", "max_total_position_amount", "available_margin"}
+)
 # 反向研判前必须确认原策略已真正结束；这些状态视为仍在占用该交易对。
 _ACTIVE_STRATEGY_STATUSES = frozenset({"running", "starting", "stopping", "paused"})
 # 仅用于让 calculate_grid 预估完整计划，不参与风控；真实预算由预检校验。
@@ -203,14 +205,14 @@ def _margin_limits_context(
     existing_by_symbol: dict[str, Decimal] = {}
     for item in positions:
         symbol = str(item.get("symbol") or "").strip().upper()
-        if scoped and symbol not in scoped:
-            continue
         # 必须按名义金额累加：volume 是张数，直接乘价格会漏掉合约面值，
         # 在 BTC/ETH 这类 contract_size < 1 的币种上把已有持仓放大上百倍，
         # 使剩余仓位额度变成负数、每一档保证金上限都被算成 0。
         existing_by_symbol[symbol] = existing_by_symbol.get(
             symbol, Decimal("0")
         ) + _position_notional(item)
+    # 总名义额度按账户下全部持仓计算，不受本次上下文 scoped 币种影响。
+    existing_total = sum(existing_by_symbol.values(), Decimal("0"))
     available = _decimal_or_none(account.get("available")) if account else None
     if available is not None and available <= 0:
         # 账户快照未刷新时后端会返回 0；上下文不据此封死额度，
@@ -218,7 +220,8 @@ def _margin_limits_context(
         available = None
     default_limits = _leverage_limits(
         config,
-        existing_notional=sum(existing_by_symbol.values(), Decimal("0")),
+        existing_notional=Decimal("0"),
+        existing_total_notional=existing_total,
         available_margin=available,
     )
     by_symbol: dict[str, Any] = {}
@@ -227,13 +230,18 @@ def _margin_limits_context(
         by_symbol[symbol] = _leverage_limits(
             symbol_config,
             existing_notional=existing_by_symbol.get(symbol, Decimal("0")),
+            existing_total_notional=existing_total,
             available_margin=available,
         )
     return {
         **default_limits,
         "by_symbol": by_symbol,
+        "max_total_position_amount": amount_text(config.max_total_position_amount),
+        "current_total_notional": amount_text(existing_total),
         "note": (
-            "amount 是保证金；名义金额 = amount × leverage；单笔必须 ≤ max_order_amount。"
+            "amount 是保证金；名义金额 = amount × leverage；"
+            "单币种持仓合计必须 ≤ max_position_amount（单策略最大名义仓位），"
+            "所有币种持仓名义合计必须 ≤ max_total_position_amount（总名义额度）。"
             "先定 leverage，再从 by_symbol[symbol].max_margin_by_leverage[str(leverage)]"
             "（缺失时用本级 max_margin_by_leverage）取上限 M，amount 不得超过 M；"
             "suggested_leverage 取风控 max_leverage，"
@@ -246,6 +254,7 @@ def _leverage_limits(
     config: RiskConfig,
     *,
     existing_notional: Decimal,
+    existing_total_notional: Decimal,
     available_margin: Decimal | None,
 ) -> dict[str, Any]:
     """把单个风控配置换算成保证金上限与建议金额。
@@ -255,6 +264,7 @@ def _leverage_limits(
     Args:
         config: 当前账户或币种覆盖后的风控配置。
         existing_notional: 同一交易对已有持仓的名义金额。
+        existing_total_notional: 账户下全部持仓的名义金额合计。
         available_margin: 账户可用保证金；为空时不做约束。
 
     Returns:
@@ -268,12 +278,14 @@ def _leverage_limits(
                 config,
                 suggested,
                 existing_notional=existing_notional,
+                existing_total_notional=existing_total_notional,
                 available_margin=available_margin,
             )
         ),
         "max_margin_by_leverage": margins_by_leverage(
             config,
             existing_notional=existing_notional,
+            existing_total_notional=existing_total_notional,
             available_margin=available_margin,
         ),
     }
@@ -284,7 +296,7 @@ def _config_with_override(base: RiskConfig, override: object) -> RiskConfig:
     if not isinstance(override, Mapping) or not override:
         return base
     data = base.to_dict()
-    for key in ("max_order_amount", "max_position_amount", "take_profit", "atr_multiplier"):
+    for key in ("max_position_amount", "take_profit", "atr_multiplier"):
         if override.get(key) is not None:
             data[key] = override[key]
     if override.get("atr_period") is not None:

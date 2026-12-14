@@ -453,10 +453,10 @@ class SupervisorApiClient:
     def run_agent(self) -> dict[str, Any]:
         """手动触发 Agent。
 
-        一轮分析包含模型推理与工具调用，耗时明显长于普通接口，
-        超时放宽到 60 秒，避免界面误报 ReadTimeout。
+        一轮分析可能包含多个币种子运行，耗时明显长于普通接口，
+        超时放宽到 300 秒，避免界面误报 ReadTimeout。
         """
-        result = self._post_json("/api/agent/run", timeout=60.0)
+        result = self._post_json("/api/agent/run", timeout=300.0)
         return result if isinstance(result, dict) else {}
 
     def exchange_status(self) -> dict[str, Any]:

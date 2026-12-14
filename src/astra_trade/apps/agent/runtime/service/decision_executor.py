@@ -22,14 +22,12 @@ from astra_trade.apps.agent.runtime.limits import (
     _agent_monitored,
     _apply_adjusted_params,
     _clamp_direct_amount,
-    _config_with_override,
     _decimal_or_none,
     _margin_hint,
     _position_notional,
 )
 from astra_trade.libs.common.time import utc_now_ms
 from astra_trade.libs.domain.agent import AgentTradeMode
-from astra_trade.libs.domain.risk import amount_text, margin_cap, margins_by_leverage
 
 logger = structlog.get_logger(__name__)
 
@@ -265,10 +263,10 @@ class DecisionExecutorMixin:
     async def _limit_direct_amount(
         self, params: dict[str, object], decision: AgentDecision
     ) -> tuple[Decimal, Decimal] | None:
-        """按风控单笔上限收敛保证金，返回 ``(原始, 生效)`` 供审计。
+        """按单策略最大名义仓位与总名义剩余额度收敛保证金，返回 ``(原始, 生效)`` 供审计。
 
         Agent 上下文里虽然给出了上限，但模型不保证遵守；这里在预检前
-        主动把 ``amount`` 压到 ``单笔名义上限 / 杠杆``，预检仍作为兜底。
+        主动把 ``amount`` 压到剩余名义额度换算出的保证金，预检仍作为兜底。
         """
         if decision.action is not AgentAction.OPEN_DIRECT:
             return None
@@ -284,16 +282,28 @@ class DecisionExecutorMixin:
         if not isinstance(symbol_override, Mapping):
             symbol_override = {}
         try:
-            max_order = Decimal(
-                str(symbol_override.get("max_order_amount") or config.get("max_order_amount") or 0)
+            max_position = Decimal(
+                str(
+                    symbol_override.get("max_position_amount")
+                    or config.get("max_position_amount")
+                    or 0
+                )
             )
+            max_total = Decimal(str(config.get("max_total_position_amount") or 0))
             leverage = Decimal(str(params.get("leverage") or 0))
             amount = Decimal(str(params.get("amount") or 0))
         except (InvalidOperation, TypeError, ValueError):
             return None
-        if max_order <= 0 or leverage <= 0 or amount <= 0:
+        if max_position <= 0 or max_total <= 0 or leverage <= 0 or amount <= 0:
             return None
-        cap = max_order / leverage
+        existing_symbol, existing_total = await self._position_notionals(symbol_key)
+        remaining = min(
+            max_position - existing_symbol,
+            max_total - existing_total,
+        )
+        if remaining <= 0:
+            return None
+        cap = remaining / leverage
         if amount <= cap:
             return amount, amount
         adjusted = cap.quantize(Decimal("0.00000001"), rounding=ROUND_DOWN)
@@ -306,22 +316,19 @@ class DecisionExecutorMixin:
             requested=str(amount),
             amount=str(adjusted),
             leverage=str(leverage),
-            max_order_amount=str(max_order),
+            max_position_amount=str(max_position),
+            max_total_position_amount=str(max_total),
         )
         return amount, adjusted
 
     async def _limit_grid_quantity(
         self, params: dict[str, object], decision: AgentDecision
     ) -> tuple[Decimal, Decimal] | None:
-        """按单笔/仓位/保证金上限校正网格每格数量，返回 ``(原始, 生效)``。
+        """按单策略最大名义仓位与总名义剩余额度校正网格每格数量，返回 ``(原始, 生效)``。
 
-        网格预检校验两件事：最贵一层的名义金额 ≤ 单笔上限，整体敞口
-        ≤ 仓位上限与可用保证金。这里先用 ``calculate_grid`` 预估计划，
-        再按最小比例校正 ``quantity_per_grid``。
-
-        比例来自各项上限除以当前名义量，因此两个方向都成立：模型给多了就
-        下调，给少了（历史缺陷是永远给 1 张）就上调到上限允许的张数，让
-        网格单笔名义真正落在风控预算内，而不是长期只占预算的零头。
+        网格预检校验：最昂贵层的名义不限制单笔，但整个网格敞口必须落在
+        单策略最大名义仓与账户总名义额度内。这里先用 ``calculate_grid``
+        预估整网计划，再按剩余额度与可用保证金校正 ``quantity_per_grid``。
         """
         if decision.action is not AgentAction.CREATE_GRID:
             return None
@@ -339,14 +346,23 @@ class DecisionExecutorMixin:
         symbol_override = overrides.get(symbol_key, {}) if isinstance(overrides, Mapping) else {}
         if not isinstance(symbol_override, Mapping):
             symbol_override = {}
-        max_order = _decimal_or_none(
-            symbol_override.get("max_order_amount") or config.get("max_order_amount")
-        )
         max_position = _decimal_or_none(
             symbol_override.get("max_position_amount") or config.get("max_position_amount")
         )
+        max_total = _decimal_or_none(config.get("max_total_position_amount"))
         requested = _decimal_or_none(params.get("quantity_per_grid"))
-        if max_order is None or max_order <= 0 or requested is None or requested <= 0:
+        if (
+            max_position is None
+            or max_position <= 0
+            or max_total is None
+            or max_total <= 0
+            or requested is None
+            or requested <= 0
+        ):
+            return None
+        existing_symbol, existing_total = await self._position_notionals(symbol_key)
+        remaining = min(max_position - existing_symbol, max_total - existing_total)
+        if remaining <= 0:
             return None
         try:
             info = await calculator(
@@ -364,27 +380,17 @@ class DecisionExecutorMixin:
             return None
         if not isinstance(info, Mapping):
             return None
-        level_notional = _decimal_or_none(info.get("level_notional"))
         max_exposure = _decimal_or_none(info.get("max_exposure"))
         leverage = _decimal_or_none(info.get("leverage")) or _GRID_DEFAULT_LEVERAGE
-        if not level_notional or level_notional <= 0 or not max_exposure or max_exposure <= 0:
+        if not max_exposure or max_exposure <= 0:
             return None
-        scale = max_order / level_notional
-        position_known = max_position is not None and max_position > 0
-        if position_known:
-            remaining = max_position - await self._symbol_notional(symbol_key)
-            if remaining <= 0:
-                return None
-            scale = min(scale, remaining / max_exposure)
+        scale = remaining / max_exposure
         account = await self._backend.get_account_info()
         available = (
             _decimal_or_none(account.get("available")) if isinstance(account, Mapping) else None
         )
         margin_known = available is not None and available > 0 and leverage > 0
         if margin_known:
-            # 中性网格买卖两侧都占用保证金，必须按整网需求而不是最大单侧
-            # 计算，否则会把张数放大到账户实际承接不了的水平，随后被
-            # 交易所以 1047 拒单。
             margin_need = _decimal_or_none(info.get("required_margin"))
             if margin_need is None or margin_need <= 0:
                 exposure_for_margin = _decimal_or_none(info.get("both_side_exposure"))
@@ -393,10 +399,6 @@ class DecisionExecutorMixin:
                 margin_need = exposure_for_margin / leverage
             scale = min(scale, available / margin_need)
         if scale >= 1:
-            # 上调只在仓位与保证金上限都拿到时才做：只有单笔上限约束时，
-            # 把张数放大到「单笔上限」会让整体敞口失去约束。
-            if not (position_known and margin_known):
-                return requested, requested
             target = min(requested * scale, _GRID_MAX_QUANTITY)
         else:
             target = requested * scale
@@ -404,14 +406,14 @@ class DecisionExecutorMixin:
         if adjusted == requested:
             return requested, requested
         if adjusted < 1:
-            # 上限凑不出 1 张时不能收敛，交给预检拒绝并记录原因。
             return None
         params["quantity_per_grid"] = float(adjusted)
         fields = {
             "symbol": symbol_key,
             "requested": str(requested),
             "quantity": str(adjusted),
-            "max_order_amount": str(max_order),
+            "max_position_amount": str(max_position),
+            "max_total_position_amount": str(max_total),
         }
         if adjusted > requested:
             logger.info("agent.grid_quantity_raised", **fields)
@@ -419,20 +421,22 @@ class DecisionExecutorMixin:
             logger.warning("agent.grid_quantity_limited", **fields)
         return requested, adjusted
 
-    async def _symbol_notional(self, symbol: str) -> Decimal:
-        """估算该交易对已有持仓名义，与 Worker 风控口径保持一致。"""
+    async def _position_notionals(self, symbol: str) -> tuple[Decimal, Decimal]:
+        """返回 ``(该币种持仓名义, 账户全部持仓名义)``，读取失败按 0 处理。"""
         try:
-            positions = await self._backend.get_position(symbol)
+            positions = await self._backend.get_position()
         except Exception:
-            return Decimal("0")
-        total = Decimal("0")
+            return Decimal("0"), Decimal("0")
+        symbol_total = Decimal("0")
+        grand_total = Decimal("0")
         for item in positions or []:
             if not isinstance(item, Mapping):
                 continue
-            if str(item.get("symbol") or "").strip().upper() != symbol:
-                continue
-            total += _position_notional(item)
-        return total
+            notional = _position_notional(item)
+            grand_total += notional
+            if str(item.get("symbol") or "").strip().upper() == symbol:
+                symbol_total += notional
+        return symbol_total, grand_total
 
     def _strategy_params(self, decision: AgentDecision) -> dict[str, object]:
         """把开仓决策转换为 Worker 创建策略参数。"""

@@ -68,8 +68,8 @@ async def build(
     defaults: dict[str, object] = {
         "enable_trading": True,
         "max_leverage": 10,
-        "max_order_amount": Decimal("1000"),
-        "max_position_amount": Decimal("5000"),
+        "max_position_amount": Decimal("1000"),
+        "max_total_position_amount": Decimal("5000"),
         "atr_multiplier": Decimal("2"),
     }
     defaults.update(config)
@@ -226,12 +226,12 @@ async def test_non_grid_order_ignores_grid_margin_metadata(
 async def test_limits_leverage_order_position_and_margin(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    """验证杠杆、持仓和保证金限制；单笔超限改为自动降额。"""
+    """验证杠杆、单策略仓位、总名义额度与保证金限制；单笔不再降额。"""
     _, risk = await build(
         session_factory,
         max_leverage=3,
-        max_order_amount=Decimal("300"),
-        max_position_amount=Decimal("500"),
+        max_position_amount=Decimal("300"),
+        max_total_position_amount=Decimal("500"),
     )
     too_much_leverage = await risk.evaluate(
         open_request(leverage=5), account=account(), positions=[]
@@ -239,13 +239,12 @@ async def test_limits_leverage_order_position_and_margin(
     assert too_much_leverage.approved is False
     assert "杠杆" in too_much_leverage.reason
 
-    reduced = await risk.evaluate(
-        open_request(notional=Decimal("400")), account=account(), positions=[]
+    # 不再有单笔上限：只要不超过单策略最大名义仓位即可直接放行。
+    approved = await risk.evaluate(
+        open_request(notional=Decimal("280")), account=account(), positions=[]
     )
-    assert reduced.approved is True
-    assert reduced.adjusted_request is not None
-    assert reduced.adjusted_request.volume == Decimal("1")
-    assert reduced.adjusted_request.notional == Decimal("200")
+    assert approved.approved is True
+    assert approved.adjusted_request is None
 
     position = PositionSnapshot(
         symbol="BTC-USDT",
@@ -327,9 +326,9 @@ def test_reverse_probe_config_mapping_and_validation() -> None:
 async def test_symbol_override_applies_to_same_symbol_only(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    """币种覆盖只影响该交易对的单笔/仓位上限。"""
+    """币种覆盖只影响该交易对的单策略最大名义仓位。"""
     repository, risk = await build(session_factory)
-    await repository.save_override("BTC-USDT", {"max_order_amount": "100"})
+    await repository.save_override("BTC-USDT", {"max_position_amount": "100"})
 
     btc = await risk.evaluate(
         open_request(notional=Decimal("200")), account=account(), positions=[]
@@ -340,59 +339,74 @@ async def test_symbol_override_applies_to_same_symbol_only(
         positions=[],
     )
 
-    assert btc.approved is True
-    assert btc.adjusted_request is not None
-    assert btc.adjusted_request.notional == Decimal("100")
+    assert btc.approved is False
+    assert "100" in btc.reason
     assert eth.approved is True
     assert eth.adjusted_request is None
 
 
-async def test_order_amount_reduced_to_cap(
+async def test_total_notional_cap_counts_all_symbols(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    """单笔超限时降到上限，并通过 check 返回降额后的请求。"""
-    _, risk = await build(session_factory, max_order_amount=Decimal("300"))
+    """总名义额度按账户全部币种持仓合计校验。"""
+    _, risk = await build(
+        session_factory,
+        max_position_amount=Decimal("300"),
+        max_total_position_amount=Decimal("500"),
+    )
+    eth_position = PositionSnapshot(
+        symbol="ETH-USDT",
+        position_side=PositionSide.LONG,
+        margin_mode="cross",
+        volume=Decimal("3"),
+        available=Decimal("3"),
+        entry_price=Decimal("100"),
+        mark_price=Decimal("100"),
+        unrealized_pnl=Decimal("0"),
+        leverage=3,
+    )
+
+    rejected = await risk.evaluate(
+        open_request(notional=Decimal("250")),
+        account=account(),
+        positions=[eth_position],
+    )
+    assert rejected.approved is False
+    assert "总名义额度" in rejected.reason
+
+    approved = await risk.evaluate(
+        open_request(notional=Decimal("150")),
+        account=account(),
+        positions=[eth_position],
+    )
+    assert approved.approved is True
+
+
+async def test_order_not_capped_by_single_order_limit(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """已删除单笔下单上限：大额单笔只要不超单策略仓位与总额度即直接放行。"""
+    _, risk = await build(session_factory)
 
     decision = await risk.evaluate(
-        open_request(notional=Decimal("400")), account=account(), positions=[]
-    )
-    checks = dict(decision.checks)
-
-    assert decision.approved is True
-    assert checks["max_order_amount"] is True
-    assert checks["order_amount_reduced"] is True
-    adjusted = decision.adjusted_request
-    assert adjusted is not None
-    assert adjusted.volume == Decimal("1")
-    assert adjusted.notional == Decimal("200")
-
-    effective = await risk.check(
-        open_request(notional=Decimal("400")), account=account(), positions=[]
-    )
-    assert effective.volume == Decimal("1")
-    assert effective.notional == Decimal("200")
-
-
-async def test_order_amount_rejected_when_cap_below_min_volume(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    """降到上限后不足最小下单量时仍然拒绝并写明原因。"""
-    _, risk = await build(session_factory, max_order_amount=Decimal("100"))
-
-    zero_volume = await risk.evaluate(
-        open_request(notional=Decimal("400")), account=account(), positions=[]
-    )
-    assert zero_volume.approved is False
-    assert "最小下单量" in zero_volume.reason
-
-    _, strict = await build(session_factory, max_order_amount=Decimal("300"))
-    below_min = await strict.evaluate(
-        open_request(notional=Decimal("400"), metadata={"min_volume": "5"}),
+        open_request(volume=Decimal("8"), notional=Decimal("800")),
         account=account(),
         positions=[],
     )
-    assert below_min.approved is False
-    assert "最小下单量" in below_min.reason
+    assert decision.approved is True
+    assert decision.adjusted_request is None
+    checks = dict(decision.checks)
+    assert "max_order_amount" not in checks
+    assert checks["max_position_amount"] is True
+    assert checks["max_total_position_amount"] is True
+
+    effective = await risk.check(
+        open_request(volume=Decimal("8"), notional=Decimal("800")),
+        account=account(),
+        positions=[],
+    )
+    assert effective.volume == Decimal("8")
+    assert effective.notional == Decimal("800")
 
 
 async def test_symbol_override_atr_used_by_protection(

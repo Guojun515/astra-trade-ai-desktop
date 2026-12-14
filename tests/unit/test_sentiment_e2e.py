@@ -63,7 +63,7 @@ class _DummyBackend:
         return []
 
     async def get_risk_config(self) -> dict[str, Any]:
-        return {"max_order_amount": "500", "max_position_amount": "1000", "max_leverage": 5}
+        return {"max_position_amount": "500", "max_total_position_amount": "1000", "max_leverage": 5}
 
     def __getattr__(self, name: str) -> Any:
         raise NotImplementedError(name)

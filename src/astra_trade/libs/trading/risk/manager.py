@@ -7,7 +7,6 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import replace
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
@@ -23,7 +22,6 @@ from astra_trade.libs.domain.risk import (
     RiskDecision,
     RiskRecordType,
     StopProtection,
-    reduce_to_order_cap,
 )
 from astra_trade.libs.domain.trading import (
     AccountSnapshot,
@@ -32,9 +30,7 @@ from astra_trade.libs.domain.trading import (
 )
 from astra_trade.libs.market.indicators.atr import stop_loss_price
 from astra_trade.libs.trading.risk.helpers import (
-    _adjustment_payload,
     _grid_overall_stop,
-    _min_volume,
     _position_notional,
     _request_notional,
     _required_margin,
@@ -158,12 +154,9 @@ class RiskManager:
             strategy_id=request.strategy_id,
             symbol=request.symbol,
             position_side=request.position_side.value,
-            payload={
-                "checks": dict(decision.checks),
-                **_adjustment_payload(request, decision),
-            },
+            payload={"checks": dict(decision.checks)},
         )
-        return decision.adjusted_request or request
+        return request
 
     async def evaluate(
         self,
@@ -228,57 +221,11 @@ class RiskManager:
             )
 
         notional = _request_notional(request)
-        adjusted_request: OrderRequest | None = None
-        if notional is not None and notional > config.max_order_amount:
-            reduced = reduce_to_order_cap(
-                volume=request.volume,
-                notional=notional,
-                cap=config.max_order_amount,
-                min_volume=_min_volume(request),
-            )
-            if reduced is None:
-                checks.append(("max_order_amount", False))
-                return RiskDecision(
-                    False,
-                    f"单笔金额 {money_text(notional)} 超过上限 "
-                    f"{money_text(config.max_order_amount)}，且降到上限后不足最小下单量",
-                    tuple(checks),
-                )
-            volume, notional = reduced
-            adjusted_request = replace(
-                request,
-                volume=volume,
-                notional=notional,
-                metadata={
-                    **dict(request.metadata),
-                    "order_volume_requested": str(request.volume),
-                    "order_notional_requested": str(_request_notional(request)),
-                },
-            )
-            checks.append(("max_order_amount", True))
-            checks.append(("order_amount_reduced", True))
-            logger.warning(
-                "risk.order_amount_reduced",
-                symbol=request.symbol,
-                strategy_id=request.strategy_id,
-                volume_requested=str(request.volume),
-                volume=str(volume),
-                notional_requested=str(_request_notional(request)),
-                notional=str(notional),
-                max_order_amount=str(config.max_order_amount),
-            )
-        else:
-            order_ok = notional is not None and notional <= config.max_order_amount
-            checks.append(("max_order_amount", order_ok))
-            if not order_ok:
-                return RiskDecision(
-                    False,
-                    f"单笔金额 {money_text(notional or 0)} 超过上限 "
-                    f"{money_text(config.max_order_amount)}",
-                    tuple(checks),
-                )
+        if notional is None:
+            checks.append(("notional_known", False))
+            return RiskDecision(False, "无法计算下单名义金额，禁止开仓", tuple(checks))
+        checks.append(("notional_known", True))
 
-        assert notional is not None
         existing = sum(
             (_position_notional(item) for item in positions if item.symbol == request.symbol),
             Decimal("0"),
@@ -288,8 +235,22 @@ class RiskManager:
         if not position_ok:
             return RiskDecision(
                 False,
-                f"持仓金额 {money_text(existing + notional)} 超过上限 "
+                f"持仓金额 {money_text(existing + notional)} 超过单策略最大名义仓位 "
                 f"{money_text(config.max_position_amount)}",
+                tuple(checks),
+            )
+
+        existing_total = sum(
+            (_position_notional(item) for item in positions),
+            Decimal("0"),
+        )
+        total_ok = existing_total + notional <= config.max_total_position_amount
+        checks.append(("max_total_position_amount", total_ok))
+        if not total_ok:
+            return RiskDecision(
+                False,
+                f"总持仓名义金额 {money_text(existing_total + notional)} 超过总名义额度 "
+                f"{money_text(config.max_total_position_amount)}",
                 tuple(checks),
             )
 
@@ -306,7 +267,6 @@ class RiskManager:
         return RiskDecision(
             approved=True,
             checks=tuple(checks),
-            adjusted_request=adjusted_request,
         )
 
     async def record_strategy_preflight(

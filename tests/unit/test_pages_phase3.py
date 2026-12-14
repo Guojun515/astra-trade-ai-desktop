@@ -943,8 +943,8 @@ def test_risk_page_suffixes_filter_and_stop_badge() -> None:
         {
             "config": {
                 "max_leverage": 10,
-                "max_order_amount": "1000",
-                "max_position_amount": "5000",
+                "max_position_amount": "1000",
+                "max_total_position_amount": "5000",
                 "atr_timeframe": "1h",
                 "atr_period": 14,
                 "atr_multiplier": "2",
@@ -977,7 +977,8 @@ def test_risk_page_suffixes_filter_and_stop_badge() -> None:
     from astra_trade.apps.desktop.views.trade_logs import TradeLogsPage
 
     assert page.max_leverage.suffix() == " x"
-    assert page.max_order_amount.suffix() == " USDT"
+    assert page.max_position_amount.suffix() == " USDT"
+    assert page.max_total_position_amount.suffix() == " USDT"
     assert page.atr_multiplier.suffix() == " ×"
     assert isinstance(page.global_stop_state, StatusBadge)
     assert page.tabs.current == "全局风控"

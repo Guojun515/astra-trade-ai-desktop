@@ -67,8 +67,8 @@ class RiskConfig:
 
     Attributes:
         max_leverage: 最大杠杆倍数。
-        max_order_amount: 单笔最大下单名义金额（USDT）。
-        max_position_amount: 单策略/单交易对最大持仓名义金额。
+        max_position_amount: 单策略/单币种最大名义仓位（USDT）。
+        max_total_position_amount: 账户总名义额度仓位（USDT），所有币种持仓名义合计上限。
         stop_loss_enabled: 强制止损开关；运行策略必须为 True。
         atr_timeframe: ATR 周期，支持 15m / 1h / 4h。
         atr_period: ATR 计算周期。
@@ -83,8 +83,8 @@ class RiskConfig:
     """
 
     max_leverage: int = 10
-    max_order_amount: Decimal = Decimal("1000")
-    max_position_amount: Decimal = Decimal("5000")
+    max_position_amount: Decimal = Decimal("1000")
+    max_total_position_amount: Decimal = Decimal("5000")
     stop_loss_enabled: bool = True
     atr_timeframe: str = "1h"
     atr_period: int = 14
@@ -105,12 +105,12 @@ class RiskConfig:
         """
         if self.max_leverage <= 0 or self.max_leverage > 125:
             raise RiskConfigError("max_leverage 必须在 1..125 之间")
-        if self.max_order_amount <= 0:
-            raise RiskConfigError("max_order_amount 必须大于 0")
         if self.max_position_amount <= 0:
             raise RiskConfigError("max_position_amount 必须大于 0")
-        if self.max_order_amount > self.max_position_amount:
-            raise RiskConfigError("max_order_amount 不能大于 max_position_amount")
+        if self.max_total_position_amount <= 0:
+            raise RiskConfigError("max_total_position_amount 必须大于 0")
+        if self.max_position_amount > self.max_total_position_amount:
+            raise RiskConfigError("max_position_amount 不能大于 max_total_position_amount")
         if self.atr_timeframe not in SUPPORTED_ATR_TIMEFRAMES:
             raise RiskConfigError(f"atr_timeframe 必须是 {SUPPORTED_ATR_TIMEFRAMES}")
         if self.atr_period < 2 or self.atr_period > 200:
@@ -145,8 +145,8 @@ class RiskConfig:
         ):
             changes["take_profit_mode"] = TakeProfitMode(str(changes["take_profit_mode"]).upper())
         for key in (
-            "max_order_amount",
             "max_position_amount",
+            "max_total_position_amount",
             "atr_multiplier",
             "take_profit",
             "reverse_min_confidence",
@@ -161,8 +161,8 @@ class RiskConfig:
         """转换为可 JSON 序列化的字典。"""
         payload = asdict(self)
         for key in (
-            "max_order_amount",
             "max_position_amount",
+            "max_total_position_amount",
             "atr_multiplier",
             "take_profit",
             "reverse_min_confidence",
@@ -184,8 +184,8 @@ class RiskConfig:
         """
         allowed = {
             "max_leverage",
-            "max_order_amount",
             "max_position_amount",
+            "max_total_position_amount",
             "stop_loss_enabled",
             "atr_timeframe",
             "atr_period",
@@ -200,8 +200,8 @@ class RiskConfig:
         }
         data = {key: payload[key] for key in allowed if key in payload}
         for key in (
-            "max_order_amount",
             "max_position_amount",
+            "max_total_position_amount",
             "atr_multiplier",
             "take_profit",
             "reverse_min_confidence",
@@ -232,7 +232,7 @@ class RiskDecision:
         approved: 是否通过。
         reason: 拒绝原因；通过时为空。
         checks: 已执行的检查项及结果。
-        adjusted_request: 单笔金额超限被自动降额后的下单请求；未降额时为空。
+        adjusted_request: 保留字段（当前风控不再对单笔降额，通常为 None）。
     """
 
     approved: bool
@@ -334,16 +334,18 @@ def margin_cap(
     leverage: int,
     *,
     existing_notional: Decimal = Decimal("0"),
+    existing_total_notional: Decimal = Decimal("0"),
     available_margin: Decimal | None = None,
 ) -> Decimal:
     """计算指定杠杆下允许的最大保证金。
 
-    上限同时受单笔名义金额、剩余持仓额度和账户可用保证金约束。
+    上限同时受单币种剩余仓位额度、账户总名义剩余额度和可用保证金约束。
 
     Args:
         config: 当前账户风控配置。
         leverage: 用户或 Agent 选择的杠杆倍数。
         existing_notional: 同一交易对已有持仓的名义金额。
+        existing_total_notional: 账户下全部持仓的名义金额合计。
         available_margin: 账户可用保证金；为空时不做约束。
 
     Returns:
@@ -352,52 +354,18 @@ def margin_cap(
     if leverage <= 0:
         return Decimal("0")
     remaining_position = config.max_position_amount - existing_notional
-    notional_cap = min(config.max_order_amount, remaining_position)
+    remaining_total = config.max_total_position_amount - existing_total_notional
+    notional_cap = min(remaining_position, remaining_total)
     if available_margin is not None:
         notional_cap = min(notional_cap, available_margin * Decimal(leverage))
     return max(notional_cap, Decimal("0")) / Decimal(leverage)
-
-
-def reduce_to_order_cap(
-    *,
-    volume: Decimal,
-    notional: Decimal,
-    cap: Decimal,
-    min_volume: Decimal = Decimal("1"),
-) -> tuple[Decimal, Decimal] | None:
-    """把下单数量与名义金额压到单笔名义上限以内。
-
-    超限时按 ``名义金额 / 数量`` 反推单张名义金额，再向下取整到整数张，
-    保证降额后的名义金额不超过上限；数量按张取整，不做四舍五入。
-
-    Args:
-        volume: 原下单数量（张）。
-        notional: 原名义金额（USDT）。
-        cap: 单笔名义金额上限（USDT）。
-        min_volume: 最小下单张数；默认 1。
-
-    Returns:
-        ``(数量, 名义金额)``；未超限时返回原值，降额后不足最小下单量时返回 None。
-    """
-    if volume <= 0 or notional <= 0 or cap <= 0:
-        return None
-    if notional <= cap:
-        return volume, notional
-    unit = notional / volume
-    if unit <= 0:
-        return None
-    reduced = (cap / unit).to_integral_value(rounding=ROUND_DOWN)
-    while reduced > 0 and unit * reduced > cap:
-        reduced -= Decimal("1")
-    if reduced <= 0 or reduced < min_volume:
-        return None
-    return reduced, unit * reduced
 
 
 def margins_by_leverage(
     config: RiskConfig,
     *,
     existing_notional: Decimal = Decimal("0"),
+    existing_total_notional: Decimal = Decimal("0"),
     available_margin: Decimal | None = None,
 ) -> dict[str, str]:
     """列出常见杠杆档位下的最大保证金。
@@ -405,6 +373,7 @@ def margins_by_leverage(
     Args:
         config: 当前账户风控配置。
         existing_notional: 同一交易对已有持仓的名义金额。
+        existing_total_notional: 账户下全部持仓的名义金额合计。
         available_margin: 账户可用保证金；为空时不做约束。
 
     Returns:
@@ -419,6 +388,7 @@ def margins_by_leverage(
                 config,
                 leverage,
                 existing_notional=existing_notional,
+                existing_total_notional=existing_total_notional,
                 available_margin=available_margin,
             )
         )
@@ -440,5 +410,4 @@ __all__ = [
     "amount_text",
     "margin_cap",
     "margins_by_leverage",
-    "reduce_to_order_cap",
 ]

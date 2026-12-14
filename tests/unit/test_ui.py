@@ -195,8 +195,8 @@ def test_risk_form_switches_with_take_profit_mode() -> None:
         {
             "config": {
                 "max_leverage": 10,
-                "max_order_amount": "1000",
-                "max_position_amount": "5000",
+                "max_position_amount": "1000",
+                "max_total_position_amount": "5000",
                 "stop_loss_enabled": True,
                 "atr_timeframe": "1h",
                 "atr_period": 14,
@@ -237,8 +237,8 @@ def test_risk_form_keeps_unsaved_edits_on_auto_refresh() -> None:
     page = RiskPage(context)
     config = {
         "max_leverage": 10,
-        "max_order_amount": "1000",
-        "max_position_amount": "5000",
+        "max_position_amount": "1000",
+        "max_total_position_amount": "5000",
         "atr_timeframe": "1h",
         "atr_period": 14,
         "atr_multiplier": "2",
@@ -252,13 +252,13 @@ def test_risk_form_keeps_unsaved_edits_on_auto_refresh() -> None:
     page.apply_data({"config": config, "records": [], "fetched_at_ms": 1_000})
 
     # 用户改了单笔上限并打开反向研判，但还没保存。
-    page.max_order_amount.setValue(400)
+    page.max_position_amount.setValue(400)
     page.reverse_probe_enabled.setChecked(True)
     assert page._dirty is True
 
     # 10 秒定时刷新带着后台配置回来：表单必须保持用户的编辑。
     page.apply_data({"config": config, "records": [], "fetched_at_ms": 2_000})
-    assert page.max_order_amount.value() == pytest.approx(400)
+    assert page.max_position_amount.value() == pytest.approx(400)
     assert page.reverse_probe_enabled.isChecked() is True
     assert "未保存" in page.status.text()
 
@@ -271,7 +271,7 @@ def test_risk_form_keeps_unsaved_edits_on_auto_refresh() -> None:
     # 重置才放弃未保存的修改。
     page.reset_form()
     assert page._dirty is False
-    assert page.max_order_amount.value() == pytest.approx(1000)
+    assert page.max_position_amount.value() == pytest.approx(1000)
     assert page.reverse_probe_enabled.isChecked() is False
 
     page.deleteLater()
@@ -295,7 +295,7 @@ def test_risk_form_drops_response_started_before_save() -> None:
     page = RiskPage(context)
     base = {
         "max_leverage": 10,
-        "max_position_amount": "5000",
+        "max_total_position_amount": "5000",
         "atr_timeframe": "1h",
         "atr_period": 14,
         "atr_multiplier": "2",
@@ -307,7 +307,7 @@ def test_risk_form_drops_response_started_before_save() -> None:
         "global_stop": False,
     }
     page.apply_data(
-        {"config": {**base, "max_order_amount": "1000"}, "records": [], "fetched_at_ms": 1_000}
+        {"config": {**base, "max_position_amount": "1000"}, "records": [], "fetched_at_ms": 1_000}
     )
     # 模拟保存成功：清掉未保存标记并记录保存时刻。
     page._dirty = False
@@ -315,15 +315,15 @@ def test_risk_form_drops_response_started_before_save() -> None:
 
     # 保存之后发起的响应带回新值，正常回填。
     page.apply_data(
-        {"config": {**base, "max_order_amount": "400"}, "records": [], "fetched_at_ms": 3_000}
+        {"config": {**base, "max_position_amount": "400"}, "records": [], "fetched_at_ms": 3_000}
     )
-    assert page.max_order_amount.value() == pytest.approx(400)
+    assert page.max_position_amount.value() == pytest.approx(400)
 
     # 保存之前发起的响应迟到：必须丢弃。
     page.apply_data(
-        {"config": {**base, "max_order_amount": "1000"}, "records": [], "fetched_at_ms": 1_500}
+        {"config": {**base, "max_position_amount": "1000"}, "records": [], "fetched_at_ms": 1_500}
     )
-    assert page.max_order_amount.value() == pytest.approx(400)
+    assert page.max_position_amount.value() == pytest.approx(400)
 
     page.deleteLater()
     context.close()

@@ -87,7 +87,7 @@ class FakeBackend:
         return None
 
     async def get_risk_config(self) -> dict[str, Any]:
-        return {"max_order_amount": "1000"}
+        return {"max_position_amount": "1000", "max_total_position_amount": "5000"}
 
     async def get_strategies(self) -> list[dict[str, Any]]:
         return list(self.strategies)
@@ -122,21 +122,17 @@ class FakeBackend:
 
 
 class ClampingBackend(FakeBackend):
-    """首次预检因单笔超限被拒，收敛后放行。"""
+    """风控上限较小的后端替身，用于验证 Agent 预收敛。"""
 
     def __init__(self) -> None:
         super().__init__()
         self.preflight_calls: list[dict[str, Any]] = []
 
+    async def get_risk_config(self) -> dict[str, Any]:
+        return {"max_position_amount": "100", "max_total_position_amount": "500"}
+
     async def check_strategy_risk(self, params: Mapping[str, Any]) -> dict[str, Any]:
         self.preflight_calls.append(dict(params))
-        if len(self.preflight_calls) == 1:
-            return {
-                "approved": False,
-                "reason": "单笔金额 200 超过上限 100",
-                "checks": {"max_order_amount": False},
-                "limits": {"max_margin": "33.33333333", "min_margin": "1"},
-            }
         return {"approved": True}
 
 
@@ -144,7 +140,7 @@ class LeverageBackend(FakeBackend):
     """风控最大杠杆为 20 的后端替身。"""
 
     async def get_risk_config(self) -> dict[str, Any]:
-        return {"max_order_amount": "400", "max_position_amount": "600", "max_leverage": 20}
+        return {"max_position_amount": "400", "max_total_position_amount": "600", "max_leverage": 20}
 
 
 def _direct_decision_json() -> str:
@@ -680,7 +676,7 @@ async def test_agent_service_requires_confirmed_running_strategy(
 async def test_agent_service_clamps_direct_amount_to_risk_limit(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    """预检因单笔超限拒绝时，自动把保证金收敛到风控上限后重试。"""
+    """Agent 给出的保证金超过单策略最大名义仓位时，提前收敛到风控上限。"""
     backend = ClampingBackend()
     registry = build_tool_registry(backend)  # type: ignore[arg-type]
     repository = AgentRepository(session_factory)
@@ -691,9 +687,10 @@ async def test_agent_service_clamps_direct_amount_to_risk_limit(
     result = await service.run_cycle(["BTC-USDT"])
 
     assert result.executed is True
-    assert len(backend.preflight_calls) == 2
-    assert backend.preflight_calls[1]["amount"] == pytest.approx(33.33333333)
-    assert backend.created[0]["amount"] == pytest.approx(33.33333333)
+    # 100 保证金 × 2 杠杆 = 200 名义；单策略上限 100 ⇒ 收敛到 50 保证金。
+    assert len(backend.preflight_calls) == 1
+    assert backend.preflight_calls[0]["amount"] == pytest.approx(50.0)
+    assert backend.created[0]["amount"] == pytest.approx(50.0)
 
 
 async def test_agent_context_exposes_margin_limits(
@@ -756,8 +753,8 @@ def test_margin_limits_not_zeroed_by_contract_size() -> None:
 
     risk_config = {
         "max_leverage": 20,
-        "max_order_amount": "1000",
         "max_position_amount": "2000",
+        "max_total_position_amount": "5000",
     }
     account = {"available": "84.90477941"}
     position = {
@@ -774,11 +771,11 @@ def test_margin_limits_not_zeroed_by_contract_size() -> None:
     limits = _margin_limits_context(risk_config, [position], account, ["BTC-USDT"])
     caps = limits["by_symbol"]["BTC-USDT"]["max_margin_by_leverage"]
 
-    # 1/2/3/5/10 档受可用保证金约束，20 档受单笔上限 1000/20 约束
+    # 1/2/3/5/10 档受可用保证金约束；20 档受单策略剩余仓位 (2000-381.9928)/20 约束
     for level in ("1", "2", "3", "5", "10"):
         assert caps[level] == "84.90477941", f"杠杆 {level} 档不应为 0"
-    assert caps["20"] == "50.00000000"
-    assert limits["suggested_amount"] == "50.00000000"
+    assert caps["20"] == "80.90036000"
+    assert limits["suggested_amount"] == "84.90477941"
 
     # 没有持仓的币种不该被这笔持仓影响
     other = _margin_limits_context(risk_config, [position], account, ["ETH-USDT"])
@@ -1202,7 +1199,7 @@ async def test_agent_limits_open_amount_to_risk_limit(
     backend = FakeBackend()
 
     async def risk_config() -> dict[str, object]:
-        return {"max_order_amount": "100", "max_position_amount": "5000"}
+        return {"max_position_amount": "100", "max_total_position_amount": "5000"}
 
     backend.get_risk_config = risk_config  # type: ignore[method-assign]
     registry = build_tool_registry(backend)  # type: ignore[arg-type]
@@ -1243,7 +1240,7 @@ async def test_agent_limits_grid_quantity_to_risk_limits(
     backend = FakeBackend()
 
     async def risk_config() -> dict[str, object]:
-        return {"max_order_amount": "100", "max_position_amount": "5000"}
+        return {"max_position_amount": "600", "max_total_position_amount": "5000"}
 
     async def calculate_grid(symbol: str, **params: Any) -> dict[str, object]:
         return {
@@ -1267,7 +1264,7 @@ async def test_agent_limits_grid_quantity_to_risk_limits(
                     "lower_price": 90000,
                     "upper_price": 100000,
                     "grid_count": 10,
-                    "quantity_per_grid": 3,
+                    "quantity_per_grid": 5,
                     "reason": "震荡",
                     "confidence": 0.7,
                 }
@@ -1280,13 +1277,13 @@ async def test_agent_limits_grid_quantity_to_risk_limits(
     result = await service.run_cycle(["BTC-USDT"])
 
     assert result.executed is True
-    # 单笔上限 100 / 单格名义 150 = 2/3；3 张向下收敛为 2 张。
-    assert backend.created[0]["quantity_per_grid"] == pytest.approx(2.0)
+    # 单策略上限 600 / 整网敞口 900 = 2/3；5 张向下收敛为 3 张。
+    assert backend.created[0]["quantity_per_grid"] == pytest.approx(3.0)
     decisions = await repository.list_decisions()
     payload = decisions[0]["decision"]
     assert payload["grid_quantity_limited"] is True
-    assert Decimal(payload["grid_quantity_requested"]) == Decimal("3")
-    assert Decimal(payload["grid_quantity_effective"]) == Decimal("2")
+    assert Decimal(payload["grid_quantity_requested"]) == Decimal("5")
+    assert Decimal(payload["grid_quantity_effective"]) == Decimal("3")
 
 
 async def test_agent_raises_grid_quantity_up_to_risk_limits(
@@ -1296,7 +1293,7 @@ async def test_agent_raises_grid_quantity_up_to_risk_limits(
     backend = FakeBackend()
 
     async def risk_config() -> dict[str, object]:
-        return {"max_order_amount": "1000", "max_position_amount": "5000"}
+        return {"max_position_amount": "5000", "max_total_position_amount": "10000"}
 
     async def calculate_grid(symbol: str, **params: Any) -> dict[str, object]:
         return {
@@ -1337,8 +1334,8 @@ async def test_agent_raises_grid_quantity_up_to_risk_limits(
     result = await service.run_cycle(["BTC-USDT"])
 
     assert result.executed is True
-    # 单笔上限 1000 / 15 = 66.7，仓位上限 5000 / 75 = 66.7，
-    # 保证金 1000×3 / 75 = 40，最小者为 40 张。
+    # 单策略上限 5000 / 整网敞口 75 = 66.7，保证金 1000×3 / 75 = 40，
+    # 最小者为 40 张。
     assert backend.created[0]["quantity_per_grid"] == pytest.approx(40.0)
     decisions = await repository.list_decisions()
     payload = decisions[0]["decision"]
@@ -1354,7 +1351,7 @@ async def test_agent_caps_grid_quantity_raise(
     backend = FakeBackend()
 
     async def risk_config() -> dict[str, object]:
-        return {"max_order_amount": "1000000", "max_position_amount": "10000000"}
+        return {"max_position_amount": "1000000", "max_total_position_amount": "10000000"}
 
     async def calculate_grid(symbol: str, **params: Any) -> dict[str, object]:
         return {
@@ -1410,7 +1407,7 @@ async def test_agent_limits_grid_quantity_by_both_side_margin(
     backend = FakeBackend()
 
     async def risk_config() -> dict[str, object]:
-        return {"max_order_amount": "100000", "max_position_amount": "1000000"}
+        return {"max_position_amount": "100000", "max_total_position_amount": "1000000"}
 
     async def calculate_grid(symbol: str, **params: Any) -> dict[str, object]:
         return {
@@ -1464,7 +1461,7 @@ async def test_agent_raises_grid_quantity_within_both_side_margin(
     backend = FakeBackend()
 
     async def risk_config() -> dict[str, object]:
-        return {"max_order_amount": "100000", "max_position_amount": "1000000"}
+        return {"max_position_amount": "100000", "max_total_position_amount": "1000000"}
 
     async def calculate_grid(symbol: str, **params: Any) -> dict[str, object]:
         return {
@@ -1537,7 +1534,8 @@ class ReverseBackend(FakeBackend):
             }
         ]
         self.risk_config: dict[str, Any] = {
-            "max_order_amount": "1000",
+            "max_position_amount": "1000",
+            "max_total_position_amount": "5000",
             "reverse_probe_enabled": True,
             "reverse_min_confidence": "0.6",
             "reverse_cooldown_seconds": 900,
@@ -2477,3 +2475,116 @@ async def test_workflow_retries_once_on_empty_content_error() -> None:
 
     assert result.decision.action is AgentAction.HOLD
     assert llm.max_tokens_seen == [2048, 4096]
+
+
+class SplitBackend(FakeBackend):
+    """可注入持仓与策略的监控/扫描分离测试后端。"""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.position_items: list[dict[str, Any]] = []
+
+    async def get_position(self, symbol: str | None = None) -> list[dict[str, Any]]:
+        return [
+            item
+            for item in self.position_items
+            if symbol is None or item.get("symbol") == symbol
+        ]
+
+
+class RecordingHoldWorkflow:
+    """记录每次上下文并输出 hold 决策的工作流替身。"""
+
+    def __init__(self) -> None:
+        self.contexts: list[AgentContext] = []
+
+    async def run(self, context: AgentContext) -> WorkflowResult:
+        self.contexts.append(context)
+        symbol = context.symbols[0] if context.symbols else ""
+        payload: dict[str, Any] = {"action": "hold", "reason": "观望", "confidence": 0.5}
+        if symbol:
+            payload["symbol"] = symbol
+        return WorkflowResult(decision=AgentDecision.model_validate(payload))
+
+
+async def test_agent_cycle_monitors_mandatory_and_scans_one_pool_symbol(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """有运行策略/持仓的币种每轮必查，其余币种按轮询每次扫描一个。"""
+    backend = SplitBackend()
+    backend.strategies = [
+        {"strategy_id": "str_btc", "symbol": "BTC-USDT", "status": "running"}
+    ]
+    backend.position_items = [{"symbol": "ETH-USDT", "volume": "1", "notional": "100"}]
+    workflow = RecordingHoldWorkflow()
+    service = AgentService(
+        AgentRepository(session_factory), backend, workflow  # type: ignore[arg-type]
+    )
+    configured = ["BTC-USDT", "ETH-USDT", "SOL-USDT", "DOGE-USDT"]
+
+    first = await service.run_cycle(configured)
+
+    assert [item.symbol for item in first.results] == ["BTC-USDT", "ETH-USDT", "SOL-USDT"]
+    assert [item.status for item in first.results] == ["observed", "observed", "observed"]
+    # 每个目标上下文只暴露自己的行情/持仓/策略，且只携带目标币种。
+    assert [ctx.symbols for ctx in workflow.contexts] == [
+        ["BTC-USDT"],
+        ["ETH-USDT"],
+        ["SOL-USDT"],
+    ]
+    assert list(workflow.contexts[1].market) == ["ETH-USDT"]
+    assert [item["symbol"] for item in workflow.contexts[1].positions] == ["ETH-USDT"]
+    assert [item["symbol"] for item in workflow.contexts[0].strategies] == ["BTC-USDT"]
+    assert workflow.contexts[2].strategies == []
+    # 每个子运行各有一条 execution 记录。
+    executions = await AgentRepository(session_factory).list_executions()
+    assert len(executions) == 3
+
+    workflow.contexts.clear()
+    second = await service.run_cycle(configured)
+    assert [item.symbol for item in second.results] == ["BTC-USDT", "ETH-USDT", "DOGE-USDT"]
+
+    # 舆情触发指定扫描池币种时优先扫描触发币种，不消耗轮询游标。
+    workflow.contexts.clear()
+    triggered = await service.run_cycle(
+        configured,
+        trigger={"reason": "sentiment_event", "symbols": ["SOL-USDT"]},
+    )
+    assert [item.symbol for item in triggered.results] == [
+        "BTC-USDT",
+        "ETH-USDT",
+        "SOL-USDT",
+    ]
+
+
+async def test_agent_cycle_rejects_decision_for_unrelated_symbol(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """单币种子运行中模型输出其它币种决策时被拒绝，不进入执行层。"""
+    backend = FakeBackend()
+
+    class WrongSymbolWorkflow:
+        async def run(self, context: AgentContext) -> WorkflowResult:
+            return WorkflowResult(
+                decision=AgentDecision.model_validate(
+                    {
+                        "action": "open_direct",
+                        "symbol": "ETH-USDT",
+                        "direction": "long",
+                        "amount": 100,
+                        "leverage": 2,
+                        "reason": "越权",
+                    }
+                )
+            )
+
+    service = AgentService(
+        AgentRepository(session_factory), backend, WrongSymbolWorkflow()  # type: ignore[arg-type]
+    )
+    result = await service.run_cycle(["BTC-USDT", "ETH-USDT"])
+
+    btc_result = next(item for item in result.results if item.symbol == "BTC-USDT")
+    assert btc_result.executed is False
+    assert btc_result.stage == "symbol_rejected"
+    assert "ETH-USDT" in btc_result.error
+    assert backend.created == []

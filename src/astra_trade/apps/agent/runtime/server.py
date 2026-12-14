@@ -78,6 +78,17 @@ def create_agent_app(runtime: AgentRuntime, token: str) -> FastAPI:
             "executed": result.executed,
             "error": result.error,
             "decision": result.decision.model_dump() if result.decision else None,
+            "results": [
+                {
+                    "symbol": item.symbol,
+                    "execution_id": item.execution_id,
+                    "status": item.status,
+                    "executed": item.executed,
+                    "error": item.error,
+                    "decision": item.decision.model_dump() if item.decision else None,
+                }
+                for item in result.results
+            ],
         }
 
     @app.post("/api/trigger", dependencies=[Depends(require_token)])

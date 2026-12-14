@@ -14,7 +14,11 @@ import structlog
 
 from astra_trade.apps.agent.contracts.context import AgentContext
 from astra_trade.apps.agent.contracts.decision import AgentAction, AgentDecision
-from astra_trade.apps.agent.runtime.limits import _agent_monitored
+from astra_trade.apps.agent.runtime.limits import (
+    _ACTIVE_STRATEGY_STATUSES,
+    _agent_monitored,
+    _decimal_or_none,
+)
 from astra_trade.apps.agent.runtime.service.context_builder import ContextBuilderMixin
 from astra_trade.apps.agent.runtime.service.decision_executor import DecisionExecutorMixin
 from astra_trade.apps.agent.runtime.service.result import AgentRunResult, _ModelUsage
@@ -51,6 +55,8 @@ class AgentService(ContextBuilderMixin, DecisionExecutorMixin, ReverseProbeMixin
         self._account_scope: dict[str, Any] = {}
         # 反向研判追加的模型用量，汇总进本次运行的执行记录。
         self._reverse_usage = _ModelUsage()
+        # 扫描池轮询游标：每轮只扫描一个非必查币种，重启后从头开始。
+        self._scan_cursor = 0
 
     def _scope_fields(self) -> dict[str, Any]:
         """把账户归属展开为仓储插入参数。"""
@@ -113,17 +119,173 @@ class AgentService(ContextBuilderMixin, DecisionExecutorMixin, ReverseProbeMixin
         account_scope: Mapping[str, Any] | None = None,
         trigger: Mapping[str, object] | None = None,
     ) -> AgentRunResult:
-        """在互斥锁内执行分析→风控预检→策略执行→监控闭环。"""
+        """在互斥锁内按「监控与扫描分离」逐个币种执行分析→风控→策略→监控闭环。"""
         trade_mode = AgentTradeMode.normalize(trade_mode)
+        self._account_scope = dict(account_scope or {})
+        configured = [str(item).strip().upper() for item in symbols if str(item).strip()]
+        if not configured:
+            configured = ["BTC-USDT"]
+        targets = await self._plan_targets(configured, trigger)
+        results: list[AgentRunResult] = []
+        for target_symbol, _mode in targets:
+            results.append(
+                await self._run_single(
+                    target_symbol,
+                    known_symbols=configured,
+                    trade_mode=trade_mode,
+                    account_scope=account_scope,
+                    trigger=trigger,
+                )
+            )
+        return self._aggregate_results(results)
+
+    async def _plan_targets(
+        self,
+        configured: list[str],
+        trigger: Mapping[str, object] | None,
+    ) -> list[tuple[str, str]]:
+        """选择本轮目标：有运行策略/持仓的币种必查，其余币种按游标轮询扫描。"""
+        positions = await self._safe_positions()
+        strategies = await self._safe_strategies()
+        active_symbols = {
+            str(item.get("symbol") or "").strip().upper()
+            for item in strategies
+            if str(item.get("status") or "").strip().lower() in _ACTIVE_STRATEGY_STATUSES
+        }
+        position_symbols = {
+            str(item.get("symbol") or "").strip().upper()
+            for item in positions
+            if self._has_nonzero_position(item)
+        }
+        monitored = active_symbols | position_symbols
+        mandatory = [symbol for symbol in configured if symbol in monitored]
+        scan_pool = [symbol for symbol in configured if symbol not in mandatory]
+        scan_target = self._pick_scan_target(scan_pool, trigger)
+        targets: list[tuple[str, str]] = [(symbol, "monitor") for symbol in mandatory]
+        if scan_target:
+            targets.append((scan_target, "scan"))
+        if not targets:
+            targets.append((configured[0], "scan"))
+        return targets
+
+    def _pick_scan_target(
+        self,
+        scan_pool: list[str],
+        trigger: Mapping[str, object] | None,
+    ) -> str | None:
+        """从扫描池选 1 个币种：触发币种优先，否则按轮询游标取下一个。"""
+        if not scan_pool:
+            return None
+        raw_symbols = trigger.get("symbols") if isinstance(trigger, Mapping) else None
+        if isinstance(raw_symbols, (list, tuple)):
+            for item in raw_symbols:
+                candidate = str(item).strip().upper()
+                if candidate in scan_pool:
+                    return candidate
+        index = self._scan_cursor % len(scan_pool)
+        self._scan_cursor = (index + 1) % len(scan_pool)
+        return scan_pool[index]
+
+    @staticmethod
+    def _has_nonzero_position(item: Mapping[str, Any]) -> bool:
+        """判断单条持仓是否非零（张数或名义金额大于 0）。"""
+        volume = _decimal_or_none(item.get("volume")) or Decimal("0")
+        notional = _decimal_or_none(item.get("notional")) or Decimal("0")
+        return volume > 0 or notional > 0
+
+    async def _safe_positions(self) -> list[dict[str, Any]]:
+        """读取全部持仓；失败时降级为空列表，不阻塞本轮运行。"""
+        loader = getattr(self._backend, "get_position", None)
+        if loader is None:
+            return []
+        try:
+            items = await loader()
+        except Exception as exc:
+            logger.warning("agent.positions_unavailable", error=str(exc))
+            return []
+        return [dict(item) for item in (items or []) if isinstance(item, Mapping)]
+
+    async def _safe_strategies(self) -> list[dict[str, Any]]:
+        """读取全部策略；失败时降级为空列表，不阻塞本轮运行。"""
+        loader = getattr(self._backend, "get_strategies", None)
+        if loader is None:
+            return []
+        try:
+            items = await loader()
+        except Exception as exc:
+            logger.warning("agent.strategies_unavailable", error=str(exc))
+            return []
+        return [dict(item) for item in (items or []) if isinstance(item, Mapping)]
+
+    @staticmethod
+    def _aggregate_results(results: list[AgentRunResult]) -> AgentRunResult:
+        """把多个币种子运行聚合为本轮结果，同时保留每个子运行明细。"""
+        if not results:
+            return AgentRunResult("", "observed", None)
+        if len(results) == 1:
+            sub = results[0]
+            return AgentRunResult(
+                sub.execution_id,
+                sub.status,
+                sub.decision,
+                sub.executed,
+                sub.error,
+                sub.stage,
+                sub.symbol,
+                (sub,),
+            )
+        statuses = [item.status for item in results]
+        if all(status == "failed" for status in statuses):
+            status = "failed"
+        elif any(status == "executed" for status in statuses):
+            status = "executed"
+        elif any(status == "rejected" for status in statuses):
+            status = "rejected"
+        else:
+            status = "observed"
+        primary = next((item for item in results if item.executed), None)
+        if primary is None:
+            primary = next((item for item in results if item.status == "failed"), results[0])
+        errors = [f"{item.symbol}: {item.error}" for item in results if item.error]
+        return AgentRunResult(
+            primary.execution_id,
+            status,
+            primary.decision,
+            any(item.executed for item in results),
+            "; ".join(errors),
+            primary.stage,
+            ",".join(item.symbol for item in results if item.symbol),
+            tuple(results),
+        )
+
+    async def _run_single(
+        self,
+        target_symbol: str,
+        *,
+        known_symbols: list[str],
+        trade_mode: AgentTradeMode,
+        account_scope: Mapping[str, Any] | None,
+        trigger: Mapping[str, object] | None,
+    ) -> AgentRunResult:
+        """对单个目标币种执行完整决策闭环，每个目标独立一条 execution 记录。"""
         self._account_scope = dict(account_scope or {})
         self._reverse_usage = _ModelUsage()
         execution_id = await self._repository.start_execution(model="")
-        logger.info("agent.cycle_started", execution_id=execution_id, symbols=symbols)
+        logger.info(
+            "agent.cycle_started",
+            execution_id=execution_id,
+            symbols=[target_symbol],
+        )
         set_execution = getattr(self._workflow, "set_execution", None)
         if set_execution is not None:
             set_execution(execution_id)
         try:
-            context = await self.build_context(symbols, trade_mode, trigger=trigger)
+            context = await self.build_context(
+                [target_symbol],
+                trade_mode,
+                trigger=trigger,
+                target=target_symbol,
+            )
             result = await self._workflow.run(context)
         except Exception as exc:
             logger.exception("agent.cycle_failed", execution_id=execution_id, error=str(exc))
@@ -138,11 +300,18 @@ class AgentService(ContextBuilderMixin, DecisionExecutorMixin, ReverseProbeMixin
                     {
                         "event": "cycle",
                         "execution_id": execution_id,
+                        "symbol": target_symbol,
                         "status": "failed",
                         "error": str(exc),
                     }
                 )
-            return AgentRunResult(execution_id, "failed", None, error=str(exc))
+            return AgentRunResult(
+                execution_id,
+                "failed",
+                None,
+                error=str(exc),
+                symbol=target_symbol,
+            )
 
         await self._persist_tool_calls(execution_id, result)
         decision_id = await self._repository.add_decision(
@@ -165,13 +334,20 @@ class AgentService(ContextBuilderMixin, DecisionExecutorMixin, ReverseProbeMixin
             symbol=result.decision.symbol,
             confidence=result.decision.confidence,
         )
-        executed, error, strategy_id, stage = await self._execute_decision(
-            result.decision,
-            symbols,
-            trade_mode=trade_mode,
-            execution_id=execution_id,
-            decision_id=decision_id,
-        )
+        decision_symbol = str(result.decision.symbol or "").strip().upper()
+        if decision_symbol and decision_symbol != target_symbol.upper():
+            executed = False
+            error = f"决策币种 {decision_symbol} 不在本轮目标 {target_symbol}"
+            strategy_id = None
+            stage = "symbol_rejected"
+        else:
+            executed, error, strategy_id, stage = await self._execute_decision(
+                result.decision,
+                known_symbols,
+                trade_mode=trade_mode,
+                execution_id=execution_id,
+                decision_id=decision_id,
+            )
         monitoring = await self._monitoring_snapshot()
         if strategy_id:
             await self._repository.attach_decision_strategy(decision_id, strategy_id)
@@ -220,6 +396,7 @@ class AgentService(ContextBuilderMixin, DecisionExecutorMixin, ReverseProbeMixin
                 {
                     "event": "cycle",
                     "execution_id": execution_id,
+                    "symbol": target_symbol,
                     "status": final_status,
                     "stage": stage,
                     "model": total_model,
@@ -232,7 +409,15 @@ class AgentService(ContextBuilderMixin, DecisionExecutorMixin, ReverseProbeMixin
                     "monitoring": monitoring,
                 }
             )
-        return AgentRunResult(execution_id, final_status, result.decision, executed, error, stage)
+        return AgentRunResult(
+            execution_id,
+            final_status,
+            result.decision,
+            executed,
+            error,
+            stage,
+            target_symbol,
+        )
 
     async def _monitoring_snapshot(self) -> dict[str, int]:
         """执行后重新读取策略状态，避免监控统计停留在决策前。"""

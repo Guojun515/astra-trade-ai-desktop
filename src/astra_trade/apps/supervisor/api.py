@@ -1006,10 +1006,10 @@ def create_app(
     async def agent_run() -> Any:
         """手动触发一次 Agent 分析。
 
-        一轮分析包含模型推理与工具调用，远超普通接口耗时，
-        转发超时放宽到 60 秒，避免 Supervisor 先返回 504。
+        一轮分析可能包含多个币种子运行，模型推理与工具调用远超普通接口耗时，
+        转发超时放宽到 300 秒，避免 Supervisor 先返回 504。
         """
-        return await _forward(agent, "POST", "/api/run", timeout=60.0)
+        return await _forward(agent, "POST", "/api/run", timeout=300.0)
 
     @app.get("/api/exchange/status", dependencies=[Depends(require_token)])
     async def exchange_status() -> dict[str, Any]:

@@ -126,7 +126,7 @@ def build_tool_registry(
     registry.register(
         ToolDefinition(
             "get_risk_config",
-            "获取最大杠杆、单笔与持仓上限、止损等风控配置；amount 是保证金，单笔上限是名义金额。",
+            "获取最大杠杆、单策略最大名义仓位、总名义额度、止损等风控配置；amount 是保证金。",
             get_risk_config,
         )
     )
@@ -188,7 +188,7 @@ def build_tool_registry(
             "calculate_grid",
             "按网格区间计算上下限、格数、间距、每格方向与整体止损，并返回合约面值与价格步长；"
             "只传 symbol 时返回按当前价 ± N×ATR 的建议区间（band_source=derived）。"
-            "另返回 suggested_quantity_per_grid：按单笔上限与仓位上限反算的每格建议张数，"
+            "另返回 suggested_quantity_per_grid：按单策略最大名义仓位与总名义额度反算的每格建议张数，"
             "可直接作为 create_grid 的 quantity_per_grid。",
             calculate_grid,
             schema=_calculate_grid_schema(),

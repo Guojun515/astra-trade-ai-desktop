@@ -57,8 +57,8 @@ async def build_services(
         RiskConfig(
             enable_trading=True,
             max_leverage=10,
-            max_order_amount=Decimal("1000"),
             max_position_amount=Decimal("5000"),
+            max_total_position_amount=Decimal("10000"),
             atr_timeframe="1h",
             atr_period=14,
             atr_multiplier=Decimal("2"),
@@ -424,7 +424,7 @@ async def test_worker_create_strategy_keeps_account_scope(
 async def test_worker_preflight_reports_margin_limits(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    """预检超限时降到单笔上限，并返回按杠杆换算后的最大保证金。"""
+    """预检不再按单笔降额，并返回单策略仓位与总名义额度换算的保证金上限。"""
     strategies, trading_repo, risk, trading, market = await build_services(session_factory)
     direct = DirectStrategyEngine(strategies, trading, risk, market)
     grid = GridStrategyEngine(strategies, EngineGridPort(trading), risk, market)
@@ -441,8 +441,8 @@ async def test_worker_preflight_reports_margin_limits(
         RiskConfig(
             enable_trading=True,
             max_leverage=10,
-            max_order_amount=Decimal("100"),
-            max_position_amount=Decimal("5000"),
+            max_position_amount=Decimal("500"),
+            max_total_position_amount=Decimal("1000"),
         )
     )
     await trading.refresh_account()
@@ -458,13 +458,14 @@ async def test_worker_preflight_reports_margin_limits(
     )
 
     assert result["approved"] is True
-    assert result["plan"]["notional"] == "100"
-    assert result["plan"]["volume"] == "1"
-    assert result["plan"]["requested_notional"] == "300"
-    assert result["adjusted"]["amount"] == "33.33333333"
+    assert result["plan"]["notional"] == "300"
+    assert result["plan"]["volume"] == "3"
+    assert "adjusted" not in result
     assert result["limits"]["leverage"] == 3
-    assert result["limits"]["max_margin"] == "33.33333333"
-    assert result["limits"]["max_margin_by_leverage"]["3"] == "33.33333333"
+    assert result["limits"]["max_position_amount"] == "500.00000000"
+    assert result["limits"]["max_total_position_amount"] == "1000.00000000"
+    assert result["limits"]["max_margin"] == "166.66666666"
+    assert result["limits"]["max_margin_by_leverage"]["3"] == "166.66666666"
     assert "min_margin" in result["limits"]
 
 
@@ -519,8 +520,8 @@ async def test_worker_preflight_market_renew_failure_guides_retry(
         RiskConfig(
             enable_trading=True,
             max_leverage=10,
-            max_order_amount=Decimal("100"),
-            max_position_amount=Decimal("5000"),
+            max_position_amount=Decimal("100"),
+            max_total_position_amount=Decimal("5000"),
         )
     )
     await trading.refresh_account()
@@ -549,8 +550,9 @@ async def test_worker_preflight_market_renew_failure_guides_retry(
     assert Decimal(preflight["stop_loss_price"]) == Decimal(result["plan"]["stop_loss_price"])
     assert preflight["payload"]["reason"] == result["reason"]
     assert preflight["payload"]["market"]["renewed"] is False
-    # 降额结果同步落进审计 plan。
-    assert preflight["payload"]["plan"]["adjusted"] == result["adjusted"]
+    # 删除单笔上限后预检不再产生降额结果。
+    assert "adjusted" not in result
+    assert "adjusted" not in preflight["payload"]["plan"]
 
 
 async def test_risk_record_zero_decimals_serialize_without_exponent(
@@ -658,12 +660,11 @@ async def test_worker_calculate_grid_derives_band_without_prices(
 async def test_worker_calculate_grid_suggests_quantity_from_risk_limits(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    """反算建议张数：单笔上限与仓位上限取较小值，避免永远只挂 1 张。
+    """反算建议张数：按单策略最大名义仓位与总名义剩余额度取允许值。
 
     价格 100、ATR 5、默认 2×ATR ⇒ 区间 90~110、10 格、面值 1。
-    单侧 5 格敞口 ≈ 5×100 = 500，单笔最贵 ≈ 110；风控 1000 / 5000。
-    单笔上限允许 1000/110 = 9.09 张，仓位上限允许 5000/500 = 10 张，
-    取较小者向下取整 ⇒ 9 张。
+    单侧 5 格敞口略高于 500（约 555）；风控单策略 5000 / 总额度 10000，
+    可用者向下取整 ⇒ 9 张。
     """
     strategies, trading_repo, risk, trading, market = await build_services(session_factory)
     backend = _worker_backend(market, risk, trading, strategies, trading_repo)
@@ -671,8 +672,9 @@ async def test_worker_calculate_grid_suggests_quantity_from_risk_limits(
     preview = await backend.calculate_grid("BTC-USDT")
 
     assert preview["suggested_quantity_per_grid"] == "9"
-    assert Decimal(preview["max_order_amount"]) == Decimal("1000")
-    # 建议值不能把计划撑爆：按建议张数重算仍在仓位上限内。
+    assert Decimal(preview["max_position_amount"]) == Decimal("5000")
+    assert Decimal(preview["max_total_position_amount"]) == Decimal("10000")
+    # 建议值不能把计划撑爆：按建议张数重算仍在单策略仓位上限内。
     applied = await backend.calculate_grid("BTC-USDT", quantity_per_grid="9")
     assert Decimal(applied["max_exposure"]) <= Decimal("5000")
 
@@ -706,8 +708,8 @@ async def test_worker_grid_preflight_uses_both_side_margin(
         RiskConfig(
             enable_trading=True,
             max_leverage=10,
-            max_order_amount=Decimal("100000"),
-            max_position_amount=Decimal("1000000"),
+            max_position_amount=Decimal("100000"),
+            max_total_position_amount=Decimal("1000000"),
         )
     )
     await trading.refresh_account()
@@ -752,8 +754,8 @@ async def test_worker_grid_preflight_reports_margin_limits_by_leverage(
         RiskConfig(
             enable_trading=True,
             max_leverage=10,
-            max_order_amount=Decimal("1000"),
-            max_position_amount=Decimal("5000"),
+            max_position_amount=Decimal("1000"),
+            max_total_position_amount=Decimal("5000"),
         )
     )
     await trading.refresh_account()
@@ -794,8 +796,8 @@ async def test_worker_grid_preflight_limits_share_position_cap(
         RiskConfig(
             enable_trading=True,
             max_leverage=10,
-            max_order_amount=Decimal("5000"),
             max_position_amount=Decimal("5000"),
+            max_total_position_amount=Decimal("5000"),
         )
     )
     await trading_repo.replace_positions(
@@ -849,8 +851,8 @@ async def test_worker_grid_preflight_rejects_when_both_side_margin_short(
         RiskConfig(
             enable_trading=True,
             max_leverage=10,
-            max_order_amount=Decimal("100000"),
-            max_position_amount=Decimal("1000000"),
+            max_position_amount=Decimal("100000"),
+            max_total_position_amount=Decimal("1000000"),
         )
     )
     await trading.refresh_account()

@@ -1,6 +1,6 @@
 """交易对风控覆盖编辑对话框。
 
-只编辑「按交易对有意义」的字段：单笔/仓位名义上限、ATR 参数与止盈距离；
+只编辑「按交易对有意义」的字段：单策略最大名义仓位、ATR 参数与止盈距离；
 留空表示继承账户默认值。杠杆与开关类参数不属于本对话框。
 """
 
@@ -60,7 +60,7 @@ class RiskOverrideDialog(QDialog):
         dialog_header(
             layout,
             "编辑交易对风控" if symbol else "新增交易对覆盖",
-            "留空即继承账户默认；单笔上限不能大于仓位上限。杠杆与开关类参数仍按账户生效。",
+            "留空即继承账户默认；杠杆、总名义额度与开关类参数仍按账户生效。",
             self,
         )
         form = QFormLayout()
@@ -72,8 +72,7 @@ class RiskOverrideDialog(QDialog):
         if symbol:
             set_value(self.symbol, symbol)
             self.symbol.setEnabled(False)
-        self.max_order_amount = self._line("单笔上限", "max_order_amount")
-        self.max_position_amount = self._line("仓位上限", "max_position_amount")
+        self.max_position_amount = self._line("单策略仓位上限", "max_position_amount")
         self.atr_timeframe = ComboBox(self)
         fill_mapping(self.atr_timeframe, _ATR_TIMEFRAME_OPTIONS)
         self.atr_period = self._line("ATR 根数", "atr_period")
@@ -82,8 +81,7 @@ class RiskOverrideDialog(QDialog):
         fill_mapping(self.take_profit_mode, _TAKE_PROFIT_OPTIONS)
         self.take_profit = self._line("止盈距离", "take_profit")
         form.addRow("交易对", self.symbol)
-        form.addRow("单笔上限 (USDT)", self.max_order_amount)
-        form.addRow("仓位上限 (USDT)", self.max_position_amount)
+        form.addRow("单策略最大名义仓位 (USDT)", self.max_position_amount)
         form.addRow("ATR 周期", self.atr_timeframe)
         form.addRow("ATR 根数", self.atr_period)
         form.addRow("ATR 倍数", self.atr_multiplier)
@@ -111,7 +109,6 @@ class RiskOverrideDialog(QDialog):
         """生成保存请求；空字符串表示继承账户默认。"""
         manual = current_value(self.take_profit_mode) == "MANUAL"
         return {
-            "max_order_amount": self.max_order_amount.text().strip(),
             "max_position_amount": self.max_position_amount.text().strip(),
             "atr_timeframe": current_value(self.atr_timeframe),
             "atr_period": self.atr_period.text().strip(),
@@ -138,7 +135,6 @@ class RiskOverrideDialog(QDialog):
     def _fill(self) -> None:
         """编辑时回填已有覆盖值。"""
         for key, edit in (
-            ("max_order_amount", self.max_order_amount),
             ("max_position_amount", self.max_position_amount),
             ("atr_period", self.atr_period),
             ("atr_multiplier", self.atr_multiplier),
