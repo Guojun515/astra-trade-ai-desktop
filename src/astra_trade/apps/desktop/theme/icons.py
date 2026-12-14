@@ -30,8 +30,8 @@ _LOGO_CACHE: dict[int, QPixmap] = {}
 def _brand_asset(name: str) -> Path | None:
     """查找品牌图标资源，兼容开发目录、安装包与 PyInstaller。"""
     candidates = (
-        resource_root() / "src" / "astra_trade" / "desktop" / "assets" / name,
-        resource_root() / "astra_trade" / "desktop" / "assets" / name,
+        resource_root() / "src" / "astra_trade" / "apps" / "desktop" / "assets" / name,
+        resource_root() / "astra_trade" / "apps" / "desktop" / "assets" / name,
         Path(__file__).resolve().parent.parent / "assets" / name,
     )
     for path in candidates:

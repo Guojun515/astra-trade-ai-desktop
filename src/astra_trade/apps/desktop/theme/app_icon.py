@@ -27,8 +27,8 @@ _ICON_CACHE: list[QIcon] = []
 def _assets_dir() -> Path | None:
     """定位图标资源目录，兼容源码、onedir 与 onefile 打包。"""
     candidates = (
-        resource_root() / "src" / "astra_trade" / "desktop" / "assets",
-        resource_root() / "astra_trade" / "desktop" / "assets",
+        resource_root() / "src" / "astra_trade" / "apps" / "desktop" / "assets",
+        resource_root() / "astra_trade" / "apps" / "desktop" / "assets",
         Path(__file__).resolve().parents[1] / "assets",
     )
     for path in candidates:
