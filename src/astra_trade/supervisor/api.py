@@ -34,15 +34,14 @@ from fastapi import (
 )
 
 from astra_trade import __version__
-from astra_trade.agent.config import (
+from astra_trade.agent.config.agent import AgentRuntimeConfig, AgentTradeMode
+from astra_trade.agent.config.models import (
     AI_TASKS,
-    AgentRuntimeConfig,
-    AgentTradeMode,
     AIModelConfig,
     AIProviderConfig,
 )
-from astra_trade.agent.client import LlmError
-from astra_trade.agent.factory import UnsupportedProviderError, create_llm_client
+from astra_trade.agent.llm.client import LlmError
+from astra_trade.agent.llm.factory import UnsupportedProviderError, create_llm_client
 from astra_trade.common.config import get_settings
 from astra_trade.common.contracts import (
     ProcessActionResponse,

@@ -1,4 +1,4 @@
-"""行情中心页面：左侧市场列表 + 中间 K 线 + 右侧盘口/实时成交。"""
+﻿"""行情中心页面：左侧市场列表 + 中间 K 线 + 右侧盘口/实时成交。"""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from astra_trade.agent.config import AI_TASK_LABELS
+from astra_trade.agent.config.models import AI_TASK_LABELS
 from astra_trade.common.symbols import DEFAULT_EXCHANGE_SYMBOLS
 from astra_trade.desktop.charts.market_chart import MarketChart
 from astra_trade.desktop.services.api_client import SupervisorApiClient

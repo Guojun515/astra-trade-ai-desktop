@@ -1,4 +1,4 @@
-[project]
+﻿[project]
 name = "astra-trade-ai"
 version = "0.1.0"
 description = "AstraTrade AI — local AI automated trading system"
@@ -43,7 +43,7 @@ dev = [
 [project.scripts]
 astra-trade = "astra_trade.launcher.main:main"
 astra-supervisor = "astra_trade.supervisor.main:main"
-astra-agent = "astra_trade.agent.runtime.main:main"
+astra-agent = "astra_trade.agent.main:main"
 astra-worker = "astra_trade.trading.worker.main:main"
 astra-desktop = "astra_trade.desktop.app:main"
 

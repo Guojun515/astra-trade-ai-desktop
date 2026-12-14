@@ -14,7 +14,7 @@ from typing import Any
 import structlog
 
 from astra_trade.agent.config.agent import AgentTradeMode
-from astra_trade.agent.contracts.decision import AgentDecision
+from astra_trade.agent.contracts.decision import AgentAction, AgentDecision
 from astra_trade.trading.risk.config import RiskConfig
 from astra_trade.trading.risk.limits import amount_text, margin_cap, margins_by_leverage
 

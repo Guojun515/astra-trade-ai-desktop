@@ -1,4 +1,4 @@
-"""AI 管理页面：左侧供应商列表 + 右侧供应商配置、模型列表、任务模型绑定与 Agent 配置审计。"""
+﻿"""AI 管理页面：左侧供应商列表 + 右侧供应商配置、模型列表、任务模型绑定与 Agent 配置审计。"""
 
 from __future__ import annotations
 
@@ -25,7 +25,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from astra_trade.agent.config import AI_TASKS, AgentTradeMode
+from astra_trade.agent.config.models import AI_TASKS
+from astra_trade.agent.config.agent import AgentTradeMode
 from astra_trade.common.time import utc_now_ms
 from astra_trade.desktop.services.api_client import SupervisorApiClient
 from astra_trade.desktop.theme.icons import make_icon

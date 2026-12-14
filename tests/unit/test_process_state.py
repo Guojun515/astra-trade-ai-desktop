@@ -11,14 +11,14 @@ from astra_trade.supervisor.state import ManagedProcess, build_process_command
 
 def test_build_process_command() -> None:
     """验证子进程启动命令包含模块名、端口参数且顺序正确。"""
-    spec = ProcessSpec(name="agent", module="astra_trade.agent.runtime.main")
+    spec = ProcessSpec(name="agent", module="astra_trade.agent.main")
 
     command = build_process_command(spec, "python.exe", 8766)
 
     assert command == [
         "python.exe",
         "-m",
-        "astra_trade.agent.runtime.main",
+        "astra_trade.agent.main",
         "--port",
         "8766",
     ]

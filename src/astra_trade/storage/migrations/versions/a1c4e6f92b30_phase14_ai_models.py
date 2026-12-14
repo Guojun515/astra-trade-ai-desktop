@@ -27,7 +27,7 @@ depends_on: Union[str, Sequence[str], None] = None
 
 DECIMAL = sa.Numeric(precision=38, scale=18)
 
-# 与 astra_trade.agent.config.AI_TASKS 保持一致；迁移不依赖应用代码。
+# 与 astra_trade.agent.config.models.AI_TASKS 保持一致；迁移不依赖应用代码。
 _TASKS = ("market_analysis", "strategy_decision", "tool_call")
 
 

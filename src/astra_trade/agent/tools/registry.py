@@ -14,7 +14,8 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol
 
-from astra_trade.agent.config import AgentTradeMode
+from astra_trade.agent.config.agent import AgentTradeMode
+from astra_trade.agent.tools.backend import ToolBackend, ToolError
 
 ToolHandler = Callable[[Mapping[str, Any]], Awaitable[dict[str, Any]]]
 
@@ -430,9 +431,7 @@ def _calculate_grid_schema() -> dict[str, Any]:
 
 
 __all__ = [
-    "ToolBackend",
-    "ToolDefinition",
-    "ToolError",
-    "ToolRegistry",
+        "ToolDefinition",
+        "ToolRegistry",
     "build_tool_registry",
 ]

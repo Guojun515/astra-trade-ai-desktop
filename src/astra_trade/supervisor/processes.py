@@ -15,7 +15,7 @@ class ProcessSpec:
 
     Attributes:
         name: 进程逻辑名称，用于日志与状态展示。
-        module: 以模块方式启动的目标，例如 ``astra_trade.agent.runtime.main``。
+        module: 以模块方式启动的目标，例如 ``astra_trade.agent.main``。
         args: 附加命令行参数。
     """
 
@@ -26,6 +26,6 @@ class ProcessSpec:
 
 # 默认由 Supervisor 托管的进程列表；桌面 UI 不在此列。
 DEFAULT_PROCESSES: tuple[ProcessSpec, ...] = (
-    ProcessSpec(name="agent", module="astra_trade.agent.runtime.main"),
+    ProcessSpec(name="agent", module="astra_trade.agent.main"),
     ProcessSpec(name="worker", module="astra_trade.trading.worker.main"),
 )

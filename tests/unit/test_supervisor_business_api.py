@@ -9,7 +9,7 @@ import httpx
 from fastapi.testclient import TestClient
 from test_supervisor_api import FakeManager
 
-from astra_trade.agent.client import LlmUnavailable, ModelResponse
+from astra_trade.agent.llm.client import LlmUnavailable, ModelResponse
 from astra_trade.supervisor.api import create_app
 from astra_trade.trading.account.config import ExchangeAccountConfig, ExchangeConfig
 
@@ -344,7 +344,7 @@ class FakeLlmClient:
 
 def _ai_fixtures(api_key: str = "sk-test") -> tuple[Any, Any]:
     """构造测试用的模型与供应商配置。"""
-    from astra_trade.agent.config import AIModelConfig, AIProviderConfig
+    from astra_trade.agent.config.models import AIModelConfig, AIProviderConfig
 
     provider = AIProviderConfig(
         provider_id="prov1",
@@ -402,7 +402,7 @@ def test_ai_model_test_endpoint(monkeypatch: object) -> None:
 def test_ai_provider_test_endpoint(monkeypatch: object) -> None:
     """验证供应商测试逐个模型真实请求并汇总结果。"""
     import astra_trade.supervisor.api as api_module
-    from astra_trade.agent.config import AIModelConfig
+    from astra_trade.agent.config.models import AIModelConfig
 
     _, provider = _ai_fixtures()
     first = AIModelConfig(model_id="m1", provider_id="prov1", model_name="deepseek-chat")

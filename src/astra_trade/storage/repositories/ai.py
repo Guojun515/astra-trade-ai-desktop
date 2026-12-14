@@ -1,4 +1,4 @@
-"""AI Provider、模型、任务绑定与 Agent 配置仓储。"""
+﻿"""AI Provider、模型、任务绑定与 Agent 配置仓储。"""
 
 from __future__ import annotations
 
@@ -9,10 +9,9 @@ from typing import Any
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from astra_trade.agent.config import (
+from astra_trade.agent.config.agent import AgentRuntimeConfig, AgentTradeMode
+from astra_trade.agent.config.models import (
     AI_TASK_CODES,
-    AgentRuntimeConfig,
-    AgentTradeMode,
     AIModelConfig,
     AIProviderConfig,
     AITaskBindingConfig,

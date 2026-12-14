@@ -56,7 +56,7 @@ async def test_manager_inherits_console_in_development(
     command = captured["command"]
     assert isinstance(command, tuple)
     assert "-m" in command
-    assert "astra_trade.agent.runtime.main" in command
+    assert "astra_trade.agent.main" in command
     assert "stdout" not in captured
     assert "stderr" not in captured
 
