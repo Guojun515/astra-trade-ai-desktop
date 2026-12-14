@@ -18,7 +18,6 @@ from PySide6.QtWidgets import (
 )
 
 from astra_trade.apps.desktop.services.api_client import SupervisorApiClient
-from astra_trade.apps.desktop.services.api_task import run_api_task
 from astra_trade.apps.desktop.theme.icons import make_icon
 from astra_trade.apps.desktop.viewmodels.context import DesktopContext
 from astra_trade.apps.desktop.views.agent_sentiment_tab import AgentSentimentTab
@@ -283,9 +282,12 @@ class AgentConfigPage(BasePage):
         row.setSpacing(14)
 
         left = Panel("系统提示词", "当前 Agent 实际生效的内置提示词", tab)
-        left.setFixedWidth(250)
+        left.setFixedWidth(280)
         for key, title, badge, tone, _desc, _content in _AGENT_PROMPTS:
             item = MasterListItem(key, title, left)
+            item.title_label.setStyleSheet("font-size: 12px; font-weight: 600;")
+            item.title_label.setWordWrap(True)
+            item.setToolTip(title)
             item.set_status(badge, tone)
             item.clicked.connect(self._select_prompt)
             left.add_widget(item)
@@ -378,11 +380,10 @@ class AgentConfigPage(BasePage):
         """保存当前非锁定提示词片段覆盖。"""
         key = self._current_prompt_key
         content = self.prompt_editor.toPlainText()
-        run_api_task(
-            self,
-            lambda: self.context.api_client.save_agent_prompt(key, content),
-            on_success=lambda _res: self._on_prompt_saved(key, content),
-            on_error=lambda msg: show_toast(self, msg, self.context.theme.tokens, level="error"),
+        self.context.fetch_async(
+            lambda client: client.save_agent_prompt(key, content),
+            lambda _res: self._on_prompt_saved(key, content),
+            lambda msg: show_toast(self, msg, self.context.theme.tokens, level="error"),
         )
 
     def _on_prompt_saved(self, key: str, content: str) -> None:
@@ -396,11 +397,10 @@ class AgentConfigPage(BasePage):
     def _reset_prompt_override(self) -> None:
         """恢复当前提示词片段为内置默认。"""
         key = self._current_prompt_key
-        run_api_task(
-            self,
-            lambda: self.context.api_client.reset_agent_prompt(key),
-            on_success=lambda _res: self._on_prompt_reset(key),
-            on_error=lambda msg: show_toast(self, msg, self.context.theme.tokens, level="error"),
+        self.context.fetch_async(
+            lambda client: client.reset_agent_prompt(key),
+            lambda _res: self._on_prompt_reset(key),
+            lambda msg: show_toast(self, msg, self.context.theme.tokens, level="error"),
         )
 
     def _on_prompt_reset(self, key: str) -> None:
@@ -413,15 +413,14 @@ class AgentConfigPage(BasePage):
 
     def _preview_composed_prompt(self) -> None:
         """预览默认决策场景下组合出的完整系统提示词。"""
-        run_api_task(
-            self,
-            lambda: self.context.api_client.preview_agent_prompts(
+        self.context.fetch_async(
+            lambda client: client.preview_agent_prompts(
                 target="agent.decision",
                 reason="scheduled",
                 present_sections=["sentiment"],
             ),
-            on_success=lambda res: self._show_preview_result(res),
-            on_error=lambda msg: show_toast(self, msg, self.context.theme.tokens, level="error"),
+            lambda res: self._show_preview_result(res),
+            lambda msg: show_toast(self, msg, self.context.theme.tokens, level="error"),
         )
 
     def _show_preview_result(self, res: dict[str, Any]) -> None:
@@ -515,17 +514,26 @@ class AgentConfigPage(BasePage):
         self.tasks_hint.setText("有未保存的绑定修改，请点击「保存绑定」")
 
     def fetch_data(self, client: SupervisorApiClient) -> dict[str, Any]:
-        """后台读取 Agent 配置、任务清单、可用模型与交易所可用币种。"""
-        self.sentiment_tab.load_sources()
+        """后台读取 Agent 配置、任务清单、可用模型、交易所可用币种与舆情数据源。"""
+        try:
+            intel_sources = client.intel_sources()
+        except Exception:
+            intel_sources = []
+        try:
+            prompts = client.agent_prompts()
+        except Exception:
+            prompts = []
         return {
             "agent_config": client.agent_config(),
             "tasks": client.ai_tasks(),
             "models": client.ai_models(),
             "exchanges": client.exchanges(),
+            "intel_sources": intel_sources,
+            "prompts": prompts,
         }
 
     def apply_data(self, data: Any) -> None:
-        """回填调度表单、可用币种下拉与任务模型绑定下拉。"""
+        """回填调度表单、可用币种下拉、任务模型绑定与舆情数据源。"""
         if not isinstance(data, dict):
             return
         cfg = data.get("agent_config")
@@ -540,6 +548,30 @@ class AgentConfigPage(BasePage):
             self._apply_agent_form()
         if not self._tasks_dirty:
             self._render_tasks()
+        intel_sources = data.get("intel_sources")
+        if isinstance(intel_sources, list) and intel_sources:
+            self.sentiment_tab._apply_sources(intel_sources)
+        prompts = data.get("prompts")
+        if isinstance(prompts, list) and prompts:
+            self._sync_prompts(prompts)
+
+    def _sync_prompts(self, items: list[dict[str, Any]]) -> None:
+        """同步后端返回的提示词覆盖状态与版本号。"""
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            key = str(item.get("key") or "")
+            rec = self._prompt_records.get(key)
+            if rec is None:
+                continue
+            rec["content"] = str(item.get("content") or rec.get("content") or "")
+            rec["default_content"] = str(
+                item.get("default_content") or rec.get("default_content") or ""
+            )
+            rec["customized"] = bool(item.get("customized"))
+            rec["version"] = int(item.get("version") or 1)
+        if self.prompt_editor.isReadOnly():
+            self._select_prompt(self._current_prompt_key)
 
     def _extract_available_symbols(self, exchanges: list[dict[str, Any]]) -> list[str]:
         """从当前关联或默认交易所提取可选交易对，缺失时回退上下文或默认列表。"""

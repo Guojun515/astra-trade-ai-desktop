@@ -67,7 +67,7 @@ class Settings(BaseSettings):
     agent_health_port: int = 8766  # Agent Runtime 健康检查端口
     worker_health_port: int = 8767  # Trading Worker 健康检查端口
     intel_health_port: int = 8768  # Intel Worker 健康检查端口
-    intel_enabled: bool = False  # 是否启用舆情采集子进程（默认关闭，按需启用）
+    intel_enabled: bool = True  # 是否启用舆情采集子进程（默认开启，可通过 ASTRA_INTEL_ENABLED=false 关闭）
     health_check_interval_seconds: float = 2.0  # 健康检查间隔
     health_check_timeout_seconds: float = 1.5  # 单次健康检查超时
     process_stop_timeout_seconds: float = 5.0  # 优雅停止等待上限

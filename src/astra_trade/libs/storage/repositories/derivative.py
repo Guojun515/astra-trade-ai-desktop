@@ -53,7 +53,7 @@ class DerivativeRepository:
         symbol: str,
         metric: str,
         *,
-        exchange_id: int = 0,
+        exchange_id: int | None = 0,
         since_ms: int = 0,
         limit: int = 500,
     ) -> list[dict[str, Any]]:
@@ -63,7 +63,7 @@ class DerivativeRepository:
                 MarketDerivativeMetric.symbol == symbol,
                 MarketDerivativeMetric.metric == metric,
             )
-            if exchange_id > 0:
+            if exchange_id is not None and exchange_id > 0:
                 stmt = stmt.where(MarketDerivativeMetric.exchange_id == exchange_id)
             if since_ms > 0:
                 stmt = stmt.where(MarketDerivativeMetric.ts_ms >= since_ms)
@@ -86,7 +86,7 @@ class DerivativeRepository:
         self,
         symbol: str,
         *,
-        exchange_id: int = 0,
+        exchange_id: int | None = 0,
         now_ms: int | None = None,
     ) -> dict[str, Any]:
         """汇总某币种当前衍生品指标、24h 变化与 30 天历史分位。"""

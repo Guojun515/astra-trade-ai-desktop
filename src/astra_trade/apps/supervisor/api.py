@@ -910,6 +910,19 @@ def create_app(
             timeout=_MARKET_TIMEOUT_SECONDS,
         )
 
+    @app.get("/api/market/derivatives", dependencies=[Depends(require_token)])
+    async def market_derivatives(
+        symbol: str = Query(default="BTC-USDT"),
+        metric: str | None = Query(default=None),
+        limit: int = Query(default=200, ge=1, le=2000),
+    ) -> dict[str, Any]:
+        """转发查询 Worker 采集的 HTX 衍生品情绪指标与历史曲线。"""
+        params: dict[str, Any] = {"symbol": symbol, "limit": limit}
+        if metric:
+            params["metric"] = metric
+        res = await _forward(worker, "GET", "/api/market/derivatives", params=params)
+        return dict(res) if isinstance(res, dict) else {}
+
     @app.get("/api/market/{symbol}/contract", dependencies=[Depends(require_token)])
     async def market_contract(symbol: str, account_id: int | None = None) -> Any:
         """交易所合约规格（按账户）。"""
@@ -1976,19 +1989,6 @@ def create_app(
             return {"available": True, **res} if isinstance(res, dict) else {"available": False, "items": []}
         except HTTPException:
             return {"available": False, "items": []}
-
-    @app.get("/api/market/derivatives", dependencies=[Depends(require_token)])
-    async def market_derivatives(
-        symbol: str = Query(default="BTC-USDT"),
-        metric: str | None = Query(default=None),
-        limit: int = Query(default=200, ge=1, le=2000),
-    ) -> dict[str, Any]:
-        """转发查询 Worker 采集的 HTX 衍生品情绪指标与历史曲线。"""
-        params: dict[str, Any] = {"symbol": symbol, "limit": limit}
-        if metric:
-            params["metric"] = metric
-        res = await _forward(worker, "GET", "/api/market/derivatives", params=params)
-        return dict(res) if isinstance(res, dict) else {}
 
     @app.websocket("/ws/status")
     async def websocket_status(

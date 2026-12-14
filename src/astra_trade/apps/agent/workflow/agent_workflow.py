@@ -178,20 +178,54 @@ class AgentWorkflow:
             payload = payloads[0]
             if self._router.client_for(TASK_STRATEGY_DECISION) is not self._router.client_for(task):
                 decision_messages = [*messages, {"role": "user", "content": FINAL_DECISION_HINT}]
-                response = await self._complete(TASK_STRATEGY_DECISION, decision_messages)
-                prompt_tokens += response.prompt_tokens
-                completion_tokens += response.completion_tokens
-                latency_ms += response.latency_ms
-                task_models[TASK_STRATEGY_DECISION] = response.model
-                payloads = parse_json_objects(response.content)
-                if not payloads:
-                    response, payloads = await self._repair_json_response(
-                        TASK_STRATEGY_DECISION, decision_messages, response
-                    )
+                for _ in range(2):
+                    response = await self._complete(TASK_STRATEGY_DECISION, decision_messages)
                     prompt_tokens += response.prompt_tokens
                     completion_tokens += response.completion_tokens
                     latency_ms += response.latency_ms
                     task_models[TASK_STRATEGY_DECISION] = response.model
+                    payloads = parse_json_objects(response.content)
+                    if not payloads:
+                        response, payloads = await self._repair_json_response(
+                            TASK_STRATEGY_DECISION, decision_messages, response
+                        )
+                        prompt_tokens += response.prompt_tokens
+                        completion_tokens += response.completion_tokens
+                        latency_ms += response.latency_ms
+                        task_models[TASK_STRATEGY_DECISION] = response.model
+                    decision_tools = [p for p in payloads if isinstance(p.get("tool"), str)]
+                    if decision_tools and len(calls) < self._max_tool_calls:
+                        # 决策模型补充请求工具且仍在额度内：代为执行后再强制收敛到最终决策。
+                        decision_messages.append({"role": "assistant", "content": response.content})
+                        extra_results: list[dict[str, Any]] = []
+                        for tp in decision_tools:
+                            if len(calls) >= self._max_tool_calls:
+                                break
+                            tname = str(tp["tool"])
+                            targs = tp.get("arguments")
+                            args = targs if isinstance(targs, dict) else {}
+                            try:
+                                if self._tools.get(tname).write:
+                                    raise ToolError(
+                                        f"工具 {tname} 是写操作，必须通过最终决策执行，不能在工具循环中调用"
+                                    )
+                                res = await self._tools.call(tname, args)
+                                calls.append(ToolInvocation(tname, args, res))
+                            except ToolError as exc:
+                                calls.append(ToolInvocation(tname, args, error=str(exc)))
+                                res = {"error": str(exc)}
+                            extra_results.append(res)
+                        merged_extra = extra_results[0] if len(extra_results) == 1 else extra_results
+                        decision_messages.append(
+                            {
+                                "role": "user",
+                                "content": "工具结果："
+                                + json.dumps(merged_extra, ensure_ascii=False, default=str)
+                                + "\n请基于以上全部信息直接输出最终 JSON 决策，禁止再调用任何工具。",
+                            }
+                        )
+                        continue
+                    break
                 if any(isinstance(p.get("tool"), str) for p in payloads):
                     raise WorkflowError("策略决策模型仍请求工具调用，未输出决策")
                 if not payloads:

@@ -96,13 +96,17 @@ class NarrativeGenerator:
             resp = await self._client.complete(
                 [{"role": "user", "content": composed.content}],
                 temperature=0.2,
-                max_tokens=300,
+                max_tokens=1024,
             )
             text = resp.content.strip()
             if text:
                 return text[:300], fingerprint, True
         except Exception as exc:
-            logger.warning("intel.narrative_llm_failed", symbol=symbol, error=str(exc))
+            logger.warning(
+                "intel.narrative_llm_failed",
+                symbol=symbol,
+                error=str(exc) or type(exc).__name__,
+            )
         return fallback, fingerprint, False
 
 

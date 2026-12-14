@@ -9,6 +9,7 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 from astra_trade.apps.desktop.widgets.status_badge import StatusBadge
+from astra_trade.apps.desktop.widgets.tag_input import FlowLayout
 
 
 def make_chip(text: str, parent: QWidget | None = None, *, tone: str = "accent") -> QLabel:
@@ -62,10 +63,8 @@ class MasterListItem(QFrame):
         top.addWidget(self.title_label, 1)
         top.addWidget(self.badge, 0, Qt.AlignmentFlag.AlignVCenter)
 
-        self.chips_layout = QHBoxLayout()
+        self.chips_layout = FlowLayout(spacing=4)
         self.chips_layout.setContentsMargins(0, 0, 0, 0)
-        self.chips_layout.setSpacing(4)
-        self.chips_layout.addStretch(1)
 
         layout.addLayout(top)
         layout.addLayout(self.chips_layout)
@@ -119,7 +118,6 @@ class MasterListItem(QFrame):
             label = make_chip(text, self, tone=tone)
             label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
             self.chips_layout.addWidget(label)
-        self.chips_layout.addStretch(1)
 
     def set_selected(self, selected: bool) -> None:
         """更新选中态。"""

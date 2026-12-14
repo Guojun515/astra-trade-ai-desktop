@@ -244,3 +244,52 @@ def test_market_page_sentiment_badges_and_panel_linkage() -> None:
     page.sentiment_panel._switch_tab("实时动态流")
     assert page.sentiment_panel.stack.currentIndex() == 2
     page.close()
+
+
+@pytest.mark.skipif(
+    importlib.util.find_spec("PySide6") is None,
+    reason="未安装 PySide6（uv sync --extra ui）",
+)
+def test_agent_config_fetch_apply_and_prompt_titles() -> None:
+    """AgentConfigPage.fetch_data/apply_data 正确回填监控交易对与任务绑定，且提示词标题支持换行不截断。"""
+    from PySide6.QtWidgets import QApplication
+
+    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
+    from astra_trade.apps.desktop.views.agent_config import AgentConfigPage
+
+    class _FakeClient:
+        def agent_config(self) -> dict[str, Any]:
+            return {
+                "enabled": True,
+                "interval_seconds": 180,
+                "trade_mode": "auto",
+                "max_tool_calls": 6,
+                "symbols": ["BTC-USDT", "ETH-USDT"],
+            }
+
+        def ai_tasks(self) -> list[dict[str, Any]]:
+            return [{"task": "decision", "label": "核心交易决策", "model_id": ""}]
+
+        def ai_models(self) -> list[dict[str, Any]]:
+            return [{"model_id": "m1", "label": "GPT-4o"}]
+
+        def exchanges(self) -> list[dict[str, Any]]:
+            return [{"exchange_id": 1, "is_default": True, "symbols": ["BTC-USDT", "ETH-USDT", "SOL-USDT"]}]
+
+        def intel_sources(self) -> list[dict[str, Any]]:
+            raise RuntimeError("intel offline")
+
+        def agent_prompts(self) -> list[dict[str, Any]]:
+            return []
+
+    QApplication.instance() or QApplication([])
+    page = AgentConfigPage(DesktopContext())
+    data = page.fetch_data(_FakeClient())  # type: ignore[arg-type]
+    page.apply_data(data)
+
+    assert page.symbols_input.values() == ["BTC-USDT", "ETH-USDT"]
+    assert page.symbol_combo.count() == 3
+    assert "decision" in page._task_combos
+    for item in page._prompt_items.values():
+        assert item.title_label.wordWrap() is True
+    page.close()

@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from astra_trade.apps.desktop.services.api_task import run_api_task
+from astra_trade.apps.desktop.services.api_client import SupervisorApiClient
 from astra_trade.apps.desktop.theme.tokens import ThemeTokens
 from astra_trade.apps.desktop.viewmodels.context import DesktopContext
 from astra_trade.apps.desktop.widgets.empty_state import EmptyStateWidget
@@ -55,6 +55,7 @@ class MarketSentimentPanel(Panel):
         self._build_sentiment_tab()
         self._build_derivatives_tab()
         self.event_log = EventLogPanel(context.theme.tokens, self.stack)
+        self.event_log.set_collapsed(False)
         self.stack.addWidget(self.event_log)
 
     def _build_sentiment_tab(self) -> None:
@@ -176,27 +177,24 @@ class MarketSentimentPanel(Panel):
         """异步刷新当前币种的舆情快照、快讯流与衍生品情绪。"""
         sym = self._symbol
 
-        def _load() -> dict[str, Any]:
-            client = self.context.api_client
+        def _load(client: SupervisorApiClient) -> dict[str, Any]:
             snap_res = client.intel_snapshot(sym)
             deriv_res = client.market_derivatives(sym, metric="funding_rate", limit=120)
             return {"symbol": sym, "snapshot": snap_res, "derivatives": deriv_res}
 
-        run_api_task(
-            self,
+        self.context.fetch_async(
             _load,
-            on_success=self._apply_snapshot_and_deriv,
-            on_error=lambda _exc: None,
+            self._apply_snapshot_and_deriv,
+            lambda _msg: None,
         )
         self._fetch_news()
 
     def _fetch_news(self) -> None:
         sym = self._symbol if self._news_scope == "symbol" else None
-        run_api_task(
-            self,
-            lambda: self.context.api_client.intel_news(symbol=sym, limit=25),
-            on_success=self._apply_news,
-            on_error=lambda _exc: None,
+        self.context.fetch_async(
+            lambda client: client.intel_news(symbol=sym, limit=25),
+            self._apply_news,
+            lambda _msg: None,
         )
 
     def _apply_snapshot_and_deriv(self, data: dict[str, Any]) -> None:
@@ -284,11 +282,10 @@ class MarketSentimentPanel(Panel):
         item_id = str(entry.get("item_id") or "")
         if not item_id:
             return
-        run_api_task(
-            self,
-            lambda: self.context.api_client.intel_news_detail(item_id),
-            on_success=self._show_detail_dialog,
-            on_error=lambda _exc: None,
+        self.context.fetch_async(
+            lambda client: client.intel_news_detail(item_id),
+            self._show_detail_dialog,
+            lambda _msg: None,
         )
 
     def _show_detail_dialog(self, detail: dict[str, Any]) -> None:

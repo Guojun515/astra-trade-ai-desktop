@@ -16,8 +16,6 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from astra_trade.apps.desktop.services.api_task import run_api_task
-from astra_trade.apps.desktop.utils.error_formatter import format_api_error
 from astra_trade.apps.desktop.viewmodels.context import DesktopContext
 from astra_trade.apps.desktop.widgets.forms import Field, FieldGrid
 from astra_trade.apps.desktop.widgets.loading import LoadingButton
@@ -119,11 +117,10 @@ class AgentSentimentTab(QWidget):
 
     def load_sources(self) -> None:
         """从 Supervisor 异步加载免费舆情数据源配置。"""
-        run_api_task(
-            self,
-            self.context.api_client.intel_sources,
-            on_success=self._apply_sources,
-            on_error=lambda _exc: None,
+        self.context.fetch_async(
+            lambda client: client.intel_sources(),
+            self._apply_sources,
+            lambda _msg: None,
         )
 
     def _apply_sources(self, items: list[dict[str, Any]]) -> None:
@@ -208,15 +205,14 @@ class AgentSentimentTab(QWidget):
             self._apply_sources(list(self._sources.values()))
             show_toast(self, "数据源配置已保存", self.context.theme.tokens, level="success")
 
-        def on_err(exc: Exception) -> None:
+        def on_err(msg: str) -> None:
             self.save_btn.set_loading(False)
-            show_toast(self, format_api_error(exc), self.context.theme.tokens, level="error")
+            show_toast(self, msg or "保存失败", self.context.theme.tokens, level="error")
 
-        run_api_task(
-            self,
-            lambda: self.context.api_client.save_intel_source(self._current_id, payload),
-            on_success=on_ok,
-            on_error=on_err,
+        self.context.fetch_async(
+            lambda client: client.save_intel_source(self._current_id, payload),
+            on_ok,
+            on_err,
         )
 
 

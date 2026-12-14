@@ -100,10 +100,10 @@ class LlmTagger:
             resp = await self._client.complete(
                 [{"role": "user", "content": composed.content}],
                 temperature=0.1,
-                max_tokens=2048,
+                max_tokens=4096,
             )
         except Exception as exc:
-            logger.warning("intel.llm_tagger_failed", error=str(exc))
+            logger.warning("intel.llm_tagger_failed", error=str(exc) or type(exc).__name__)
             return 0
 
         self._daily_tokens += int(resp.prompt_tokens) + int(resp.completion_tokens)

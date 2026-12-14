@@ -163,7 +163,10 @@ class RssFeedProvider:
                 )
             except Exception as exc:
                 logger.warning(
-                    "intel.rss_feed_failed", source=self._source_id, url=url, error=str(exc)
+                    "intel.rss_feed_failed",
+                    source=self._source_id,
+                    url=url,
+                    error=str(exc) or type(exc).__name__,
                 )
         return FetchResult(items=tuple(all_items))
 

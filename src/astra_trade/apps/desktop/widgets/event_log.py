@@ -257,7 +257,11 @@ class EventLogPanel(QFrame):
 
     def toggle_collapsed(self) -> None:
         """在单行摘要与完整日志之间切换，给主图让出纵向空间。"""
-        self._collapsed = not self._collapsed
+        self.set_collapsed(not self._collapsed)
+
+    def set_collapsed(self, collapsed: bool) -> None:
+        """显式设置折叠或展开状态。"""
+        self._collapsed = bool(collapsed)
         self._apply_collapsed_state()
 
     def _apply_collapsed_state(self) -> None:
