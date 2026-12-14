@@ -8,7 +8,7 @@ from decimal import Decimal, InvalidOperation
 from math import ceil
 from typing import Any
 
-from PySide6.QtCore import QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QResizeEvent, QShowEvent
 from PySide6.QtWidgets import (
     QFrame,
@@ -92,6 +92,8 @@ _PAGE_HORIZONTAL_MARGINS = 48
 _SIDE_AUTO_COLLAPSE_WIDTH = (
     _PAGE_HORIZONTAL_MARGINS + _MARKET_LIST_WIDTH + _CHART_MIN_WIDTH + _SIDE_PANEL_WIDTH + 10
 )
+# K 线页头第一行的横向间距，与 top 布局一致，用于计算是否需要隐藏标签。
+_HEADER_SPACING = 8
 _SYMBOL_COLORS: dict[str, str] = {
     "BTC-USDT": "#F7931A",
     "ETH-USDT": "#627EEA",
@@ -192,6 +194,7 @@ class MarketPage(BasePage):
         # K 线主图吃掉所有剩余宽度，同时保住最小宽度避免被两侧挤压变形。
         self.panel.setMinimumWidth(_CHART_MIN_WIDTH)
         self.header = QWidget(self.panel)
+        self.header.installEventFilter(self)
         header_layout = QVBoxLayout(self.header)
         header_layout.setContentsMargins(0, 0, 0, 0)
         header_layout.setSpacing(6)
@@ -384,6 +387,7 @@ class MarketPage(BasePage):
         old_symbol, old_period = self._selected, _HTX_PERIODS.get(self._timeframe)
         self._selected = symbol
         self.symbol_label.setText(symbol)
+        self._sync_header_badges()
         self._log("FEED", "info", f"切换交易对 {old_symbol} → {symbol}", symbol=symbol)
         for code, row in self._rows.items():
             row.set_selected(code == symbol)
@@ -483,11 +487,51 @@ class MarketPage(BasePage):
         """页面尺寸变化时按内容区可用宽度自动收起/恢复盘口面板。"""
         super().resizeEvent(event)
         self._update_side_auto_collapse()
+        self._sync_header_badges()
 
     def showEvent(self, event: QShowEvent) -> None:
         """页面显示时校准一次自动收起（隐藏期间布局尺寸可能已变化）。"""
         super().showEvent(event)
         self._update_side_auto_collapse()
+        self._sync_header_badges()
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        """K 线页头宽度变化（含盘口收起/展开）时同步标签显隐。"""
+        if watched is self.header and event.type() == QEvent.Type.Resize:
+            self._sync_header_badges()
+        return super().eventFilter(watched, event)
+
+    def _sync_header_badges(self) -> None:
+        """页头变窄时按优先级隐藏尾部标签，保住交易对与价格等核心信息不被裁切。
+
+        核心信息（交易对、永续徽章、价格、涨跌幅、刷新与盘口按钮）始终显示；
+        资金费率、多空比、情绪标签按此顺序优先保留，空间不足时从情绪开始隐藏。
+        """
+        available = self.header.width()
+        if available <= 0:
+            return
+        # 交易对名不允许被挤压截断，始终按完整文案占用宽度。
+        self.symbol_label.setMinimumWidth(self.symbol_label.sizeHint().width())
+        fixed = (
+            self.symbol_label,
+            self.perp_badge,
+            self.price,
+            self.change,
+            self.refresh_button,
+            self.side_toggle_button,
+        )
+        optional = (self.funding_badge, self.ls_badge, self.sentiment_badge)
+        base = sum(widget.sizeHint().width() for widget in fixed)
+        base += _HEADER_SPACING * (len(fixed) - 1)
+        keep = len(optional)
+        while keep > 0:
+            needed = base + sum(widget.sizeHint().width() for widget in optional[:keep])
+            needed += _HEADER_SPACING * keep
+            if needed <= available:
+                break
+            keep -= 1
+        for index, badge in enumerate(optional):
+            badge.setVisible(index < keep)
 
     def _update_side_auto_collapse(self) -> None:
         """按内容区可用宽度自动收起或恢复盘口面板。
@@ -837,6 +881,8 @@ class MarketPage(BasePage):
         else:
             self.sentiment_badge.setText("情绪 --")
             self.sentiment_badge.set_tone("neutral")
+        # 标签文案变化会改变宽度，重算显隐避免被挤压裁切。
+        self._sync_header_badges()
 
     def refresh(self) -> None:
         """WS 健康时跳过 REST 轮询；否则在后台读取前捕获界面选择。"""
@@ -896,6 +942,7 @@ class MarketPage(BasePage):
         if self._selected not in self._symbols:
             self._selected = self._symbols[0] if self._symbols else ""
         self.symbol_label.setText(self._selected or "未配置币种")
+        self._sync_header_badges()
         for symbol in self._symbols:
             row = MarketRow(
                 symbol,
@@ -1046,6 +1093,7 @@ class MarketPage(BasePage):
             "up" if positive is True else "down" if positive is False else "flat",
         )
         self._repolish(self.change)
+        self._sync_header_badges()
 
     def _update_ohlc(self, items: list[dict[str, Any]]) -> None:
         """更新精简 OHLC 信息条。"""

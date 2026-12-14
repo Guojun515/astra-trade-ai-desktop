@@ -141,9 +141,13 @@ class PnlAreaChart(QWidget):
         self.setMouseTracking(True)
 
     def set_series(self, labels: list[str], values: list[float]) -> None:
-        """更新日期标签与累计值序列。"""
-        self._labels = list(labels)
-        self._values = [float(v) for v in values if _to_float(v) is not None]
+        """更新日期标签与累计值序列（标签与数值成对过滤，避免错位）。"""
+        pairs = [
+            (str(label), _to_float(value))
+            for label, value in zip(labels, values, strict=False)
+        ]
+        self._labels = [label for label, value in pairs if value is not None]
+        self._values = [value for _, value in pairs if value is not None]
         self._hover_index = -1
         self.update()
 
@@ -197,7 +201,7 @@ class PnlAreaChart(QWidget):
         """画零轴、面积与曲线，高亮悬停点或末端点。"""
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        if len(self._values) < 2:
+        if not self._values:
             painter.setPen(QColor(self._tokens.muted))
             painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "暂无走势数据")
             return
@@ -210,7 +214,7 @@ class PnlAreaChart(QWidget):
             high = 0.0
         span = (high - low) or 1.0
         left = self._left_pad()
-        step = (width - 2 * left) / (len(self._values) - 1)
+        step = (width - 2 * left) / max(1, len(self._values) - 1)
 
         def y_of(value: float) -> float:
             return top + (height - top - bottom) * (1 - (value - low) / span)
@@ -223,20 +227,27 @@ class PnlAreaChart(QWidget):
         painter.setPen(pen)
         painter.drawLine(QPointF(left, zero_y), QPointF(width - left, zero_y))
 
-        points = [QPointF(left + i * step, y_of(v)) for i, v in enumerate(self._values)]
-        path = QPainterPath(points[0])
-        for point in points[1:]:
-            path.lineTo(point)
-        area = QPainterPath(path)
-        area.lineTo(points[-1].x(), zero_y)
-        area.lineTo(points[0].x(), zero_y)
-        area.closeSubpath()
-        fill = QColor(line_color)
-        fill.setAlpha(30)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.fillPath(area, fill)
-        painter.setPen(QPen(line_color, 2.0))
-        painter.drawPath(path)
+        if len(self._values) == 1:
+            # 单日数据：画贯穿平线并高亮该点，避免被误读为「暂无走势数据」。
+            y = y_of(self._values[0])
+            painter.setPen(QPen(line_color, 2.0))
+            painter.drawLine(QPointF(left, y), QPointF(width - left, y))
+            points = [QPointF(width / 2, y)]
+        else:
+            points = [QPointF(left + i * step, y_of(v)) for i, v in enumerate(self._values)]
+            path = QPainterPath(points[0])
+            for point in points[1:]:
+                path.lineTo(point)
+            area = QPainterPath(path)
+            area.lineTo(points[-1].x(), zero_y)
+            area.lineTo(points[0].x(), zero_y)
+            area.closeSubpath()
+            fill = QColor(line_color)
+            fill.setAlpha(30)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.fillPath(area, fill)
+            painter.setPen(QPen(line_color, 2.0))
+            painter.drawPath(path)
 
         # 末端高亮点（悬停时改为悬停点）。
         index = self._hover_index if self._hover_index >= 0 else len(points) - 1
@@ -245,8 +256,16 @@ class PnlAreaChart(QWidget):
         painter.setPen(QPen(QColor(self._tokens.surface), 2.0))
         painter.drawEllipse(point, _HIGHLIGHT_RADIUS, _HIGHLIGHT_RADIUS)
 
-        # 横轴首尾日期。
+        # 横轴首尾日期（单点时居中画一次）。
         painter.setPen(QColor(self._tokens.muted))
+        if len(self._values) == 1:
+            if self._labels:
+                painter.drawText(
+                    QRectF(left, height - 18, width - 2 * left, 16),
+                    Qt.AlignmentFlag.AlignCenter,
+                    self._labels[0],
+                )
+            return
         first = self._labels[0] if self._labels else ""
         last = self._labels[-1] if self._labels else ""
         painter.drawText(QRectF(left, height - 18, 80, 16), Qt.AlignmentFlag.AlignLeft, first)
@@ -362,9 +381,13 @@ class BidirectionalBarChart(QWidget):
         self.setMinimumHeight(min_height)
 
     def set_series(self, labels: list[str], values: list[float]) -> None:
-        """更新日期标签与当日盈亏序列。"""
-        self._labels = list(labels)
-        self._values = [float(v) for v in values if _to_float(v) is not None]
+        """更新日期标签与当日盈亏序列（标签与数值成对过滤，避免错位）。"""
+        pairs = [
+            (str(label), _to_float(value))
+            for label, value in zip(labels, values, strict=False)
+        ]
+        self._labels = [label for label, value in pairs if value is not None]
+        self._values = [value for _, value in pairs if value is not None]
         self.update()
 
     def set_color_scheme(self, scheme: str) -> None:
@@ -388,14 +411,19 @@ class BidirectionalBarChart(QWidget):
         width, height = float(self.width()), float(self.height())
         # 上下留出数值标注空间；零轴按正负极值比例摆放。
         pad_top, pad_bottom = 26.0, 26.0
-        high = max(self._values, default=0.0)
-        low = min(self._values, default=0.0)
-        if high <= 0:
-            high = 1.0
-        if low >= 0:
-            low = -1.0
+        high = max(max(self._values), 0.0)
+        low = min(min(self._values), 0.0)
+        if high == 0.0 and low == 0.0:
+            high, low = 1.0, -1.0
+        elif high == 0.0:
+            # 全为亏损：正向留极值一成空间，避免零轴贴顶。
+            high = -low * 0.1
+        elif low == 0.0:
+            # 全为盈利：负向留极值一成空间，避免零轴贴底。
+            low = -high * 0.1
         plot_h = height - pad_top - pad_bottom
-        zero_y = pad_top + plot_h * (high / (high - low))
+        span = high - low
+        zero_y = pad_top + plot_h * (high / span)
         painter.setPen(QColor(self._tokens.border))
         painter.drawLine(QPointF(0, zero_y), QPointF(width, zero_y))
 
@@ -411,7 +439,8 @@ class BidirectionalBarChart(QWidget):
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(color)
             if value >= 0:
-                bar_h = plot_h * (value / high) if high > 0 else 0.0
+                # 柱高与零轴共用同一比例尺（span），保证柱顶不越过 pad_top。
+                bar_h = plot_h * (value / span) if value > 0 else 0.0
                 bar_h = max(bar_h, 2.0) if value > 0 else 0.0
                 painter.drawRect(QRectF(x, zero_y - bar_h, bar_w, bar_h))
                 text_y = zero_y - bar_h - 16
@@ -422,7 +451,7 @@ class BidirectionalBarChart(QWidget):
                     f"{value:+.2f}",
                 )
             else:
-                bar_h = plot_h * (value / low) if low < 0 else 0.0
+                bar_h = plot_h * (-value / span)
                 bar_h = max(bar_h, 2.0)
                 painter.drawRect(QRectF(x, zero_y, bar_w, bar_h))
                 painter.setPen(QColor(self._tokens.muted))

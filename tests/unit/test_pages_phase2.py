@@ -771,7 +771,10 @@ def test_strategy_wizard_blocks_amount_over_risk_limit() -> None:
 
 def test_trading_page_tab_counts_and_context_actions() -> None:
     """验证交易 Tab 计数与撤单/平仓上下文操作。"""
+    from PySide6.QtWidgets import QHeaderView
+
     from astra_trade.apps.desktop.viewmodels.context import DesktopContext
+    from astra_trade.apps.desktop.viewmodels.formatting import time_text
     from astra_trade.apps.desktop.views.trading import TradingPage
     from astra_trade.apps.desktop.widgets.inline_actions import InlineActionsCell
 
@@ -784,6 +787,7 @@ def test_trading_page_tab_counts_and_context_actions() -> None:
                 {
                     "local_order_id": "ord-1",
                     "created_at_ms": 1765200000000,
+                    "updated_at_ms": 1765203600000,
                     "symbol": "BTC-USDT",
                     "side": "buy",
                     "order_type": "limit",
@@ -823,6 +827,17 @@ def test_trading_page_tab_counts_and_context_actions() -> None:
     assert page.orders.item(0, 5).text() == "47,000.00"
     # 当前委托方向列与历史订单口径一致：buy 非只平 → 开多。
     assert page.orders.item(0, 3).text() == "开多"
+    # 更新时间与历史订单口径一致：位于策略列之后、操作列之前。
+    assert page.orders.item(0, 9).text() == time_text(1765203600000)
+    # 两表末列（当前委托为操作、历史订单为更新时间）不设固定宽度，拉伸填满剩余空间。
+    assert (
+        page.orders.horizontalHeader().sectionResizeMode(10)
+        == QHeaderView.ResizeMode.Stretch
+    )
+    assert (
+        page.history.horizontalHeader().sectionResizeMode(9)
+        == QHeaderView.ResizeMode.Stretch
+    )
     # 持仓改为与策略管理一致的复合行卡片：摘要条 + 多列主体 + 行内平仓。
     assert len(page.position_cards) == 1
     card = page.position_cards[0]
@@ -855,6 +870,7 @@ def test_trading_page_tab_counts_and_context_actions() -> None:
 def test_trading_page_pnl_analysis_and_market_price() -> None:
     """市价单价格回退到成交均价；盈亏分析页签汇总 KPI 与两张表。"""
     from astra_trade.apps.desktop.viewmodels.context import DesktopContext
+    from astra_trade.apps.desktop.viewmodels.formatting import time_text
     from astra_trade.apps.desktop.views.trading import TradingPage
 
     app = _app()
@@ -866,6 +882,7 @@ def test_trading_page_pnl_analysis_and_market_price() -> None:
                 {
                     "local_order_id": "ord-mkt",
                     "created_at_ms": 1765200000000,
+                    "updated_at_ms": 1765203600000,
                     "symbol": "BTC-USDT",
                     "side": "sell",
                     "order_type": "market",
@@ -925,6 +942,10 @@ def test_trading_page_pnl_analysis_and_market_price() -> None:
     # 市价单没有委托价，价格列回退成成交均价的具体数额；历史订单按时间降序。
     assert page.history.item(0, 4).text() == "96,500.00"
     assert page.history.item(1, 4).text() == "90,000.00"
+    # 时间列拆为下单时间与末列更新时间；缺失更新时间时显示占位符。
+    assert page.history.item(0, 1).text() == time_text(1765200000000)
+    assert page.history.item(0, 9).text() == time_text(1765203600000)
+    assert page.history.item(1, 9).text() == "--"
     assert page.pnl_cards["realized"].value_label.text() == "+175.50"
     assert page.pnl_cards["realized"].value_label.property("trend") == "up"
     assert page.pnl_cards["fills"].value_label.text() == "2"
@@ -946,8 +967,13 @@ def test_trading_page_pnl_analysis_and_market_price() -> None:
     assert page.pnl_daily.item(0, 2).text() == "2"
     assert page.pnl_daily.item(0, 3).text() == "+175.50"
     assert page.pnl_daily.item(0, 6).text() == "0% (胜0 负0)"
-    # 已实现盈亏卡内嵌迷你走势线；按交易对搜索可过滤明细。
+    # 已实现盈亏卡内嵌迷你走势线，位于数值行右侧且不改变卡片最小高度；
+    # 按交易对搜索可过滤明细。
     assert page.realized_sparkline.parent() is page.pnl_cards["realized"]
+    assert (
+        page.pnl_cards["realized"].sizeHint().height()
+        == page.pnl_cards["fills"].sizeHint().height()
+    )
     page.symbol_search.setText("ETH")
     assert len(page.symbol_cards) == 0
     # 过滤到空集时显示空态，避免只剩一块空白面板。
