@@ -190,6 +190,7 @@ class AgentService(ContextBuilderMixin, DecisionExecutorMixin, ReverseProbeMixin
         total_prompt_tokens = result.prompt_tokens + extra.prompt_tokens
         total_completion_tokens = result.completion_tokens + extra.completion_tokens
         total_latency_ms = result.latency_ms + extra.latency_ms
+        sentiment_refs = _extract_sentiment_refs(context.sections.get("sentiment"))
         await self._repository.finish_execution(
             execution_id,
             status=final_status,
@@ -202,6 +203,7 @@ class AgentService(ContextBuilderMixin, DecisionExecutorMixin, ReverseProbeMixin
             prompt_versions_json=json.dumps(
                 list(result.prompt_versions), ensure_ascii=False, default=str
             ),
+            sentiment_refs_json=json.dumps(sentiment_refs, ensure_ascii=False, default=str),
         )
         logger.info(
             "agent.cycle_finished",
@@ -295,3 +297,32 @@ class AgentService(ContextBuilderMixin, DecisionExecutorMixin, ReverseProbeMixin
                 error=call.error,
                 **self._scope_fields(),
             )
+
+
+def _extract_sentiment_refs(raw_section: object) -> list[dict[str, Any]]:
+    """从上下文 sentiment 分段提取精简审计快照，随交易执行记录永久固化。"""
+    if not isinstance(raw_section, Mapping):
+        return []
+    refs: list[dict[str, Any]] = []
+    for symbol, data in raw_section.items():
+        if not isinstance(data, Mapping):
+            continue
+        events = [
+            {
+                "id": ev.get("id") or ev.get("item_id"),
+                "summary": ev.get("summary") or ev.get("ai_summary"),
+                "importance": ev.get("importance"),
+            }
+            for ev in (data.get("top_events") or [])
+            if isinstance(ev, Mapping)
+        ]
+        refs.append(
+            {
+                "symbol": symbol,
+                "composite_score": data.get("composite_score"),
+                "label": data.get("label"),
+                "narrative": data.get("narrative", ""),
+                "events": events,
+            }
+        )
+    return refs

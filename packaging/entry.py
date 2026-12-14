@@ -18,13 +18,17 @@ def main() -> int:
 
         return supervisor_main(argv)
     if role == "agent":
-        from astra_trade.apps.agent.runtime.main import main as agent_main
+        from astra_trade.apps.agent.main import main as agent_main
 
         return agent_main(argv)
     if role == "worker":
         from astra_trade.apps.worker.main import main as worker_main
 
         return worker_main(argv)
+    if role == "intel":
+        from astra_trade.apps.intel.main import main as intel_main
+
+        return intel_main(argv)
     if role == "desktop":
         from astra_trade.apps.desktop.app import main as desktop_main
 

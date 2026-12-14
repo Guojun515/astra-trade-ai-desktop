@@ -45,4 +45,10 @@ class ProcessSpec:
 DEFAULT_PROCESSES: tuple[ProcessSpec, ...] = (
     ProcessSpec(name="agent", module="astra_trade.apps.agent.main"),
     ProcessSpec(name="worker", module="astra_trade.apps.worker.main"),
+    ProcessSpec(
+        name="intel",
+        module="astra_trade.apps.intel.main",
+        optional=True,
+        enabled_when=lambda cfg: cfg.intel_enabled,
+    ),
 )

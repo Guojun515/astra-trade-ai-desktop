@@ -10,7 +10,11 @@ from typing import Any
 import httpx
 import structlog
 
-from astra_trade.apps.agent.capabilities import TRADING_CAPABILITY, CapabilityRegistry
+from astra_trade.apps.agent.capabilities import (
+    TRADING_CAPABILITY,
+    CapabilityRegistry,
+    build_sentiment_capability,
+)
 from astra_trade.apps.agent.runtime.request_queue import (
     AnalysisRequest,
     AnalysisRequestQueue,
@@ -80,6 +84,11 @@ class AgentRuntime:
         self._backend: RemoteToolBackend | None = None
         self.capabilities = CapabilityRegistry()
         self.capabilities.register(TRADING_CAPABILITY)
+        self.capabilities.register(
+            build_sentiment_capability(
+                self.settings, os.environ.get("ASTRA_INTERNAL_TOKEN", "")
+            )
+        )
         self.request_queue = AnalysisRequestQueue()
 
     async def start(self) -> None:

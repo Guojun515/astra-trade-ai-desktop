@@ -1,0 +1,190 @@
+"""SentimentCapability、异动唤醒检测与决策审计固化联调测试。"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import httpx
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
+from astra_trade.apps.agent.capabilities import build_sentiment_capability
+from astra_trade.apps.agent.runtime.service import AgentService
+from astra_trade.apps.agent.tools import build_tool_registry
+from astra_trade.apps.agent.workflow import AgentWorkflow
+from astra_trade.apps.intel.detector import AnomalyDetector
+from astra_trade.libs.common.config.settings import Settings
+from astra_trade.libs.llm.model_response import ModelResponse
+from astra_trade.libs.prompts import PromptComposer
+from astra_trade.libs.storage.intel import IntelRepository, init_intel_db
+from astra_trade.libs.storage.models.agent import AgentExecution
+from astra_trade.libs.storage.repositories.agent import AgentRepository
+
+
+class _HoldLlmClient:
+    async def complete(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        temperature: float = 0.2,
+        max_tokens: int = 1024,
+    ) -> ModelResponse:
+        return ModelResponse(
+            content=json.dumps(
+                {
+                    "action": "hold",
+                    "symbol": "BTC-USDT",
+                    "analysis": "结合舆情偏空但均线未破，暂观望",
+                    "reason": "等待进一步确认",
+                    "confidence": 0.65,
+                },
+                ensure_ascii=False,
+            ),
+            model="test-deepseek",
+            prompt_tokens=120,
+            completion_tokens=40,
+            latency_ms=15,
+        )
+
+
+class _DummyBackend:
+    async def get_market_data(self, symbol: str) -> dict[str, Any]:
+        return {"symbol": symbol, "last_price": "95000"}
+
+    async def get_position(self, symbol: str | None = None) -> list[dict[str, Any]]:
+        return []
+
+    async def get_account_info(self) -> dict[str, Any]:
+        return {"available_margin": "1000", "equity": "1000"}
+
+    async def get_strategies(self) -> list[dict[str, Any]]:
+        return []
+
+    async def get_risk_config(self) -> dict[str, Any]:
+        return {"max_order_amount": "500", "max_position_amount": "1000", "max_leverage": 5}
+
+    def __getattr__(self, name: str) -> Any:
+        raise NotImplementedError(name)
+
+
+async def test_anomaly_detector_triggers_agent_with_cooldown(tmp_path: Path) -> None:
+    """高重要度新闻触发 Agent 唤醒并记录日志，冷却期内不再重复触发。"""
+    db_path = tmp_path / "intel.db"
+    engine = create_async_engine(f"sqlite+aiosqlite:///{db_path.as_posix()}", future=True)
+    await init_intel_db(engine)
+    sf = async_sessionmaker(bind=engine, expire_on_commit=False, autoflush=False)
+    trigger_calls: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        trigger_calls.append(json.loads(request.content.decode("utf-8")))
+        return httpx.Response(200, json={"accepted": True, "merged": False, "reject_reason": ""})
+
+    try:
+        repo = IntelRepository(sf)
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            detector = AnomalyDetector(
+                repo,
+                agent_url="http://127.0.0.1:8766",
+                token="tok",
+                cooldown_seconds=600.0,
+                client=client,
+            )
+            now_ms = 1_700_000_000_000
+            news = [
+                {
+                    "item_id": "n_sec",
+                    "importance": 5,
+                    "symbols": ["BTC-USDT"],
+                }
+            ]
+            ok1 = await detector.evaluate_and_trigger(
+                watched_symbols=["BTC-USDT"],
+                new_items=news,
+                now_ms=now_ms,
+            )
+            ok2 = await detector.evaluate_and_trigger(
+                watched_symbols=["BTC-USDT"],
+                new_items=news,
+                now_ms=now_ms + 60_000,
+            )
+            assert ok1 is True
+            assert ok2 is False
+            assert len(trigger_calls) == 1
+            assert trigger_calls[0]["reason"] == "sentiment_event"
+            assert trigger_calls[0]["symbols"] == ["BTC-USDT"]
+    finally:
+        await engine.dispose()
+
+
+def test_sentiment_prompts_compose_when_present_and_triggered() -> None:
+    """上下文含 sentiment 且因 sentiment_event 触发时，自动装配锁定规范与事件指引。"""
+    composer = PromptComposer()
+    composed = composer.compose(
+        "agent.decision",
+        reason="sentiment_event",
+        present_sections=["sentiment"],
+        variables={"tool_specs": "[]"},
+    )
+    keys = {item["key"] for item in composed.versions}
+    assert "capability.sentiment" in keys
+    assert "scenario.sentiment_event" in keys
+    assert "严禁以「舆情利好/利空」为由取消、放宽强制止损" in composed.content
+
+
+async def test_agent_execution_persists_sentiment_refs_snapshot(
+    session_factory: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+) -> None:
+    """Agent 完成分析后把引用的 narrative 与事件摘要固化进 agent_execution.sentiment_refs_json。"""
+    settings = Settings(
+        data_dir=tmp_path / "data",
+        logs_dir=tmp_path / "logs",
+        intel_enabled=True,
+    )
+    cap = build_sentiment_capability(settings, "tok")
+    assert cap.is_enabled(settings) is True
+
+    async def fake_collector(symbols: list[str]) -> dict[str, object]:
+        return {
+            "sentiment": {
+                "BTC-USDT": {
+                    "composite_score": "-0.35",
+                    "label": "恐惧",
+                    "narrative": "受监管传闻影响短线承压，但资金费率保持中性。",
+                    "top_events": [
+                        {
+                            "id": "n_1",
+                            "summary": "某监管机构推迟 ETF 审批",
+                            "importance": 4,
+                            "sentiment": "-0.6",
+                        }
+                    ],
+                }
+            }
+        }
+
+    backend = _DummyBackend()
+    registry = build_tool_registry(backend)  # type: ignore[arg-type]
+    workflow = AgentWorkflow(_HoldLlmClient(), registry)
+    agent_repo = AgentRepository(session_factory)
+    service = AgentService(
+        agent_repo,
+        backend,  # type: ignore[arg-type]
+        workflow,
+        section_collector=fake_collector,
+    )
+    res = await service.run_cycle(["BTC-USDT"], trigger={"reason": "sentiment_event"})
+    assert res.status == "observed"
+
+    async with session_factory() as session:
+        row = await session.scalar(
+            select(AgentExecution).where(AgentExecution.execution_id == res.execution_id)
+        )
+        assert row is not None
+        refs = json.loads(row.sentiment_refs_json)
+        assert len(refs) == 1
+        assert refs[0]["symbol"] == "BTC-USDT"
+        assert "受监管传闻影响" in refs[0]["narrative"]
+        assert refs[0]["events"][0]["id"] == "n_1"

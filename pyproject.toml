@@ -45,6 +45,7 @@ astra-trade = "astra_trade.apps.launcher.main:main"
 astra-supervisor = "astra_trade.apps.supervisor.main:main"
 astra-agent = "astra_trade.apps.agent.main:main"
 astra-worker = "astra_trade.apps.worker.main:main"
+astra-intel = "astra_trade.apps.intel.main:main"
 astra-desktop = "astra_trade.apps.desktop.app:main"
 
 [build-system]
@@ -72,6 +73,7 @@ convention = "google"
 # FastAPI 依赖注入惯用 `Body(...)`，B008 在此不适用。
 "src/astra_trade/apps/supervisor/api.py" = ["B008"]
 "src/astra_trade/apps/worker/api/app.py" = ["B008"]
+"src/astra_trade/apps/intel/api/app.py" = ["B008"]
 # 测试替身与测试函数不强制完整 docstring；`pytest.raises(Exception)` 用于验证 schema 拒绝。
 "tests/**" = ["D101", "D102", "D107", "B017", "B009"]
 
