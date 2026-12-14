@@ -9,12 +9,10 @@ DEFAULT_EXCHANGE_SYMBOLS: tuple[str, ...] = (
     "BTC-USDT",
     "ETH-USDT",
     "SOL-USDT",
-    "TRX-USDT",
     "DOGE-USDT",
     "XRP-USDT",
     "XMR-USDT",
     "LINK-USDT",
-    "BNB-USDT",
 )
 _SYMBOL_PATTERN = re.compile(r"^[A-Z0-9]{2,20}-[A-Z0-9]{2,20}$")
 

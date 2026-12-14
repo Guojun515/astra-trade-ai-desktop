@@ -98,12 +98,10 @@ _SYMBOL_COLORS: dict[str, str] = {
     "BTC-USDT": "#F7931A",
     "ETH-USDT": "#627EEA",
     "SOL-USDT": "#14B8A6",
-    "TRX-USDT": "#E11D48",
     "DOGE-USDT": "#C2A633",
     "XRP-USDT": "#334155",
     "XMR-USDT": "#FF6B00",
     "LINK-USDT": "#2A5ADA",
-    "BNB-USDT": "#F0B90B",
 }
 
 
