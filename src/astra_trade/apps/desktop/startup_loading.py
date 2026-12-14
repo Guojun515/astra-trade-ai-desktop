@@ -93,14 +93,12 @@ class AstraSplashScreen(QWidget):
         app = QApplication.instance() or QApplication([])
         super().__init__(
             None,
-            Qt.WindowType.SplashScreen
-            | Qt.WindowType.FramelessWindowHint
-            | Qt.WindowType.WindowStaysOnTopHint,
+            Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint,
         )
         self._app = app
+        self.setWindowTitle("AstraTrade AI")
         self.setWindowIcon(load_app_icon())
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         self.setFixedSize(*_WINDOW_SIZE)
 
         self._version = _version_text()

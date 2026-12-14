@@ -35,7 +35,7 @@ from astra_trade.apps.desktop.charts.countdown import (
 )
 from astra_trade.apps.desktop.theme.tokens import ThemeTokens
 
-_CHART_MIN_HEIGHT = 320
+_CHART_MIN_HEIGHT = 240
 # 单根 K 线占用的目标像素宽度，用于按容器宽度换算可见根数。
 _TARGET_SPACING = 10.0
 _CANDLE_WIDTH = 0.55

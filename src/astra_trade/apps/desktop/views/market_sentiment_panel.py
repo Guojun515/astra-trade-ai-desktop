@@ -7,11 +7,13 @@ from typing import Any
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
+    QFrame,
     QHBoxLayout,
     QLabel,
     QListWidget,
     QListWidgetItem,
     QPushButton,
+    QScrollArea,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
@@ -39,7 +41,8 @@ class MarketSentimentPanel(Panel):
 
     def __init__(self, context: DesktopContext, parent: QWidget | None = None) -> None:
         """初始化联动舆情板块。"""
-        super().__init__("", "", parent)
+        super().__init__("", "", parent, spacing=8)
+        self.setMinimumHeight(130)
         self.context = context
         self._symbol = "BTC-USDT"
         self._news_scope = "symbol"  # symbol | market
@@ -54,7 +57,7 @@ class MarketSentimentPanel(Panel):
 
         self._build_sentiment_tab()
         self._build_derivatives_tab()
-        self.event_log = EventLogPanel(context.theme.tokens, self.stack)
+        self.event_log = EventLogPanel(context.theme.tokens, self.stack, fill_parent=True)
         self.event_log.set_collapsed(False)
         self.stack.addWidget(self.event_log)
 
@@ -65,7 +68,11 @@ class MarketSentimentPanel(Panel):
         layout.setContentsMargins(0, 8, 0, 0)
         layout.setSpacing(14)
 
-        self._brief_box = QWidget(page)
+        brief_scroll = QScrollArea(page)
+        brief_scroll.setWidgetResizable(True)
+        brief_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        brief_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._brief_box = QWidget(brief_scroll)
         brief_layout = QVBoxLayout(self._brief_box)
         brief_layout.setContentsMargins(0, 0, 0, 0)
         brief_layout.setSpacing(8)
@@ -99,7 +106,8 @@ class MarketSentimentPanel(Panel):
         self.empty_intel.hide()
         brief_layout.addWidget(self.empty_intel)
         brief_layout.addStretch(1)
-        layout.addWidget(self._brief_box, 4)
+        brief_scroll.setWidget(self._brief_box)
+        layout.addWidget(brief_scroll, 4)
 
         news_box = QWidget(page)
         news_layout = QVBoxLayout(news_box)
@@ -113,8 +121,8 @@ class MarketSentimentPanel(Panel):
         news_layout.addLayout(news_hdr)
 
         self.news_list = QListWidget(news_box)
-        self.news_list.setMinimumHeight(140)
-        self.news_list.setMaximumHeight(200)
+        self.news_list.setMinimumHeight(50)
+        self.news_list.setMaximumHeight(120)
         self.news_list.itemClicked.connect(self._open_news_detail)
         news_layout.addWidget(self.news_list, 1)
         layout.addWidget(news_box, 6)
@@ -146,8 +154,7 @@ class MarketSentimentPanel(Panel):
             import pyqtgraph as pg
 
             plot = pg.PlotWidget(self._deriv_chart_box)
-            plot.setMinimumHeight(140)
-            plot.setMaximumHeight(190)
+            plot.setMinimumHeight(90)
             plot.showGrid(x=True, y=True, alpha=0.2)
             self._deriv_plot = plot
             self._deriv_chart_layout.addWidget(plot)

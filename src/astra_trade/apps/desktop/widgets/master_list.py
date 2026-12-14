@@ -34,6 +34,8 @@ class MasterListItem(QFrame):
         key: str,
         title: str,
         parent: QWidget | None = None,
+        *,
+        compact_chips: bool = False,
     ) -> None:
         """创建列表项。
 
@@ -41,9 +43,11 @@ class MasterListItem(QFrame):
             key: 列表项唯一标识，随 :attr:`clicked` 发出。
             title: 主标题文案。
             parent: 父控件。
+            compact_chips: 是否使用更紧凑的小字号标签，便于单行容纳多个胶囊。
         """
         super().__init__(parent)
         self._key = key
+        self._compact_chips = compact_chips
         self.setObjectName("MasterRow")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -63,7 +67,7 @@ class MasterListItem(QFrame):
         top.addWidget(self.title_label, 1)
         top.addWidget(self.badge, 0, Qt.AlignmentFlag.AlignVCenter)
 
-        self.chips_layout = FlowLayout(spacing=4)
+        self.chips_layout = FlowLayout(spacing=3 if compact_chips else 4)
         self.chips_layout.setContentsMargins(0, 0, 0, 0)
 
         layout.addLayout(top)
@@ -116,6 +120,8 @@ class MasterListItem(QFrame):
         for chip in visible:
             text, tone = chip
             label = make_chip(text, self, tone=tone)
+            if self._compact_chips:
+                label.setStyleSheet("font-size: 9px; padding: 1px 5px;")
             label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
             self.chips_layout.addWidget(label)
 

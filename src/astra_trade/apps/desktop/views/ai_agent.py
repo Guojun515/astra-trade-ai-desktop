@@ -110,14 +110,14 @@ def _countdown_text(target_ms: Any) -> str:
         return ""
     remain = round(target - datetime.now().timestamp())
     if remain <= 0:
-        return "下次研判 即将开始"
+        return "即将研判"
     if remain < 60:
-        return f"下次研判 {remain} 秒后"
+        return f"下次 {remain}s"
     minutes, seconds = divmod(remain, 60)
     if minutes < 60:
-        return f"下次研判 {minutes} 分 {seconds} 秒后"
+        return f"下次 {minutes}m{seconds}s"
     hours, minutes = divmod(minutes, 60)
-    return f"下次研判 {hours} 小时 {minutes} 分后"
+    return f"下次 {hours}h{minutes}m"
 
 
 def _entry_ts(item: dict[str, Any]) -> float:
@@ -413,22 +413,21 @@ class AiAgentPage(BasePage):
         self.auto_scroll.setWidgetResizable(True)
         self.auto_scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.auto_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.auto_scroll.setMinimumHeight(74)
-        self.auto_scroll.setMaximumHeight(200)
+        self.auto_scroll.setMinimumHeight(104)
         auto_container = QWidget(self.auto_scroll)
         self._automation_list_layout = QVBoxLayout(auto_container)
         self._automation_list_layout.setContentsMargins(0, 2, 0, 2)
         self._automation_list_layout.setSpacing(6)
-        self.stream_item = MasterListItem("auto-stream", "自动研判分析流", auto_container)
+        self.stream_item = MasterListItem(
+            "auto-stream", "自动研判分析流", auto_container, compact_chips=True
+        )
         self.stream_item.set_selected(True)
         self.stream_item.set_status("等待同步", "neutral")
         self.stream_item.set_chips([("等待首次研判", "neutral")])
         self._automation_list_layout.addWidget(self.stream_item)
         self._automation_list_layout.addStretch(1)
         self.auto_scroll.setWidget(auto_container)
-        self.history_panel.add_widget(self.auto_scroll)
-
-        self.history_panel.add_stretch(1)
+        self.history_panel.add_widget(self.auto_scroll, 1)
         body.addWidget(self.history_panel)
 
         # 右侧：自动研判流工作台卡片 ------------------------------------
@@ -1074,13 +1073,16 @@ class AiAgentPage(BasePage):
         if count == 0:
             self.stream_item.set_chips([("等待首次研判", "neutral")])
             return
-        latest_ts = _short_time_text(self._decisions[0].get("created_at_ms"))
         chips = [(f"共 {count} 条", "neutral")]
-        if latest_ts:
-            chips.append((f"最近 {latest_ts}", "neutral"))
         countdown = _countdown_text(self._agent_status.get("next_run_ms"))
         if countdown:
             chips.append((countdown, "neutral"))
+        elif self._agent_status.get("running"):
+            chips.append(("研判中", "accent"))
+        else:
+            latest_ts = _short_time_text(self._decisions[0].get("created_at_ms"))
+            if latest_ts:
+                chips.append((latest_ts, "neutral"))
         self.stream_item.set_chips(chips)
 
     def _grouped_tool_calls(self) -> dict[str, list[dict[str, Any]]]:

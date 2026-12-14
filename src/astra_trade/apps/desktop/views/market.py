@@ -84,13 +84,13 @@ _DEPTH_LOG_MS = 2_000
 _MARKET_LIST_WIDTH = 270
 _CHART_MIN_WIDTH = 520
 _SIDE_PANEL_WIDTH = 270
-# 三栏内容区最大高度：大窗口下保留适当留白，避免行情行过高。
-_MARKET_ROW_MAX_HEIGHT = 630
+# 三栏内容区最小高度：窗口缩小时保底高度，超出后由滚动区兜底；正常窗口下按比例伸缩。
+_MARKET_ROW_MIN_HEIGHT = 320
 # 页面左右内边距合计（页布局 24px × 2），用于把页面宽度换算成内容区可用宽度。
 _PAGE_HORIZONTAL_MARGINS = 48
-# 三栏最小宽度加间距；低于该值时自动收起盘口，避免压缩列表或 K 线头部。
+# 三栏最小宽度加间距（5px × 2）；低于该值时自动收起盘口，避免压缩列表或 K 线头部。
 _SIDE_AUTO_COLLAPSE_WIDTH = (
-    _PAGE_HORIZONTAL_MARGINS + _MARKET_LIST_WIDTH + _CHART_MIN_WIDTH + _SIDE_PANEL_WIDTH + 28
+    _PAGE_HORIZONTAL_MARGINS + _MARKET_LIST_WIDTH + _CHART_MIN_WIDTH + _SIDE_PANEL_WIDTH + 10
 )
 _SYMBOL_COLORS: dict[str, str] = {
     "BTC-USDT": "#F7931A",
@@ -281,9 +281,7 @@ class MarketPage(BasePage):
         self.side_panel = Panel("", "", self, spacing=8)
         self.side_panel.setFixedWidth(_SIDE_PANEL_WIDTH)
         for panel_widget in (self.market_panel, self.panel, self.side_panel):
-            panel_widget.setMaximumHeight(_MARKET_ROW_MAX_HEIGHT)
-        # 市场卡片固定行高，避免右侧盘口收起后整行高度变化带动左侧压缩。
-        self.market_panel.setFixedHeight(_MARKET_ROW_MAX_HEIGHT)
+            panel_widget.setMinimumHeight(_MARKET_ROW_MIN_HEIGHT)
         self.side_header = QWidget(self.side_panel)
         side_header_layout = QHBoxLayout(self.side_header)
         side_header_layout.setContentsMargins(0, 0, 0, 0)
@@ -300,13 +298,18 @@ class MarketPage(BasePage):
         side_header_layout.addWidget(self.side_collapse_button)
         self.side_panel.add_widget(self.side_header)
 
-        self.side_stack = QStackedWidget(self.side_panel)
+        side_scroll = QScrollArea(self.side_panel)
+        side_scroll.setWidgetResizable(True)
+        side_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        side_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.side_stack = QStackedWidget(side_scroll)
         self.depth_panel = DepthPanel(tokens, self.side_stack)
         self.depth_panel.set_color_scheme(context.depth_color)
         self.trade_panel = TradePanel(tokens, self.side_stack)
         self.side_stack.addWidget(self.depth_panel)
         self.side_stack.addWidget(self.trade_panel)
-        self.side_panel.add_widget(self.side_stack, 1)
+        side_scroll.setWidget(self.side_stack)
+        self.side_panel.add_widget(side_scroll, 1)
         # ``changed`` 发出的是 Tab 文本（str），不能直连只接受 int 的 setCurrentIndex。
         self.side_tabs.changed.connect(self._switch_side_tab)
 
@@ -324,15 +327,14 @@ class MarketPage(BasePage):
 
         body = QHBoxLayout()
         body.setContentsMargins(0, 0, 0, 0)
-        body.setSpacing(14)
-        body.setAlignment(Qt.AlignmentFlag.AlignTop)
+        body.setSpacing(5)
         body.addWidget(self.market_panel, 0)
         body.addWidget(self.panel, 1)
         body.addWidget(self.side_panel, 0)
+        self.content.setSpacing(8)
         self.content.addWidget(self.stale_banner)
-        self.content.addLayout(body)
-        self.content.addWidget(self.sentiment_panel)
-        self.content.addStretch(1)
+        self.content.addLayout(body, 67)
+        self.content.addWidget(self.sentiment_panel, 33)
 
         context.theme.add_listener(self.chart.apply_theme)
         context.theme.add_listener(self.depth_panel.apply_theme)

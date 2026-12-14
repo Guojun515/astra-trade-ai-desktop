@@ -37,7 +37,7 @@ _MAX_LINES = 100
 # 收起时只留标题行与最新摘要；高度要容得下 34px 的分段页签，
 # 否则 tab 文字会被上边缘裁掉一半。
 _COLLAPSED_HEIGHT = 52
-_EXPANDED_HEIGHT = 178
+_EXPANDED_HEIGHT = 166
 # 卡片上下内边距：收起态更紧凑，但必须给头部控件留足高度。
 _MARGIN_TOP = 8
 _MARGIN_BOTTOM = 8
@@ -92,11 +92,18 @@ class ElidedSummaryLabel(QLabel):
 class EventLogPanel(QFrame):
     """行情与交易动态的滚动输出框。"""
 
-    def __init__(self, tokens: ThemeTokens, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        tokens: ThemeTokens,
+        parent: QWidget | None = None,
+        *,
+        fill_parent: bool = False,
+    ) -> None:
         """创建动态流面板。"""
         super().__init__(parent)
         self.setObjectName("EventLog")
         self._tokens = tokens
+        self._fill_parent = fill_parent
         self._auto_scroll = True
         self._collapsed = True
         self._latest_html = ""
@@ -271,7 +278,13 @@ class EventLogPanel(QFrame):
         self.pause_button.setVisible(not self._collapsed)
         self.clear_button.setVisible(not self._collapsed)
         self.fold_button.setText("展开" if self._collapsed else "收起")
-        self.setFixedHeight(_COLLAPSED_HEIGHT if self._collapsed else _EXPANDED_HEIGHT)
+        if self._collapsed:
+            self.setFixedHeight(_COLLAPSED_HEIGHT)
+        elif self._fill_parent:
+            self.setMinimumHeight(90)
+            self.setMaximumHeight(16_777_215)
+        else:
+            self.setFixedHeight(_EXPANDED_HEIGHT)
 
     def clear(self) -> None:
         """清空全部输出、缓存与最新摘要。"""
