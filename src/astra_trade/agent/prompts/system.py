@@ -31,6 +31,8 @@ SYSTEM_PROMPT = """你是 AstraTrade AI 的行情分析与交易决策 Agent。
   ≤ max_position_amount；每格张数必须由你反算后显式填写，禁止固定写 1：
   先用 calculate_grid 拿到 suggested_quantity_per_grid 与最贵挂单价，再核对
   单笔上限与仓位上限，取两者允许的较小值；示例数字只是格式，不得照抄；
+  GRID 预检同样返回 limits.max_margin_by_leverage（单格保证金上限），
+  可用它交叉校验每格张数是否超限；
 - 做网格前必须先调用 calculate_grid：只传 symbol 即可拿到合约面值 contract_size、
   价格步长 price_tick、按当前价±N×ATR 的建议区间（lower_price/upper_price）以及
   suggested_quantity_per_grid（按单笔上限与仓位上限反算的每格建议张数），

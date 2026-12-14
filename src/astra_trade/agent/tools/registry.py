@@ -286,7 +286,8 @@ def build_tool_registry(
         ToolDefinition(
             "check_strategy_risk",
             "预检 DIRECT 或 GRID 策略计划；通过后才允许创建并启动策略，"
-            "返回 limits.max_margin 为当前杠杆下最大可用保证金。"
+            "返回 limits.max_margin 为当前杠杆下最大可用保证金，"
+            "limits.max_margin_by_leverage 为各杠杆档位的保证金上限（两种模式都有）。"
             "因 market_freshness=false 被拒时是行情断流的暂时性失败，"
             "按 retry_after_ms 等待后重试，不要立刻改金额硬撞。",
             check_strategy_risk,

@@ -737,6 +737,104 @@ async def test_worker_grid_preflight_uses_both_side_margin(
     assert result["checks"]["grid_available_margin"] is True
 
 
+async def test_worker_grid_preflight_reports_margin_limits_by_leverage(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """网格预检也要返回分档保证金上限，不能只有 DIRECT 才有。
+
+    历史缺陷：``max_margin_by_leverage`` 挂在 ``mode is DIRECT`` 分支里，
+    模型对网格做 ``check_strategy_risk`` 时拿到的是 ``None``，只能靠猜数字，
+    结果每格张数要么固定写 1、要么超出单笔与仓位上限被拒。
+    """
+    strategies, trading_repo, risk, trading, market = await build_services(session_factory)
+    backend = _worker_backend(market, risk, trading, strategies, trading_repo)
+    await risk.update_config(
+        RiskConfig(
+            enable_trading=True,
+            max_leverage=10,
+            max_order_amount=Decimal("1000"),
+            max_position_amount=Decimal("5000"),
+        )
+    )
+    await trading.refresh_account()
+
+    result = await backend.check_strategy_risk(
+        {
+            "symbol": "BTC-USDT",
+            "mode": "GRID",
+            "grid_mode": "NEUTRAL",
+            "lower_price": "90",
+            "upper_price": "110",
+            "grid_count": 5,
+            "quantity_per_grid": "1",
+        }
+    )
+
+    limits = result["limits"]
+    caps = limits["max_margin_by_leverage"]
+    # 档位与 DIRECT 一致：常见档位 + max_leverage 自身。
+    assert set(caps) == {"1", "2", "3", "5", "10"}
+    # 可用 800，档位 1 受可用约束（800/1），档位 3 受单笔上限约束（1000/3）。
+    assert caps["1"] == "800.00000000"
+    assert caps["3"] == "333.33333333"
+    assert caps["10"] == "100.00000000"
+    # max_margin 与同杠杆档位必须同口径，模型两条路径读到的数不能打架。
+    assert caps[str(limits["leverage"])] == limits["max_margin"]
+    # 网格没有最小下单张数的概念，不应凭空出现 min_margin。
+    assert "min_margin" not in limits
+
+
+async def test_worker_grid_preflight_limits_share_position_cap(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """已有持仓时网格的分档上限也要扣掉已占名义额度。"""
+    strategies, trading_repo, risk, trading, market = await build_services(session_factory)
+    backend = _worker_backend(market, risk, trading, strategies, trading_repo)
+    await risk.update_config(
+        RiskConfig(
+            enable_trading=True,
+            max_leverage=10,
+            max_order_amount=Decimal("5000"),
+            max_position_amount=Decimal("5000"),
+        )
+    )
+    await trading_repo.replace_positions(
+        [
+            PositionSnapshot(
+                symbol="BTC-USDT",
+                position_side=PositionSide.LONG,
+                margin_mode="cross",
+                volume=Decimal("40"),
+                available=Decimal("40"),
+                entry_price=Decimal("100"),
+                mark_price=Decimal("100"),
+                unrealized_pnl=Decimal("0"),
+                leverage=10,
+                notional=Decimal("4000"),
+                initial_margin=Decimal("400"),
+            )
+        ]
+    )
+    await trading.refresh_account()
+
+    result = await backend.check_strategy_risk(
+        {
+            "symbol": "BTC-USDT",
+            "mode": "GRID",
+            "grid_mode": "NEUTRAL",
+            "lower_price": "90",
+            "upper_price": "110",
+            "grid_count": 5,
+            "quantity_per_grid": "1",
+        }
+    )
+
+    caps = result["limits"]["max_margin_by_leverage"]
+    # 已占 4000，剩余持仓额度 5000-4000=1000，10x 下最多 100；
+    # 不扣已有敞口时会算成 5000/10=500，正好差 5 倍。
+    assert caps["10"] == "100.00000000"
+
+
 async def test_worker_grid_preflight_rejects_when_both_side_margin_short(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:

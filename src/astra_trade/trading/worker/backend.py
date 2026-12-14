@@ -531,15 +531,17 @@ class WorkerToolBackend:
                 )
             ),
         }
+        # 分档保证金上限对 DIRECT 与 GRID 都要给出：模型会按杠杆档位取 M 再反算
+        # amount/每格张数，只给 DIRECT 时网格决策拿不到额度，只能退回猜数字。
+        limits["max_margin_by_leverage"] = margins_by_leverage(
+            risk_config,
+            existing_notional=existing,
+            available_margin=available,
+        )
         if mode is StrategyMode.DIRECT:
             assert direct is not None
             limits["min_margin"] = amount_text(
                 direct.min_volume * price * direct.contract_size / Decimal(leverage)
-            )
-            limits["max_margin_by_leverage"] = margins_by_leverage(
-                risk_config,
-                existing_notional=existing,
-                available_margin=available,
             )
         summary.update({"leverage": leverage, "max_margin": limits["max_margin"]})
         if adjusted:
