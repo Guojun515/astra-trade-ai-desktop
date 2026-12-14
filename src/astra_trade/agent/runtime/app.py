@@ -1,6 +1,6 @@
-"""Agent Runtime API compatibility entry.
+"""Agent Runtime API 兼容入口。
 
-Prefer imports from agent_runtime or server."""
+优先从 agent_runtime 或 server 导入。"""
 
 from astra_trade.agent.runtime.agent_runtime import AgentRuntime
 from astra_trade.agent.runtime.server import create_agent_app, run_agent_server

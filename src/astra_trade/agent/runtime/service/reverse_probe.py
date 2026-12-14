@@ -1,6 +1,6 @@
-"""Reverse probe mixin.
+"""反向研判混入。
 
-Provides AgentService reverse position methods."""
+提供 AgentService 反向持仓方法。"""
 
 
 # pyright: reportAttributeAccessIssue=false

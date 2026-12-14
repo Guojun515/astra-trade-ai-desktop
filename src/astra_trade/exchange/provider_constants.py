@@ -1,4 +1,4 @@
-"""Exchange provider constants."""
+"""交易所 Provider 常量。"""
 
 LIVE_MODE = "live"
 DEMO_MODE = "demo"

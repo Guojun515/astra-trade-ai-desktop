@@ -1,6 +1,6 @@
-"""LangGraph workflow implementation.
+"""LangGraph 工作流实现。
 
-Implements the same workflow runner contract as AgentWorkflow."""
+实现与 AgentWorkflow 相同的工作流运行器契约。"""
 
 
 
@@ -22,9 +22,9 @@ from astra_trade.agent.workflow.result import WorkflowResult
 logger = structlog.get_logger(__name__)
 
 class LangGraphAgentWorkflow:
-    """LangGraph workflow implementation.
+    """LangGraph 工作流实现。
 
-    Implements `WorkflowRunner`.
+    实现 `WorkflowRunner`。
     """
 
     def __init__(

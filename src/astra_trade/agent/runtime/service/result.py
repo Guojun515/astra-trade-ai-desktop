@@ -1,4 +1,4 @@
-﻿"""Agent run result DTOs."""
+﻿"""Agent 运行结果 DTO。"""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from astra_trade.agent.contracts.decision import AgentDecision
 
 @dataclass(frozen=True, slots=True)
 class AgentRunResult:
-    """Result of one agent run cycle."""
+    """一次 Agent 运行循环的结果。"""
 
     execution_id: str
     status: str
@@ -21,7 +21,7 @@ class AgentRunResult:
 
 @dataclass(frozen=True, slots=True)
 class _ModelUsage:
-    """Track model usage from a later reverse probe execution."""
+    """跟踪后续反向研判执行产生的模型用量。"""
 
     model: str = ""
     prompt_tokens: int = 0

@@ -1,4 +1,4 @@
-"""Exchange provider registry."""
+"""交易所 Provider 注册表。"""
 
 from __future__ import annotations
 
@@ -20,11 +20,11 @@ from astra_trade.trading.account.config import ExchangeAccountConfig
 
 
 class UnsupportedExchangeError(RuntimeError):
-    """Missing exchange, account type, or trading mode implementation."""
+    """缺少交易所、账户类型或交易模式实现。"""
 
 
 class ExchangeProviderRegistry:
-    """Select market implementation by exchange and trading implementation by mode."""
+    """按交易所选择行情实现，并按模式选择交易实现。"""
 
     def __init__(self) -> None:
         self._markets: dict[str, MarketProvider] = {}

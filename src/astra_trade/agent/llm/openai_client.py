@@ -1,6 +1,6 @@
-"""OpenAI Chat Completions protocol client implementation.
+"""OpenAI Chat Completions 协议客户端实现。
 
-Implements `LlmClient`."""
+实现 `LlmClient`。"""
 
 
 
@@ -20,9 +20,9 @@ from astra_trade.agent.llm.model_response import ModelResponse
 logger = structlog.get_logger(__name__)
 
 class OpenAIClient:
-    """OpenAI Chat Completions protocol client implementation.
+    """OpenAI Chat Completions 协议客户端实现。
 
-    Implements `LlmClient`.
+    实现 `LlmClient`。
     """
 
     def __init__(

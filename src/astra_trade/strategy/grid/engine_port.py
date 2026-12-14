@@ -1,4 +1,4 @@
-"""Grid trading port backed by the unified trading engine."""
+"""由统一 Trading Engine 支撑的网格交易端口。"""
 
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ def _grid_leverage(_: GridConfig) -> int:
 
 
 class EngineGridPort:
-    """Execute grid orders through the unified Trading Engine."""
+    """通过统一 Trading Engine 执行网格订单。"""
 
     def __init__(
         self,

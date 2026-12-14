@@ -1,6 +1,6 @@
-"""Context builder mixin.
+"""上下文构建混入。
 
-Provides AgentService.build_context()."""
+提供 AgentService.build_context()。"""
 
 
 # pyright: reportAttributeAccessIssue=false

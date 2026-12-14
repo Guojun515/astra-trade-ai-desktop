@@ -1,4 +1,4 @@
-"""Grid trading protocol."""
+"""网格交易协议。"""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from astra_trade.trading.domain import OrderSnapshot, PositionSnapshot
 
 
 class GridTradingPort(Protocol):
-    """Trading abilities required by the grid engine."""
+    """网格引擎所需的交易能力。"""
 
     async def place(
         self,

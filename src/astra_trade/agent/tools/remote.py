@@ -16,9 +16,9 @@ from astra_trade.common.ipc.health import TOKEN_HEADER
 
 
 class RemoteToolBackend:
-    """Remote ToolBackend implementation over Worker HTTP API.
+    """通过 Worker HTTP API 实现的 Remote ToolBackend。
 
-    Implements `ToolBackend`.
+    实现 `ToolBackend`。
     """
 
     def __init__(

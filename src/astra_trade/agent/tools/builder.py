@@ -1,4 +1,4 @@
-﻿"""Built-in tool registry builder."""
+﻿"""内置工具注册器。"""
 
 from __future__ import annotations
 

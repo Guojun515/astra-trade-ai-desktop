@@ -1,4 +1,4 @@
-﻿"""Workflow result DTO."""
+﻿"""工作流结果 DTO。"""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from astra_trade.agent.workflow.invocation import ToolInvocation
 
 @dataclass(frozen=True, slots=True)
 class WorkflowResult:
-    """Structured result of one workflow execution."""
+    """一次工作流执行的结构化结果。"""
 
     decision: AgentDecision
     tool_calls: tuple[ToolInvocation, ...] = ()

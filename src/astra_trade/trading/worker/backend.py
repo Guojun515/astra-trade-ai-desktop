@@ -1,4 +1,4 @@
-"""Compatibility exports for the Worker tool backend."""
+"""Worker 工具后端兼容性导出。"""
 
 from astra_trade.trading.worker.tool_backend import WorkerToolBackend
 

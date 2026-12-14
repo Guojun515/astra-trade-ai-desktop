@@ -1,4 +1,4 @@
-﻿"""Model JSON output parser."""
+﻿"""模型 JSON 输出解析器。"""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from astra_trade.agent.workflow.error import WorkflowError
 
 
 def parse_json_object(content: str) -> dict[str, Any]:
-    """Extract the first JSON object from model output."""
+    """从模型输出中提取第一个 JSON 对象。"""
     text = content.strip()
     if text.startswith("```"):
         text = text.strip("`")
@@ -28,7 +28,7 @@ def parse_json_object(content: str) -> dict[str, Any]:
 
 
 def parse_json_objects(content: str) -> list[dict[str, Any]]:
-    """Extract all JSON objects from model output in order."""
+    """按顺序提取模型输出中的所有 JSON 对象。"""
     decoder = json.JSONDecoder()
     payloads: list[dict[str, Any]] = []
     text = content

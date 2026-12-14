@@ -1,4 +1,4 @@
-﻿"""Model response DTO."""
+﻿"""模型响应 DTO。"""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from typing import Any
 
 @dataclass(frozen=True, slots=True)
 class ModelResponse:
-    """Normalized model response returned by an LLM client."""
+    """LLM 客户端返回的标准化模型响应。"""
 
     content: str
     model: str

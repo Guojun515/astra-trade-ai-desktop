@@ -1,4 +1,4 @@
-"""Pure helpers for risk evaluation."""
+"""风控评估的纯辅助函数。"""
 
 from __future__ import annotations
 

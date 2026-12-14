@@ -1,4 +1,4 @@
-﻿"""Workflow tool invocation record."""
+﻿"""工作流工具调用记录。"""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from typing import Any
 
 @dataclass(frozen=True, slots=True)
 class ToolInvocation:
-    """One tool call made during workflow execution."""
+    """工作流执行期间的一次工具调用。"""
 
     name: str
     arguments: dict[str, Any]

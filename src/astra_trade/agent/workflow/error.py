@@ -1,10 +1,10 @@
-﻿"""Workflow errors."""
+﻿"""工作流异常。"""
 
 from __future__ import annotations
 
 
 class WorkflowError(RuntimeError):
-    """Agent workflow execution failed."""
+    """Agent 工作流执行失败。"""
 
 
 __all__ = ["WorkflowError"]

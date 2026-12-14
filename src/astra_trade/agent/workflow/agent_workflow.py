@@ -1,6 +1,6 @@
-"""Linear agent workflow implementation.
+"""线性 Agent 工作流实现。
 
-Implements the workflow runner contract used by AgentService."""
+实现 AgentService 使用的工作流运行器契约。"""
 
 
 
@@ -43,9 +43,9 @@ from astra_trade.agent.workflow.result import WorkflowResult
 logger = structlog.get_logger(__name__)
 
 class AgentWorkflow:
-    """Linear agent workflow implementation.
+    """线性 Agent 工作流实现。
 
-    Implements `WorkflowRunner`.
+    实现 `WorkflowRunner`。
     """
 
     def __init__(

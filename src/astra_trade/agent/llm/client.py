@@ -1,4 +1,4 @@
-﻿"""LLM client protocol."""
+﻿"""LLM 客户端协议。"""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from astra_trade.agent.llm.model_response import ModelResponse
 
 
 class LlmClient(Protocol):
-    """Protocol for LLM clients."""
+    """LLM 客户端协议。"""
 
     model: str
 
@@ -22,7 +22,7 @@ class LlmClient(Protocol):
         response_format: bool = True,
         allow_empty: bool = False,
     ) -> ModelResponse:
-        """Call the model and return a normalized response."""
+        """调用模型并返回标准化响应。"""
         ...
 
 

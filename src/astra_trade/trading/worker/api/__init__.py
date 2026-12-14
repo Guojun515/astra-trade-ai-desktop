@@ -1,4 +1,4 @@
-"""Trading Worker HTTP API."""
+"""Trading Worker HTTP API。"""
 
 from astra_trade.trading.worker.api.app import (
     _occupied_notional,

@@ -1,4 +1,4 @@
-"""Grid order metadata."""
+"""网格订单元数据。"""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from decimal import Decimal
 
 @dataclass(frozen=True, slots=True)
 class GridOrderRef:
-    """Reference for an internal grid order."""
+    """内部网格订单引用。"""
 
     local_order_id: str
     level_index: int

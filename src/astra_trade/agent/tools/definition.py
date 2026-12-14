@@ -1,4 +1,4 @@
-﻿"""Tool definition DTO."""
+﻿"""工具定义 DTO。"""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ ToolHandler = Callable[[Mapping[str, Any]], Awaitable[dict[str, Any]]]
 
 @dataclass(frozen=True, slots=True)
 class ToolDefinition:
-    """Metadata and handler for one agent tool."""
+    """单个 Agent 工具的元数据与处理器。"""
 
     name: str
     description: str
@@ -23,7 +23,7 @@ class ToolDefinition:
     schema: Mapping[str, Any] | None = None
 
     def spec(self) -> dict[str, Any]:
-        """Convert to a model-readable tool spec."""
+        """转换为模型可读的工具规格。"""
         return {
             "name": self.name,
             "description": self.description,

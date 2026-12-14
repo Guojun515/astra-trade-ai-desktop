@@ -1,4 +1,4 @@
-"""Agent tool system."""
+"""Agent 工具系统。"""
 
 from astra_trade.agent.tools.backend import ToolBackend, ToolError
 from astra_trade.agent.tools.builder import build_tool_registry

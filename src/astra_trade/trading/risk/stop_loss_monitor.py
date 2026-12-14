@@ -1,4 +1,4 @@
-"""Local stop-loss and take-profit monitor."""
+"""本地止损与止盈监控。"""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ logger = structlog.get_logger(__name__)
 
 
 class StopLossMonitor:
-    """Restartable fallback monitor for local stop-loss protections."""
+    """可重启的本地止损保护兜底监控器。"""
 
     def __init__(
         self,

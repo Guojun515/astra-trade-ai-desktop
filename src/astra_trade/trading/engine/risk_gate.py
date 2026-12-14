@@ -1,4 +1,4 @@
-"""Risk gate protocol."""
+"""风控闸门协议。"""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from astra_trade.trading.domain import AccountSnapshot, OrderRequest, PositionSn
 
 
 class RiskGate(Protocol):
-    """Hook checked before new trading risk is introduced."""
+    """新增交易风险前检查的钩子。"""
 
     async def check(
         self,
@@ -17,10 +17,10 @@ class RiskGate(Protocol):
         account: AccountSnapshot | None,
         positions: list[PositionSnapshot],
     ) -> OrderRequest | None:
-        """Check an order before submission.
+        """提交前检查订单。
 
         Returns:
-            Adjusted request, or ``None`` when no adjustment is needed.
+            调整后的请求；无需调整时返回 ``None``。
         """
         ...
 

@@ -1,4 +1,4 @@
-﻿"""Workflow parsing and repair helpers."""
+﻿"""工作流解析与修复辅助。"""
 
 from __future__ import annotations
 
@@ -19,12 +19,12 @@ _STRATEGY_ID_PLACEHOLDERS = frozenset(
 
 
 def _bumped_max_tokens(current: int) -> int:
-    """Raise the max token limit within bounds for truncated outputs."""
+    """在限定范围内提高截断输出的最大 token 数。"""
     return min(max(current * 2, _RETRY_MAX_TOKENS_FLOOR), _RETRY_MAX_TOKENS_CAP)
 
 
 def _is_truncated_response(response: ModelResponse, max_tokens: int) -> bool:
-    """Return True when a model response looks truncated by length."""
+    """当模型响应看起来因长度限制被截断时返回 True。"""
     choices = response.raw.get("choices") if isinstance(response.raw, Mapping) else None
     if (
         isinstance(choices, list)
@@ -42,7 +42,7 @@ def _is_truncated_response(response: ModelResponse, max_tokens: int) -> bool:
 def _fill_strategy_symbol(
     payload: dict[str, Any], strategies: Sequence[Mapping[str, object]]
 ) -> dict[str, Any]:
-    """Fill a missing symbol from a strategy_id when possible."""
+    """尽可能根据 strategy_id 补齐缺失的 symbol。"""
     strategy_id = str(payload.get("strategy_id") or "").strip()
     if not strategy_id or str(payload.get("symbol") or "").strip():
         return payload
@@ -56,7 +56,7 @@ def _fill_strategy_symbol(
 
 
 def _is_missing_strategy_id(value: object) -> bool:
-    """Return True for missing or placeholder strategy ids."""
+    """当 strategy_id 缺失或是占位符时返回 True。"""
     text = str(value or "").strip()
     if not text:
         return True
@@ -66,7 +66,7 @@ def _is_missing_strategy_id(value: object) -> bool:
 def _fill_strategy_id(
     payload: dict[str, Any], strategies: Sequence[Mapping[str, object]]
 ) -> dict[str, Any]:
-    """Fill a missing strategy_id when only one candidate remains."""
+    """只剩一个候选策略时补齐缺失的 strategy_id。"""
     action = str(payload.get("action") or "").strip().lower()
     if action not in _STRATEGY_ACTIONS or not _is_missing_strategy_id(payload.get("strategy_id")):
         return payload

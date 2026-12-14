@@ -1,4 +1,4 @@
-"""Exchange provider protocols."""
+"""交易所 Provider 协议。"""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from astra_trade.trading.domain import ExchangeOrder
 
 
 class TradingSession(Protocol):
-    """Trading implementation for one account."""
+    """单个账户的交易实现。"""
 
     @property
     def adapter(self) -> TradingAdapter:
@@ -29,7 +29,7 @@ class TradingSession(Protocol):
 
 
 class MarketProvider(Protocol):
-    """Exchange-wide market implementation shared by live and demo accounts."""
+    """实盘与模拟账户共享的交易所级行情实现。"""
 
     exchange_code: str
 
@@ -38,7 +38,7 @@ class MarketProvider(Protocol):
 
 
 class TradingProvider(Protocol):
-    """Trading implementation selected by exchange and live/demo mode."""
+    """按交易所与实盘/模拟模式选择的交易实现。"""
 
     exchange_code: str
     mode: str

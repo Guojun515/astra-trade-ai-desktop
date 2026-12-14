@@ -1,4 +1,4 @@
-"""Compatibility exports for exchange providers."""
+"""交易所 Provider 兼容性导出。"""
 
 from astra_trade.exchange.provider_constants import DEMO_MODE, LIVE_MODE, MODE_LABELS, WILDCARD_EXCHANGE
 from astra_trade.exchange.provider_context import ProviderContext

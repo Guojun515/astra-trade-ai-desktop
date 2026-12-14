@@ -1,4 +1,4 @@
-﻿"""Workflow runner protocol."""
+﻿"""工作流运行器协议。"""
 
 from __future__ import annotations
 
@@ -9,10 +9,10 @@ from astra_trade.agent.workflow.result import WorkflowResult
 
 
 class WorkflowRunner(Protocol):
-    """Protocol for agent workflow runners."""
+    """Agent 工作流运行器协议。"""
 
     async def run(self, context: AgentContext) -> WorkflowResult:
-        """Run one analysis and return a structured result."""
+        """运行一次分析并返回结构化结果。"""
         ...
 
 

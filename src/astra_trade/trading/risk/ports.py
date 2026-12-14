@@ -1,4 +1,4 @@
-"""Risk ports."""
+"""风控端口。"""
 
 from __future__ import annotations
 
@@ -7,10 +7,10 @@ from typing import Protocol
 
 
 class PriceProvider(Protocol):
-    """Price source used by the local stop-loss monitor."""
+    """本地止损监控使用的价格源。"""
 
     async def price(self, symbol: str) -> Decimal:
-        """Return the latest market price for a symbol."""
+        """返回交易对的最新市场价格。"""
         ...
 
 

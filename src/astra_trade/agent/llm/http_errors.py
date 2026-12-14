@@ -1,4 +1,4 @@
-"""HTTP error detail parsing."""
+"""HTTP 错误详情解析。"""
 
 
 

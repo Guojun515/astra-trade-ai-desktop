@@ -1,6 +1,6 @@
-"""Decision executor mixin.
+"""决策执行混入。
 
-Provides AgentService decision execution methods."""
+提供 AgentService 的决策执行方法。"""
 
 
 # pyright: reportAttributeAccessIssue=false

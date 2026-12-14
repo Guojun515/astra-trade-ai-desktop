@@ -1,4 +1,4 @@
-﻿"""Workflow metadata collection."""
+﻿"""工作流元数据收集。"""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from astra_trade.agent.workflow.result import WorkflowResult
 
 
 def collect_workflow_metadata(result: WorkflowResult) -> Mapping[str, Any]:
-    """Convert workflow usage metadata to a persistable dict."""
+    """将工作流用量元数据转换为可持久化字典。"""
     return {
         "model": result.model,
         "task_models": dict(result.task_models),

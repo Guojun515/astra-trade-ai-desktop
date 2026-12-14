@@ -1,4 +1,4 @@
-"""Exchange provider context."""
+"""交易所 Provider 上下文。"""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from astra_trade.trading.account.config import ExchangeAccountConfig
 
 @dataclass(frozen=True, slots=True)
 class ProviderContext:
-    """Dependencies required to build an exchange implementation."""
+    """构建交易所实现所需的依赖。"""
 
     settings: Settings
     config: ExchangeAccountConfig
