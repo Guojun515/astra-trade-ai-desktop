@@ -9,7 +9,8 @@ import httpx
 from fastapi.testclient import TestClient
 from test_supervisor_api import FakeManager
 
-from astra_trade.agent.llm.client import LlmUnavailable, ModelResponse
+from astra_trade.agent.llm.errors import LlmUnavailable
+from astra_trade.agent.llm.model_response import ModelResponse
 from astra_trade.supervisor.api import create_app
 from astra_trade.trading.account.config import ExchangeAccountConfig, ExchangeConfig
 

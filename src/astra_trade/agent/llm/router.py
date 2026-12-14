@@ -9,7 +9,9 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 
-from astra_trade.agent.llm.client import LlmClient, LlmUnavailable, ModelResponse
+from astra_trade.agent.llm.client import LlmClient
+from astra_trade.agent.llm.errors import LlmUnavailable
+from astra_trade.agent.llm.model_response import ModelResponse
 
 
 @dataclass(frozen=True, slots=True)

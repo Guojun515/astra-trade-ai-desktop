@@ -1,4 +1,4 @@
-﻿[project]
+[project]
 name = "astra-trade-ai"
 version = "0.1.0"
 description = "AstraTrade AI — local AI automated trading system"

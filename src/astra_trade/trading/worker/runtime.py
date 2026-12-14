@@ -14,7 +14,8 @@ from typing import Any
 import structlog
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from astra_trade.agent.tools.registry import ToolRegistry, build_tool_registry
+from astra_trade.agent.tools import build_tool_registry
+from astra_trade.agent.tools.registry import ToolRegistry
 from astra_trade.common.config import Settings, get_settings
 from astra_trade.exchange.hub import ExchangeMarketHub
 from astra_trade.exchange.providers import (

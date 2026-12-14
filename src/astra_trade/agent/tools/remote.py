@@ -11,20 +11,23 @@ from typing import Any
 
 import httpx
 
-from astra_trade.agent.tools.registry import ToolError
+from astra_trade.agent.tools.backend import ToolError
 from astra_trade.common.ipc.health import TOKEN_HEADER
 
 
 class RemoteToolBackend:
-    """基于 Worker HTTP API 的工具后端。"""
+    """Remote ToolBackend implementation over Worker HTTP API.
+
+    Implements `ToolBackend`.
+    """
 
     def __init__(
-        self,
-        base_url: str,
-        token: str,
-        *,
-        timeout_seconds: float = 10.0,
-        client: httpx.AsyncClient | None = None,
+            self,
+            base_url: str,
+            token: str,
+            *,
+            timeout_seconds: float = 10.0,
+            client: httpx.AsyncClient | None = None,
     ) -> None:
         """创建远程后端。
 
@@ -52,8 +55,8 @@ class RemoteToolBackend:
                 )
             else:
                 async with httpx.AsyncClient(
-                    timeout=self._timeout,
-                    trust_env=False,
+                        timeout=self._timeout,
+                        trust_env=False,
                 ) as client:
                     response = await client.post(
                         f"{self._base_url}/api/tools/{name}",

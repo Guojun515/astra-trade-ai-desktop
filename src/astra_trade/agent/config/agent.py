@@ -1,13 +1,15 @@
-﻿from __future__ import annotations
+﻿"""Agent 运行时行为 DTO。"""
+
+from __future__ import annotations
+
 from dataclasses import dataclass, field
 from decimal import Decimal
 from enum import StrEnum
 from typing import Any
 
-"""Agent 运行时行为配置 DTO。"""
 
 class AgentTradeMode(StrEnum):
-    """Agent 创建策略时允许使用的交易模式。"""
+    """Agent 在运行时使用的交易模式。"""
 
     DIRECT = "DIRECT"
     GRID = "GRID"
@@ -15,7 +17,7 @@ class AgentTradeMode(StrEnum):
 
     @classmethod
     def normalize(cls, value: Any) -> AgentTradeMode:
-        """规范化配置值；旧配置或非法值回退自动选择。"""
+        """规范化输入值，屏蔽非法值并自动选择"""
         try:
             return cls(str(value or cls.AUTO.value).upper())
         except ValueError:
@@ -24,7 +26,7 @@ class AgentTradeMode(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class AgentRuntimeConfig:
-    """Agent 运行参数。"""
+    """Agent 运行参数"""
 
     enabled: bool = False
     interval_seconds: float = 300.0
@@ -34,15 +36,6 @@ class AgentRuntimeConfig:
 
 
 __all__ = [
-    "AI_TASKS",
-    "AI_TASK_CODES",
-    "AI_TASK_LABELS",
-    "TASK_MARKET_ANALYSIS",
-    "TASK_STRATEGY_DECISION",
-    "TASK_TOOL_CALL",
-    "AIModelConfig",
-    "AIProviderConfig",
-    "AITaskBindingConfig",
     "AgentRuntimeConfig",
     "AgentTradeMode",
 ]

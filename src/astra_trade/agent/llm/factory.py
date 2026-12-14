@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from astra_trade.agent.config.models import AIModelConfig, AIProviderConfig
-from astra_trade.agent.llm.client import OpenAIClient, LlmClient
+from astra_trade.agent.llm.client import LlmClient
+from astra_trade.agent.llm.openai_client import OpenAIClient
 
 
 class UnsupportedProviderError(RuntimeError):

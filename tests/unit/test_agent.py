@@ -19,15 +19,13 @@ from astra_trade.agent.contracts.decision import (
     AgentDecision,
     format_decision_error,
 )
-from astra_trade.agent.llm.client import (
-    OpenAIClient,
-    LlmInvalidResponse,
-    LlmUnavailable,
-    ModelResponse,
-)
+from astra_trade.agent.llm.errors import LlmInvalidResponse, LlmUnavailable
+from astra_trade.agent.llm.model_response import ModelResponse
+from astra_trade.agent.llm.openai_client import OpenAIClient
 from astra_trade.agent.llm.router import LlmRouter, TaskRoute
 from astra_trade.agent.runtime.service import AgentService
-from astra_trade.agent.tools.registry import ToolError, build_tool_registry
+from astra_trade.agent.tools import build_tool_registry
+from astra_trade.agent.tools.backend import ToolError
 from astra_trade.agent.workflow import (
     AgentWorkflow,
     WorkflowError,
@@ -732,7 +730,7 @@ async def test_agent_context_suggested_leverage_follows_max_leverage(
 
 def test_position_notional_prefers_exchange_fields() -> None:
     """持仓名义优先用交易所口径，退路依次是保证金反推、张数乘面值。"""
-    from astra_trade.agent.runtime.service import _position_notional
+    from astra_trade.agent.runtime.limits import _position_notional
 
     base = {"symbol": "BTC-USDT", "volume": "8", "mark_price": "47749.1", "leverage": 20}
     # 交易所口径最可信
@@ -754,7 +752,7 @@ def test_margin_limits_not_zeroed_by_contract_size() -> None:
     于是每一档 ``max_margin_by_leverage`` 都返回 0，模型据此误判
     「额度已耗尽」并平掉健康持仓。
     """
-    from astra_trade.agent.runtime.service import _margin_limits_context
+    from astra_trade.agent.runtime.limits import _margin_limits_context
 
     risk_config = {
         "max_leverage": 20,
@@ -1091,7 +1089,7 @@ async def test_deepseek_client_http_error_is_readable() -> None:
 
 def test_describe_http_error_keeps_short_detail() -> None:
     """验证可读的错误说明会被保留并限制长度。"""
-    from astra_trade.agent.llm.client import describe_http_error
+    from astra_trade.agent.llm.http_errors import describe_http_error
 
     readable = describe_http_error(404, '{"error":{"message":"model not found"}}')
     assert "HTTP 404" in readable
@@ -2135,9 +2133,9 @@ async def test_agent_runtime_allows_manual_run_when_auto_schedule_disabled(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """自动调度关闭但模型可用时，后台不启动周期循环，手动 run_once 仍可执行。"""
-    import astra_trade.agent.runtime.app as runtime_api
+    import astra_trade.agent.runtime.agent_runtime as runtime_api
     from astra_trade.agent.config.agent import AgentRuntimeConfig
-    from astra_trade.agent.runtime.app import AgentRuntime
+    from astra_trade.agent.runtime.agent_runtime import AgentRuntime
     from astra_trade.common.security.secrets import SecretBox, generate_fernet_key
     from astra_trade.storage.repositories.ai import AIProviderRepository
 
@@ -2210,9 +2208,9 @@ async def test_agent_runtime_start_reconciles_stale_executions(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """启动对账：遗留的 running 僵尸运行在 start 时被标记为 failed。"""
-    from astra_trade.agent.runtime.app import AgentRuntime
+    from astra_trade.agent.runtime.agent_runtime import AgentRuntime
 
-    monkeypatch.setattr("astra_trade.agent.runtime.app.get_sessionmaker", lambda: session_factory)
+    monkeypatch.setattr("astra_trade.agent.runtime.agent_runtime.get_sessionmaker", lambda: session_factory)
     repository = AgentRepository(session_factory)
     stale_id = await repository.start_execution(model="")
     finished_id = await repository.start_execution(model="deepseek-chat")

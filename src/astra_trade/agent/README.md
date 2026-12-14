@@ -1,89 +1,112 @@
-﻿# Agent 模块
+# Agent Module
 
-Agent 是 AstraTrade AI 的"大脑"——负责分析行情、调用工具、生成结构化的交易决策。
-核心设计原则：**AI 只分析决策，不直接操作交易所**；所有写操作都通过 Trading Worker 的风控层执行。
+Agent is the AI decision core for AstraTrade AI. It observes market data, calls tools, and returns structured trade decisions. The core principle is that AI only makes decisions; it does not execute trades directly. Write operations are delegated to the Trading Worker.
 
-## 包结构
+## Module Structure
 
 ```
 agent/
-├── main.py                 # 进程入口
-│
-├── contracts/              # 决策契约
-│   ├── decision.py         #   AgentDecision / AgentAction / MarketAnalysis
-│   └── context.py          #   AgentContext（只读上下文）
-│
-├── config/                 # 配置 DTO
-│   ├── agent.py            #   AgentRuntimeConfig / AgentTradeMode
-│   └── models.py           #   AIProviderConfig / AIModelConfig / AITaskBindingConfig
-│
-├── workflow.py             # 工作流引擎（AgentWorkflow / LangGraphAgentWorkflow）
-│
-├── llm/                    # LLM 通信层
-│   ├── client.py           #   OpenAIClient（OpenAI 协议客户端）
-│   ├── router.py           #   LlmRouter（任务→模型路由）
-│   └── factory.py          #   create_llm_client（客户端工厂）
-│
-├── prompts/                # 提示词
-│   └── system.py           #   SYSTEM_PROMPT / REVERSE_PROBE_PROMPT
-│
-├── tools/                  # 工具系统
-│   ├── backend.py          #   ToolBackend Protocol（工具后端协议）
-│   ├── registry.py         #   ToolRegistry / build_tool_registry
-│   ├── remote.py           #   RemoteToolBackend（HTTP 转发到 Worker）
-│   └── server.py           #   MCP 服务暴露
-│
-└── runtime/                # 运行时容器
-    ├── app.py              #   AgentRuntime + FastAPI
-    ├── service.py          #   AgentService（编排引擎）
-    └── limits.py           #   风控计算（上限换算 / 金额收敛）
+|-- main.py                        # CLI entrypoint
+|
+|-- contracts/                     # Decision contracts
+|   |-- decision.py                # AgentDecision / AgentAction / MarketAnalysis
+|   |-- context.py                 # AgentContext
+|
+|-- config/                        # Configuration DTOs
+|   |-- agent.py                   # AgentRuntimeConfig / AgentTradeMode
+|   |-- models.py                  # AIProviderConfig / AIModelConfig / AITaskBindingConfig
+|
+|-- llm/                           # LLM communication layer
+|   |-- client.py                  # LlmClient protocol
+|   |-- model_response.py          # ModelResponse DTO
+|   |-- errors.py                  # LLM exception hierarchy
+|   |-- http_errors.py             # HTTP error detail parsing
+|   |-- openai_client.py           # OpenAIClient implementation of LlmClient
+|   |-- factory.py                 # create_llm_client
+|   |-- router.py                  # LlmRouter / TaskRoute
+|
+|-- prompts/                       # Prompt templates
+|   |-- system.py                  # SYSTEM_PROMPT / REVERSE_PROBE_PROMPT / context_prompt
+|
+|-- tools/                         # Tool system
+|   |-- backend.py                 # ToolBackend protocol / ToolError
+|   |-- definition.py              # ToolDefinition / ToolHandler
+|   |-- registry.py                # ToolRegistry
+|   |-- builder.py                 # build_tool_registry
+|   |-- remote.py                  # RemoteToolBackend implementation of ToolBackend
+|   |-- server.py                  # MCP-style tool HTTP entrypoints
+|
+|-- workflow/                      # Workflow engine
+|   |-- runner.py                  # WorkflowRunner protocol
+|   |-- result.py                  # WorkflowResult
+|   |-- invocation.py              # ToolInvocation
+|   |-- error.py                   # WorkflowError
+|   |-- helpers.py                 # JSON repair and strategy id/symbol helpers
+|   |-- json_parser.py             # parse_json_object / parse_json_objects
+|   |-- metadata.py                # collect_workflow_metadata
+|   |-- agent_workflow.py          # AgentWorkflow linear implementation of WorkflowRunner
+|   |-- langgraph_workflow.py      # LangGraphAgentWorkflow implementation of WorkflowRunner
+|
+|-- runtime/                       # Runtime orchestration
+    |-- agent_runtime.py           # AgentRuntime
+    |-- server.py                  # FastAPI app + uvicorn entrypoint
+    |-- app.py                     # compatibility re-export
+    |-- limits.py                  # risk/limit helpers
+    |-- service/
+        |-- __init__.py            # AgentService / AgentRunResult re-exports
+        |-- result.py              # AgentRunResult / private _ModelUsage
+        |-- context_builder.py     # build_context mixin
+        |-- decision_executor.py   # decision execution / risk mixin
+        |-- reverse_probe.py       # reverse probe mixin
+        |-- agent_service.py       # AgentService orchestration
 ```
 
-## 架构分层
+## Layering
 
 ```
-┌──────────────────────────────────────────────────────────┐
-│ 第四层：运行时容器  (runtime/)                            │
-│   AgentRuntime → AgentService → 风控计算                  │
-├──────────────────────────────────────────────────────────┤
-│ 第三层：工作流引擎  (workflow.py)                         │
-│   工具循环 → JSON 解析 → Pydantic 校验 → 最终决策         │
-├──────────────────────────────────────────────────────────┤
-│ 第二层：能力层  (llm/ + tools/ + prompts/)               │
-│   LLM 调用 + 工具注册 + 提示词                            │
-├──────────────────────────────────────────────────────────┤
-│ 第一层：契约与配置  (contracts/ + config/)                │
-│   决策 Schema + 配置 DTO                                  │
-└──────────────────────────────────────────────────────────┘
++------------------------------------------------------------------+
+| Runtime layer (runtime/)                                          |
+|   AgentRuntime -> AgentService -> risk/limit checks               |
++------------------------------------------------------------------+
+| Workflow layer (workflow/)                                        |
+|   WorkflowRunner protocol + AgentWorkflow + LangGraphAgentWorkflow |
++------------------------------------------------------------------+
+| Adapter layer (llm/ + tools/ + prompts/)                         |
+|   LLM calling + tool registry + prompt assembly                  |
++------------------------------------------------------------------+
+| Contract layer (contracts/ + config/)                            |
+|   decision schema + agent context + config DTOs                  |
++------------------------------------------------------------------+
 ```
 
-## 核心流程
+## Execution Flow
 
-一次完整的分析→决策闭环：
+One complete decision cycle:
 
-1. **构建上下文** — `AgentService.build_context()` 向 Worker 拉取行情、账户、持仓、策略、风控数据
-2. **运行工作流** — `AgentWorkflow.run()` ：
-   - 构造 System Prompt + AgentContext JSON → 调用 LLM
-   - 模型输出工具调用 → 执行只读工具 → 结果回填 → 循环（最多 max_tool_calls 轮）
-   - 模型输出决策候选 → 换"策略决策"模型做最终定稿
-   - Pydantic 严格校验 → 输出 `AgentDecision`
-3. **执行决策** — `AgentService._execute_decision()`：
-   - DIRECT/GRID → 金额/数量预收敛 → 风控预检 → 创建策略
-   - 策略操作 → 委托 Worker
-   - 平仓后可选反向研判
+1. Build observation context in `AgentService.build_context()` by reading market data, account info, positions, strategies, and risk config from the Worker.
+2. Run workflow through `WorkflowRunner.run()`:
+   - assemble system prompt + tool specs + serialized `AgentContext`
+   - call LLM
+   - execute read-only tools when requested, up to `max_tool_calls`
+   - validate final output into `AgentDecision`
+3. Execute the decision in `AgentService._execute_decision()`:
+   - validate mode and symbol
+   - run amount/grid/risk checks
+   - delegate write operations to the Worker
+   - optionally run reverse probe after a close
 
-## 安全边界
+## Safety Boundaries
 
-- **LLM 输出校验**：`AgentDecision` 使用 `extra="forbid"` + `model_validator`，模型输出的任何非法/缺失字段都会导致整条决策被拒绝
-- **工具循环限制**：LLM 在工具循环中只能调用只读工具，写操作必须通过最终决策
-- **风控双重保险**：Agent 侧的金额收敛 + Worker 侧的 `check_strategy_risk` 预检
-- **Agent 不直连**：不直连 SQLite、不直连交易所、不持有 API Key（仅通过 RemoteToolBackend HTTP 转发到 Worker）
-- **止损不可取消**：System Prompt 和 Pydantic Schema 双重约束，Agent 无法放宽或取消强制止损
+- `AgentDecision` uses strict Pydantic validation. Illegal or missing fields are rejected.
+- LLM can only call read-only tools inside the workflow loop. Write tools can only be reached through final decision execution.
+- Risk is double checked: agent-side limits plus Worker-side `check_strategy_risk`.
+- Agent never connects directly to SQLite trading tables, exchange APIs, or raw credentials. It uses `RemoteToolBackend` HTTP calls to the Worker.
+- Stop-loss protection remains tight. The prompt schema prevents AI from relaxing or removing enforced stop-loss settings.
 
-## 关键设计
+## Key Patterns
 
-- **零占位处理**：LLM 经常给无关字段填 0，`_drop_zero_placeholders` 在 Pydantic 校验前统一抹成 None
-- **JSON 截断修复**：检测 `finish_reason=length` 自动放大 max_tokens 并提示 LLM 精简输出
-- **推理模型兼容**：空正文（推理预算全花在 reasoning 上时）自动放大输出上限并重试
-- **模型路由**：三个任务（行情分析 / 工具调用 / 策略决策）可分别绑定不同模型
-- **LangGraph 降级**：安装时使用 StateGraph，未安装时自动退化为等效线性状态机
+- **Zero placeholders**: LLM optional fields default to `0`; placeholders are dropped before Pydantic validation.
+- **JSON truncation repair**: if `finish_reason=length` is detected, `max_tokens` is raised and the model is asked to retry.
+- **Empty reasoning repair**: empty content from reasoning-focused models triggers a one-time token bump.
+- **Model routing**: market analysis, tool calls, and strategy decision tasks can bind to different model routes.
+- **LangGraph fallback**: if LangGraph is installed, `LangGraphAgentWorkflow` uses a StateGraph wrapper; otherwise it falls back to linear `AgentWorkflow`.
