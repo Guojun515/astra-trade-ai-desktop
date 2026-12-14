@@ -123,15 +123,16 @@ class TradingPage(BasePage):
         self.orders = DataTable(
             [
                 Column("订单ID", resize=QHeaderView.ResizeMode.Fixed, width=1),
-                Column("时间", resize=QHeaderView.ResizeMode.Fixed, width=150),
+                Column("下单时间", resize=QHeaderView.ResizeMode.Fixed, width=150),
                 Column("交易对", resize=QHeaderView.ResizeMode.Fixed, width=110),
                 Column("方向", resize=QHeaderView.ResizeMode.Fixed, width=70),
                 Column("类型", resize=QHeaderView.ResizeMode.Fixed, width=90),
                 Column("价格", resize=QHeaderView.ResizeMode.Fixed, width=100),
                 Column("数量", resize=QHeaderView.ResizeMode.Fixed, width=100),
                 Column("状态", resize=QHeaderView.ResizeMode.Fixed, width=100),
-                Column("策略"),
-                Column("操作", resize=QHeaderView.ResizeMode.Fixed, width=80),
+                Column("策略", resize=QHeaderView.ResizeMode.Fixed, width=100),
+                Column("更新时间", resize=QHeaderView.ResizeMode.Fixed, width=150),
+                Column("操作"),
             ],
             self,
             sortable=False,
@@ -176,14 +177,16 @@ class TradingPage(BasePage):
         self.history = DataTable(
             [
                 Column("订单ID", resize=QHeaderView.ResizeMode.Fixed, width=1),
-                Column("时间", resize=QHeaderView.ResizeMode.Fixed, width=150),
+                Column("下单时间", resize=QHeaderView.ResizeMode.Fixed, width=150),
                 Column("交易对", resize=QHeaderView.ResizeMode.Fixed, width=110),
                 Column("方向", resize=QHeaderView.ResizeMode.Fixed, width=70),
                 Column("价格", resize=QHeaderView.ResizeMode.Fixed, width=100),
                 Column("数量", resize=QHeaderView.ResizeMode.Fixed, width=100),
                 Column("成交", resize=QHeaderView.ResizeMode.Fixed, width=100),
                 Column("手续费", resize=QHeaderView.ResizeMode.Fixed, width=100),
-                Column("状态"),
+                Column("状态", resize=QHeaderView.ResizeMode.Fixed, width=100),
+                # 末列不设固定宽度：拉伸填满剩余空间。
+                Column("更新时间"),
             ],
             self,
             # 后端已按时间倒序返回；开启排序会按隐藏的订单 ID 列重排。
@@ -204,11 +207,12 @@ class TradingPage(BasePage):
             "fees": KpiCard("手续费", tokens, self.analysis, icon="swap"),
             "win_rate": KpiCard("胜率", tokens, self.analysis, icon="shield"),
         }
-        # 已实现盈亏卡内嵌区间累计走势迷你线（持仓合成成交的趋势）。
-        self.realized_sparkline = Sparkline(tokens, self.pnl_cards["realized"], height=28)
-        realized_layout = self.pnl_cards["realized"].layout()
-        if realized_layout is not None:
-            realized_layout.addWidget(self.realized_sparkline)
+        # 已实现盈亏卡内嵌区间累计走势迷你线：放在数值行右侧（高于数值行不撑高卡片），
+        # 不改变卡片最小高度，保证与同行卡片逐行对齐。
+        self.realized_sparkline = Sparkline(tokens, self.pnl_cards["realized"], height=22)
+        # 宽度不足时允许收缩到 0，优先保证数值文本完整显示。
+        self.realized_sparkline.setMinimumWidth(0)
+        self.pnl_cards["realized"].add_value_trailing(self.realized_sparkline)
         # 未实现盈亏来自页面刷新时的实时持仓；没有持仓时隐藏这张卡。
         self.pnl_cards["unrealized"].setVisible(False)
         kpi_row = QHBoxLayout()
@@ -514,6 +518,7 @@ class TradingPage(BasePage):
                 decimal_text(item.get("volume")),
                 code_label(ORDER_STATUS, item.get("status")),
                 item.get("strategy_id") or "",
+                time_text(item.get("updated_at_ms")),
                 "",
             ]
             for item in open_orders
@@ -526,7 +531,7 @@ class TradingPage(BasePage):
                 self.orders,
             )
             cell.action_triggered.connect(self._on_order_action)
-            self.orders.set_cell_widget(index, 9, cell)
+            self.orders.set_cell_widget(index, 10, cell)
 
         self._render_positions(positions)
 
@@ -542,6 +547,7 @@ class TradingPage(BasePage):
                     decimal_text(item.get("filled_volume")),
                     decimal_text(item.get("fee")),
                     code_label(ORDER_STATUS, item.get("status")),
+                    time_text(item.get("updated_at_ms")),
                 ]
                 for item in orders
             ]
@@ -615,14 +621,14 @@ class TradingPage(BasePage):
             symbol = str(item.get("symbol") or "")
             by_symbol[symbol] = by_symbol.get(symbol, Decimal("0")) + value
 
-        realized_color = pnl_color(
-            self.context.theme.tokens, is_positive(realized) is not False, scheme=scheme
-        )
         self.pnl_cards["realized"].set_value(
             signed_text(realized),
             f"{days} 日已平仓",
             is_positive(realized),
             unit="USDT",
+        )
+        realized_color = pnl_color(
+            self.context.theme.tokens, is_positive(realized) is not False, scheme=scheme
         )
         self.realized_sparkline.set_series(
             self._cumulative_series()[1],

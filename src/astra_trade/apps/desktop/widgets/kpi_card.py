@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QSize, Qt
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
 from astra_trade.apps.desktop.theme.icons import make_icon
 from astra_trade.apps.desktop.theme.tokens import ThemeTokens
@@ -53,6 +53,7 @@ class KpiCard(QFrame):
         value_row = QHBoxLayout()
         value_row.setContentsMargins(0, 0, 0, 0)
         value_row.setSpacing(6)
+        self.value_row = value_row
         self.value_label = QLabel("--", self)
         self.value_label.setObjectName("KpiValue")
         self.unit_label = QLabel("", self)
@@ -69,6 +70,34 @@ class KpiCard(QFrame):
         self.hint_label = QLabel("", self)
         self.hint_label.setObjectName("KpiHint")
         layout.addWidget(self.hint_label)
+        # 文本行锁定为自身高度：卡片空间不足时 Qt 会把 Preferred 策略的 QLabel
+        # 压到 minimumSizeHint，导致同行卡片文字行高不一致而错位；固定高度后
+        # 高度不足由尾部的迷你走势线/留白体现，各行位置在所有卡片间保持一致。
+        for label in (
+            self.title_label,
+            self.change_label,
+            self.value_label,
+            self.unit_label,
+            self.hint_label,
+        ):
+            label.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        # 内容统一顶对齐：卡片额外高度由底部留白吸收（追加的迷你走势线等尾部控件
+        # 放在留白之后），避免同行卡片因扩展控件不同导致标题/数值/说明行错位。
+        layout.addStretch(1)
+
+    def add_value_trailing(self, widget: QWidget, *, stretch: int = 1) -> None:
+        """把附加控件（如迷你走势线）插到数值右侧。
+
+        控件放在数值行的子布局中且不高于数值文本，不会改变卡片的最小高度，
+        因此同行卡片的标题/数值/说明行位置保持不变。
+        """
+        index = self.value_row.indexOf(self.unit_label)
+        self.value_row.insertWidget(
+            index + 1 if index >= 0 else self.value_row.count(),
+            widget,
+            stretch,
+            Qt.AlignmentFlag.AlignVCenter,
+        )
 
     def _apply_icon(self) -> None:
         """按当前主题着色图标。"""

@@ -428,6 +428,7 @@ def create_worker_app(
                 "reduce_only": item.reduce_only,
                 "strategy_id": item.strategy_id,
                 "created_at_ms": item.created_at_ms,
+                "updated_at_ms": item.updated_at_ms,
             }
             for item in items
         ]
