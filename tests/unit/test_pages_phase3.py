@@ -269,7 +269,7 @@ def test_exchange_page_master_detail() -> None:
     assert page.api_key.isEnabled()
     assert page.demo_mode_hint.isHidden()
     assert not hasattr(page, "demo_hint")
-    assert page.config_delete.isVisibleTo(page)
+    assert not page.config_delete.isHidden()
     assert set(page._account_cards) == {11}
     card = page._account_cards[11]
     assert isinstance(card.summary_left[0], StatusBadge)
@@ -1006,13 +1006,13 @@ def test_risk_page_suffixes_filter_and_stop_badge() -> None:
         }
     )
     assert logs_page.risk_records.rowCount() == 2
-    logs_page.risk_filter.set_current("拒单", emit=True)
+    logs_page.record_filter.set_current("拒单", emit=True)
     app.processEvents()
     assert logs_page.risk_records.rowCount() == 1
-    logs_page.risk_filter.set_current("止损", emit=True)
+    logs_page.record_filter.set_current("止损", emit=True)
     app.processEvents()
     assert logs_page.risk_records.rowCount() == 1
-    logs_page.risk_filter.set_current("全部", emit=True)
+    logs_page.record_filter.set_current("全部", emit=True)
     app.processEvents()
     assert logs_page.risk_records.rowCount() == 2
     logs_page.deleteLater()
@@ -1291,7 +1291,7 @@ def test_settings_page_shows_cleanup_time_from_response(monkeypatch: object) -> 
     context = DesktopContext()
     # 清理后的刷新会真的发 HTTP 请求，这里只验证时间回写。
     monkeypatch.setattr(  # type: ignore[attr-defined]
-        settings_module.SettingsPage, "refresh", lambda self: None
+        settings_module.SettingsPage, "refresh", lambda self, force=False: None
     )
     page = settings_module.SettingsPage(context)
     assert page._last_cleanup == "尚未执行"

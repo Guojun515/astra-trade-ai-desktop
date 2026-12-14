@@ -10,12 +10,10 @@ from astra_trade.trading.risk.config import (
     StopProtection,
     TakeProfitMode,
 )
-from astra_trade.trading.risk.manager import (
-    PriceProvider,
-    RiskManager,
-    StopLossMonitor,
-    stop_distance_for_config,
-)
+from astra_trade.trading.risk.helpers import stop_distance_for_config
+from astra_trade.trading.risk.manager import RiskManager
+from astra_trade.trading.risk.ports import PriceProvider
+from astra_trade.trading.risk.stop_loss_monitor import StopLossMonitor
 
 __all__ = [
     "PriceProvider",

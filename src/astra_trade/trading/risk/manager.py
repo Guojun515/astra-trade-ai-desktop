@@ -8,18 +8,17 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import replace
-from decimal import Decimal, InvalidOperation
-from typing import TYPE_CHECKING, Any, Protocol
+from decimal import Decimal
+from typing import TYPE_CHECKING, Any
 
 import structlog
 
 from astra_trade.common.ids import new_id
 from astra_trade.common.money import money_text
-from astra_trade.market.indicators.atr import stop_distance, stop_loss_price
+from astra_trade.market.indicators.atr import stop_loss_price
 from astra_trade.trading.domain import (
     AccountSnapshot,
     OrderRequest,
-    PositionSide,
     PositionSnapshot,
 )
 from astra_trade.trading.errors import RiskRejectedError
@@ -31,6 +30,14 @@ from astra_trade.trading.risk.config import (
     RiskRecordType,
     StopProtection,
 )
+from astra_trade.trading.risk.helpers import (
+    _adjustment_payload,
+    _grid_overall_stop,
+    _min_volume,
+    _position_notional,
+    _request_notional,
+    _required_margin,
+)
 from astra_trade.trading.risk.limits import reduce_to_order_cap
 
 if TYPE_CHECKING:
@@ -38,14 +45,6 @@ if TYPE_CHECKING:
     from astra_trade.storage.repositories.risk import RiskRepository
 
 logger = structlog.get_logger(__name__)
-
-
-class PriceProvider(Protocol):
-    """止损/止盈监控所需的价格来源。"""
-
-    async def price(self, symbol: str) -> Decimal:
-        """返回交易对最新价格。"""
-        ...
 
 
 class RiskManager:
@@ -513,212 +512,19 @@ class RiskManager:
         )
 
 
-class StopLossMonitor:
-    """本地可恢复止损监控。
-
-    交易所原生止损不可用或无法确认时，Worker 用本监控作为兜底。
-    监控循环不依赖 Agent；重启后从 ``risk_record`` 恢复 active 保护。
-    """
-
-    def __init__(
-        self,
-        engine: Any,
-        risk: RiskManager,
-        prices: PriceProvider,
-    ) -> None:
-        """绑定交易引擎、风控与价格来源。"""
-        self._engine = engine
-        self._risk = risk
-        self._prices = prices
-        self._protections: dict[str, StopProtection] = {}
-
-    @property
-    def protections(self) -> list[StopProtection]:
-        """当前已加载的保护。"""
-        return list(self._protections.values())
-
-    async def restore(self) -> int:
-        """从数据库恢复 active/pending 保护。"""
-        items = await self._risk.active_protections()
-        self._protections = {item.protection_id: item for item in items}
-        if items:
-            logger.info("risk.protections_restored", count=len(items))
-        return len(items)
-
-    async def check_once(self) -> list[str]:
-        """检查一次所有保护，返回已触发平仓的保护 ID。
-
-        触发后先记录事件，再调用统一交易引擎平仓；平仓失败时把保护标记为
-        unknown，等待下一轮重试或人工处理。
-        """
-        triggered: list[str] = []
-        for protection in list(self._protections.values()):
-            if protection.status not in {ProtectionStatus.ACTIVE, ProtectionStatus.PENDING}:
-                continue
-            price = await self._prices.price(protection.symbol)
-            if protection.should_trigger(price):
-                await self._trigger(protection, price, "stop_loss")
-                triggered.append(protection.protection_id)
-            elif protection.should_take_profit(price):
-                await self._trigger(protection, price, "take_profit")
-                triggered.append(protection.protection_id)
-        return triggered
-
-    async def _trigger(
-        self,
-        protection: StopProtection,
-        price: Decimal,
-        reason: str,
-    ) -> None:
-        """执行止损/止盈并更新保护状态。"""
-        positions = await self._engine.positions()
-        position = next(
-            (
-                item
-                for item in positions
-                if item.symbol == protection.symbol
-                and item.position_side.value == protection.position_side
-            ),
-            None,
-        )
-        if position is None or position.volume <= 0:
-            await self._risk.mark_protection(
-                protection.protection_id,
-                ProtectionStatus.CLOSED,
-                reason="持仓已不存在",
-            )
-            self._protections.pop(protection.protection_id, None)
-            return
-
-        await self._risk.mark_protection(
-            protection.protection_id,
-            ProtectionStatus.TRIGGERED,
-            reason=f"{reason}@{price}",
-        )
-        try:
-            await self._engine.close_position(
-                symbol=protection.symbol,
-                position_side=PositionSide(protection.position_side),
-                volume=position.available or position.volume,
-                strategy_id=protection.strategy_id,
-                idempotency_key=f"stop_{protection.protection_id}_{reason}",
-                reason=reason,
-            )
-        except Exception as exc:
-            logger.exception(
-                "risk.stop_close_failed",
-                protection_id=protection.protection_id,
-                error=str(exc),
-            )
-            await self._risk.mark_protection(
-                protection.protection_id,
-                ProtectionStatus.UNKNOWN,
-                reason=f"{reason} 平仓失败: {exc}",
-            )
-            return
-        self._protections.pop(protection.protection_id, None)
-
-
-def _request_notional(request: OrderRequest) -> Decimal | None:
-    """估算订单名义金额。"""
-    if request.notional is not None:
-        return request.notional
-    if request.price is not None:
-        return request.price * request.volume
-    metadata_notional = request.metadata.get("notional")
-    if metadata_notional is not None:
-        return Decimal(str(metadata_notional))
-    return None
-
-
-def _grid_overall_stop(request: OrderRequest) -> Decimal | None:
-    """读取网格开仓单携带的整体止损价。
-
-    网格的止损是“策略净额”级别的概念：引擎不给每一层单独挂止损价，
-    而是把 ``overall_stop_price`` 写进订单元数据，启动后由网格监控触发。
-    风控必须按同一口径认可这份保护，否则会出现「预检通过、启动被拒」。
-    """
-    if not request.metadata.get("grid_order"):
-        return None
-    raw = request.metadata.get("grid_overall_stop_price")
-    if raw is None or raw == "":
-        return None
-    try:
-        value = Decimal(str(raw))
-    except (InvalidOperation, TypeError, ValueError):
-        return None
-    return value if value > 0 else None
-
-
-def _min_volume(request: OrderRequest) -> Decimal:
-    """读取请求元数据里的最小下单量；缺失或非法时按 1 张处理。"""
-    raw = request.metadata.get("min_volume")
-    if raw is None:
-        return Decimal("1")
-    try:
-        value = Decimal(str(raw))
-    except (InvalidOperation, TypeError, ValueError):
-        return Decimal("1")
-    return value if value > 0 else Decimal("1")
-
-
-def _required_margin(request: OrderRequest, notional: Decimal, leverage: int) -> Decimal:
-    """计算订单需要占用的保证金。
-
-    网格开仓单只代表其中一格，但中性网格会在参考价上下同时挂单，买卖
-    两侧都要占用保证金。调用方会把整网的双边保证金需求写进
-    ``grid_required_margin``，这里优先采用，避免按单格低估一个数量级。
-    """
-    if leverage <= 0:
-        return Decimal("0")
-    raw = request.metadata.get("grid_required_margin")
-    # 只有网格开仓单才认这份整网口径，避免普通订单被伪造的元数据带偏。
-    if request.metadata.get("grid_order") and raw is not None and raw != "":
-        try:
-            value = Decimal(str(raw))
-        except (InvalidOperation, TypeError, ValueError):
-            value = None
-        if value is not None and value > 0:
-            return value
-    return notional / Decimal(leverage)
-
-
-def _adjustment_payload(request: OrderRequest, decision: RiskDecision) -> dict[str, Any]:
-    """降额时补充审计字段，供风控记录回溯。"""
-    adjusted = decision.adjusted_request
-    if adjusted is None:
-        return {}
-    return {
-        "order_volume_requested": str(request.volume),
-        "order_volume_effective": str(adjusted.volume),
-        "order_notional_requested": str(_request_notional(request)),
-        "order_notional_effective": str(adjusted.notional),
-    }
-
-
-def _position_notional(position: PositionSnapshot) -> Decimal:
-    """估算已有持仓名义金额。
-
-    优先用交易所口径的 ``notional``；缺失时用 ``initial_margin × leverage``
-    反推。只有两者都没有才退回价格乘张数——那条路径忽略了合约面值，在
-    BTC/ETH 这类 ``contract_size < 1`` 的币种上会放大上百倍。
-    """
-    if position.notional > 0:
-        return abs(position.notional)
-    if position.initial_margin > 0 and position.leverage > 0:
-        return abs(position.initial_margin * Decimal(position.leverage))
-    price = position.mark_price or position.entry_price
-    return abs(price * position.volume)
-
-
-def stop_distance_for_config(atr: Decimal, config: RiskConfig) -> Decimal:
-    """按配置计算止损距离。"""
-    return stop_distance(atr, config.atr_multiplier)
-
 
 __all__ = [
-    "PriceProvider",
     "RiskManager",
-    "StopLossMonitor",
-    "stop_distance_for_config",
 ]
+
+
+def __getattr__(name: str) -> Any:
+    if name == "StopLossMonitor":
+        from astra_trade.trading.risk.stop_loss_monitor import StopLossMonitor
+
+        return StopLossMonitor
+    if name == "stop_distance_for_config":
+        from astra_trade.trading.risk.helpers import stop_distance_for_config
+
+        return stop_distance_for_config
+    raise AttributeError(name)

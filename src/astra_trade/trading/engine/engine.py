@@ -11,7 +11,6 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from decimal import Decimal
-from typing import Protocol
 
 import structlog
 
@@ -31,28 +30,11 @@ from astra_trade.trading.domain import (
     TradeEventType,
 )
 from astra_trade.trading.errors import TradingPausedError
+from astra_trade.trading.engine.risk_gate import RiskGate
 from astra_trade.trading.order.manager import OrderManager
 from astra_trade.trading.position.manager import PositionManager
 
 logger = structlog.get_logger(__name__)
-
-
-class RiskGate(Protocol):
-    """风控检查协议，Phase 5 提供具体实现。"""
-
-    async def check(
-        self,
-        request: OrderRequest,
-        *,
-        account: AccountSnapshot | None,
-        positions: list[PositionSnapshot],
-    ) -> OrderRequest | None:
-        """检查订单是否允许；拒绝时抛出异常。
-
-        Returns:
-            降额后的下单请求；无需调整时可返回 None。
-        """
-        ...
 
 
 class TradingEngine:
