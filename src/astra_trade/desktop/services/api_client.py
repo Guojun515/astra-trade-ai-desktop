@@ -426,6 +426,13 @@ class SupervisorApiClient:
             params["action"] = action
         return _as_list(self._get_json("/api/agent/decisions", params=params or None))
 
+    def agent_executions(self, *, limit: int | None = None) -> list[dict[str, Any]]:
+        """Agent 运行记录（含失败轮次，用于决策流展示）。"""
+        params: dict[str, Any] = {}
+        if limit is not None:
+            params["limit"] = limit
+        return _as_list(self._get_json("/api/agent/executions", params=params or None))
+
     def agent_tool_calls(
         self,
         *,

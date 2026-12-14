@@ -64,6 +64,8 @@ class AgentRuntime:
         self._stop_event = asyncio.Event()
         self.last_result: AgentRunResult | None = None
         self.last_run_ms: int | None = None
+        # 下一轮计划开始时刻，供状态接口与桌面端展示「下次研判」。
+        self.next_run_ms: int | None = None
         self.configuration_error = ""
         self.service: AgentService | None = None
         self.enabled = False
@@ -245,6 +247,7 @@ class AgentRuntime:
         self.router = None
         self.symbols = ["BTC-USDT"]
         self.interval_seconds = 300.0
+        self.next_run_ms = None
         self.service = None
         self.enabled = False
         self.uses_langgraph = False
@@ -269,9 +272,15 @@ class AgentRuntime:
         return result
 
     async def _loop(self) -> None:
-        """按配置间隔运行。"""
+        """按配置间隔运行。
+
+        采用「固定节拍」而不是「固定延迟」：下一轮的开始时刻由本轮开始时刻
+        加上配置间隔得出，等待时间要扣掉本轮已经消耗的时长。否则每轮
+        实际周期会变成「分析耗时 + 间隔」，配置 180 秒会退化成 200 秒以上。
+        """
         assert self.service is not None
         while not self._stop_event.is_set():
+            cycle_started_ms = utc_now_ms()
             try:
                 account_scope = await self._resolve_account_scope()
                 self.last_result = await self.service.run_cycle(
@@ -283,8 +292,15 @@ class AgentRuntime:
             except Exception:
                 # run_cycle 内部已记录异常并降级，这里只拦截它之外的意外。
                 logger.exception("agent.loop_unexpected_error")
+            next_start_ms = cycle_started_ms + int(self.interval_seconds * 1000)
+            self.next_run_ms = next_start_ms
+            delay = max(0.0, (next_start_ms - utc_now_ms()) / 1000)
+            if delay <= 0:
+                # 本轮耗时已超过间隔：立即进入下一轮，但让出事件循环避免饿死其它任务。
+                await asyncio.sleep(0)
+                continue
             try:
-                await asyncio.wait_for(self._stop_event.wait(), timeout=self.interval_seconds)
+                await asyncio.wait_for(self._stop_event.wait(), timeout=delay)
             except TimeoutError:
                 continue
 
@@ -298,6 +314,7 @@ class AgentRuntime:
             "symbols": self.symbols,
             "trade_mode": AgentTradeMode.normalize(self.agent_config.trade_mode).value,
             "interval_seconds": self.interval_seconds,
+            "next_run_ms": self.next_run_ms,
             "provider_id": provider.provider_id if provider else None,
             "provider_name": provider.name if provider else "",
             "provider_type": provider.provider_type if provider else "",
@@ -399,6 +416,18 @@ def create_agent_app(runtime: AgentRuntime, token: str) -> FastAPI:
             symbol=symbol,
             action=action,
         )
+
+    @app.get("/api/executions", dependencies=[Depends(require_token)])
+    async def executions(
+        limit: int = Query(default=100, ge=1, le=1000),
+        status: str | None = Query(default=None),
+    ) -> list[dict[str, Any]]:
+        """运行记录（用于把失败的轮次也呈现在决策流里）。"""
+        rows = await runtime.repository.list_executions(limit=limit)
+        if status:
+            wanted = {item.strip().lower() for item in status.split(",") if item.strip()}
+            rows = [row for row in rows if str(row.get("status") or "").lower() in wanted]
+        return rows
 
     @app.get("/api/tool-calls", dependencies=[Depends(require_token)])
     async def tool_calls(

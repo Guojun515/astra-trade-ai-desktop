@@ -968,6 +968,17 @@ def create_app(
             params["action"] = action
         return await _forward(agent, "GET", "/api/decisions", params=params)
 
+    @app.get("/api/agent/executions", dependencies=[Depends(require_token)])
+    async def agent_executions(
+        limit: int = Query(default=100, ge=1, le=1000),
+        status: str | None = Query(default=None),
+    ) -> Any:
+        """Agent 运行记录（用于呈现失败轮次）。"""
+        params: dict[str, Any] = {"limit": limit}
+        if status:
+            params["status"] = status
+        return await _forward(agent, "GET", "/api/executions", params=params)
+
     @app.get("/api/agent/tool-calls", dependencies=[Depends(require_token)])
     async def agent_tool_calls(
         limit: int = Query(default=200, ge=1, le=1000),

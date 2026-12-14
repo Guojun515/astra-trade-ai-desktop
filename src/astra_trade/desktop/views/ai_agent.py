@@ -37,6 +37,7 @@ from astra_trade.desktop.widgets.toast import show_toast
 
 _PAGE_SIZE = 20
 _MAX_LOADED_DECISIONS = 100
+_MAX_FAILED_ENTRIES = 30
 _MAX_TOOL_PREVIEW_CHARS = 240
 _ACTION_FILTER_TRADE_ONLY = "__trade__"
 _TIME_RANGES: tuple[tuple[str, str], ...] = (
@@ -79,7 +80,10 @@ def _since_ms_for_range(range_code: str) -> int | None:
 
 
 def _short_time_text(ts_ms: Any) -> str:
-    """将毫秒时间戳格式化为紧凑本地时间，避免左侧栏标签溢出。"""
+    """将毫秒时间戳格式化为紧凑本地时间，避免左侧栏标签溢出。
+
+    精确到秒：研判周期本身以秒计，省略秒会让相邻两轮的间隔看起来比实际更大。
+    """
     if ts_ms is None or ts_ms == "":
         return ""
     try:
@@ -87,8 +91,86 @@ def _short_time_text(ts_ms: Any) -> str:
     except (TypeError, ValueError, OverflowError, OSError):
         return ""
     if dt.date() == datetime.now().date():
-        return dt.strftime("%H:%M")
-    return dt.strftime("%m-%d %H:%M")
+        return dt.strftime("%H:%M:%S")
+    return dt.strftime("%m-%d %H:%M:%S")
+
+
+def _countdown_text(target_ms: Any) -> str:
+    """把「下次研判」时间点格式化为相对倒计时文本。"""
+    if target_ms is None or target_ms == "":
+        return ""
+    try:
+        target = float(target_ms) / 1000.0
+    except (TypeError, ValueError):
+        return ""
+    remain = round(target - datetime.now().timestamp())
+    if remain <= 0:
+        return "下次研判 即将开始"
+    if remain < 60:
+        return f"下次研判 {remain} 秒后"
+    minutes, seconds = divmod(remain, 60)
+    if minutes < 60:
+        return f"下次研判 {minutes} 分 {seconds} 秒后"
+    hours, minutes = divmod(minutes, 60)
+    return f"下次研判 {hours} 小时 {minutes} 分后"
+
+
+def _entry_ts(item: dict[str, Any]) -> float:
+    """取条目排序用时间戳，异常值统一按 0 处理。"""
+    try:
+        return float(item.get("created_at_ms") or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _failed_execution_entries(
+    executions: list[dict[str, Any]],
+    decisions: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """把「没有产出决策」的失败轮次转换成可在决策流里渲染的轻量条目。
+
+    Args:
+        executions: 运行记录（最新在前），字段来自 /api/agent/executions。
+        decisions: 已加载的决策记录，用于排除本身已有卡片的轮次。
+
+    Returns:
+        倒序（最新在前）的伪决策条目，``kind`` 为 ``"failed_cycle"``。
+    """
+    covered = {
+        str(item.get("execution_id") or "").strip()
+        for item in decisions
+        if str(item.get("execution_id") or "").strip()
+    }
+    entries: list[dict[str, Any]] = []
+    for row in executions:
+        status = str(row.get("status") or "").strip().lower()
+        if status not in {"failed", "rejected"}:
+            continue
+        exec_id = str(row.get("execution_id") or "").strip()
+        if exec_id and exec_id in covered:
+            continue
+        created_at = row.get("finished_at_ms") or row.get("started_at_ms")
+        if created_at in (None, ""):
+            continue
+        entries.append(
+            {
+                "kind": "failed_cycle",
+                "decision_id": f"failed:{exec_id or created_at}",
+                "execution_id": exec_id,
+                "created_at_ms": created_at,
+                "action": "",
+                "symbol": "",
+                "reason": str(row.get("error") or "").strip(),
+                "model": str(row.get("model") or "").strip(),
+                "latency_ms": row.get("latency_ms"),
+                "prompt_tokens": row.get("prompt_tokens"),
+                "completion_tokens": row.get("completion_tokens"),
+                "status": status,
+            }
+        )
+        if len(entries) >= _MAX_FAILED_ENTRIES:
+            break
+    return entries
 
 
 def _compact_json(value: Any) -> str:
@@ -257,6 +339,7 @@ class AiAgentPage(BasePage):
         self._agent_status: dict[str, Any] = {}
         self._models: list[dict[str, Any]] = []
         self._decisions: list[dict[str, Any]] = []
+        self._executions: list[dict[str, Any]] = []
         self._tool_calls: list[dict[str, Any]] = []
         self._selected_symbol: str = ""
         self._selected_action: str = ""
@@ -528,11 +611,13 @@ class AiAgentPage(BasePage):
             )
         )
         tool_calls = client.agent_tool_calls(limit=500, execution_ids=exec_ids) if exec_ids else []
+        executions = client.agent_executions(limit=_MAX_FAILED_ENTRIES * 3)
         return {
             "agent_config": client.agent_config(),
             "agent_status": client.agent_status(),
             "models": client.ai_models(),
             "decisions": page_decisions,
+            "executions": executions,
             "tool_calls": tool_calls,
             "has_more": has_more,
             "_from_server": True,
@@ -552,6 +637,9 @@ class AiAgentPage(BasePage):
 
         incoming_decisions = [
             item for item in (data.get("decisions") or []) if isinstance(item, dict)
+        ]
+        incoming_executions = [
+            item for item in (data.get("executions") or []) if isinstance(item, dict)
         ]
         incoming_tools = [item for item in (data.get("tool_calls") or []) if isinstance(item, dict)]
         has_more = bool(data.get("has_more", False))
@@ -578,6 +666,7 @@ class AiAgentPage(BasePage):
             if new_count > 0:
                 self._pending_refresh_data = {
                     "decisions": incoming_decisions,
+                    "executions": incoming_executions,
                     "tool_calls": incoming_tools,
                     "has_more": has_more,
                 }
@@ -592,6 +681,7 @@ class AiAgentPage(BasePage):
         self._loaded_pages = 1
         self._loading_more = False
         self._decisions = incoming_decisions[:_MAX_LOADED_DECISIONS]
+        self._executions = incoming_executions
         self._tool_calls = incoming_tools
         self._has_more = has_more
 
@@ -624,6 +714,7 @@ class AiAgentPage(BasePage):
         self._loaded_pages = 1
         self._loading_more = False
         self._decisions = list(pending.get("decisions") or [])[:_MAX_LOADED_DECISIONS]
+        self._executions = list(pending.get("executions") or [])
         self._tool_calls = list(pending.get("tool_calls") or [])
         self._has_more = bool(pending.get("has_more", False))
         self._sync_stream_item()
@@ -874,6 +965,33 @@ class AiAgentPage(BasePage):
             result.append(item)
         return result
 
+    def _failed_entries(self) -> list[dict[str, Any]]:
+        """取当前筛选条件下应当展示的「失败轮次」条目（最新在前）。
+
+        失败轮次没有 symbol/action，因此在按币种或动作筛选时不再展示，
+        避免出现无法解释的空卡片；时间范围筛选仍然生效。
+        """
+        if self._selected_symbol or self._selected_action:
+            return []
+        entries = _failed_execution_entries(self._executions, self._decisions)
+        since_ms = _since_ms_for_range(self._selected_time_range)
+        if since_ms is None:
+            return entries
+        kept: list[dict[str, Any]] = []
+        for item in entries:
+            try:
+                if int(item.get("created_at_ms") or 0) >= since_ms:
+                    kept.append(item)
+            except (TypeError, ValueError):
+                continue
+        return kept
+
+    def _visible_entries(self) -> list[dict[str, Any]]:
+        """合并真实决策与失败轮次，按时间倒序返回（最新在前）。"""
+        merged = list(self._filtered_decisions()) + self._failed_entries()
+        merged.sort(key=lambda item: _entry_ts(item), reverse=True)
+        return merged
+
     def _sync_auto_status(self) -> None:
         """同步顶部只读自动调度状态按钮的文本与单一圆点图标。"""
         tokens = self.context.theme.tokens
@@ -954,7 +1072,10 @@ class AiAgentPage(BasePage):
         latest_ts = _short_time_text(self._decisions[0].get("created_at_ms"))
         chips = [(f"共 {count} 条", "neutral")]
         if latest_ts:
-            chips.append((latest_ts, "neutral"))
+            chips.append((f"最近 {latest_ts}", "neutral"))
+        countdown = _countdown_text(self._agent_status.get("next_run_ms"))
+        if countdown:
+            chips.append((countdown, "neutral"))
         self.stream_item.set_chips(chips)
 
     def _grouped_tool_calls(self) -> dict[str, list[dict[str, Any]]]:
@@ -967,23 +1088,33 @@ class AiAgentPage(BasePage):
         return grouped
 
     def _render_messages(self, *, force: bool = False, scroll_to_bottom: bool = False) -> None:
-        """按从旧到新顺序分页渲染决策流（最新在最底部）；签名未变时跳过重建。"""
-        filtered = self._filtered_decisions()
+        """按从旧到新顺序分页渲染决策流（最新在最底部）；签名未变时跳过重建。
+
+        决策流由两部分合并而成：真实决策卡片，以及「本轮研判失败」的轻量条目，
+        后者保证失败轮次也能在时间线上留下痕迹，不会表现为无解释的长时间空档。
+        """
+        entries = self._visible_entries()
         total_count = len(self._decisions)
-        visible_decisions = list(reversed(filtered[:_MAX_LOADED_DECISIONS]))
-        visible_count = len(visible_decisions)
+        visible_entries = list(reversed(entries[:_MAX_LOADED_DECISIONS]))
+        visible_count = len(visible_entries)
+        failed_count = sum(1 for item in visible_entries if item.get("kind") == "failed_cycle")
         has_filters = bool(
             self._selected_symbol or self._selected_action or self._selected_time_range
         )
+        suffix_parts = [f"共 {visible_count} 条"]
+        if failed_count:
+            suffix_parts.append(f"{failed_count} 条失败")
         if has_filters and not self._has_server_sync:
             self.filter_count_label.setText(f"已筛选 {visible_count} / {total_count} 条")
         elif has_filters:
-            suffix = " · 还有更多" if self._has_more else ""
-            self.filter_count_label.setText(f"已匹配 {visible_count} 条{suffix}")
+            more = " · 还有更多" if self._has_more else ""
+            detail = f" · {failed_count} 条失败" if failed_count else ""
+            self.filter_count_label.setText(f"已匹配 {visible_count} 条{detail}{more}")
         elif self._has_more:
-            self.filter_count_label.setText(f"已加载 {visible_count} 条 · 还有更多")
+            detail = f" · {failed_count} 条失败" if failed_count else ""
+            self.filter_count_label.setText(f"已加载 {visible_count} 条{detail} · 还有更多")
         else:
-            self.filter_count_label.setText(f"共 {visible_count} 条")
+            self.filter_count_label.setText(" · ".join(suffix_parts))
 
         grouped_tools = self._grouped_tool_calls()
         signature_parts = [
@@ -999,12 +1130,12 @@ class AiAgentPage(BasePage):
                     str(item.get("strategy_id") or ""),
                     len(grouped_tools.get(str(item.get("execution_id") or ""), [])),
                 )
-                for item in visible_decisions
+                for item in visible_entries
             ],
         ]
         signature = repr(signature_parts)
         if not force and signature == self._render_signature:
-            if scroll_to_bottom and visible_decisions:
+            if scroll_to_bottom and visible_entries:
                 QTimer.singleShot(0, self._scroll_to_bottom)
             return
         self._render_signature = signature
@@ -1020,7 +1151,7 @@ class AiAgentPage(BasePage):
                 widget.setParent(None)
                 widget.deleteLater()
 
-        if not visible_decisions:
+        if not visible_entries:
             if total_count > 0 or has_filters:
                 empty = EmptyStateWidget(
                     "当前筛选条件下暂无记录",
@@ -1082,11 +1213,14 @@ class AiAgentPage(BasePage):
             self.message_layout.addWidget(end_lbl)
 
         last_date = ""
-        for item in visible_decisions:
+        for item in visible_entries:
             heading = _date_heading(item.get("created_at_ms"))
             if heading and heading != last_date:
                 last_date = heading
                 self.message_layout.addWidget(self._build_date_divider(heading))
+            if item.get("kind") == "failed_cycle":
+                self.message_layout.addWidget(self._build_failed_cycle_widget(item))
+                continue
             exec_id = str(item.get("execution_id") or "")
             calls = grouped_tools.get(exec_id, []) if exec_id else []
             card = self._build_decision_widget(item, calls)
@@ -1115,6 +1249,39 @@ class AiAgentPage(BasePage):
         layout.addWidget(label, 0, Qt.AlignmentFlag.AlignVCenter)
         layout.addWidget(right, 1, Qt.AlignmentFlag.AlignVCenter)
         return row
+
+    def _build_failed_cycle_widget(self, item: dict[str, Any]) -> QWidget:
+        """构造「本轮研判失败」的轻量时间线条目。
+
+        失败轮次不会产生决策记录，若不呈现，时间线上就会出现无法解释的空档，
+        因此这里用一条紧凑提示保留痕迹（不展开工具详情，避免误导）。
+        """
+        frame = QFrame(self.message_container)
+        frame.setObjectName("ChatBubbleAi")
+        row = QHBoxLayout(frame)
+        row.setContentsMargins(16, 8, 16, 8)
+        row.setSpacing(10)
+
+        row.addWidget(StatusBadge("本轮研判失败", "danger", frame))
+
+        reason = str(item.get("reason") or "").strip() or "模型未返回有效决策"
+        if len(reason) > _MAX_TOOL_PREVIEW_CHARS:
+            reason = f"{reason[:_MAX_TOOL_PREVIEW_CHARS]}…"
+        body = QLabel(reason, frame)
+        body.setObjectName("Muted")
+        body.setWordWrap(True)
+        row.addWidget(body, 1)
+
+        latency = item.get("latency_ms")
+        if latency not in (None, "", 0):
+            latency_lbl = QLabel(f"{int(latency):,} ms", frame)
+            latency_lbl.setObjectName("FieldHint")
+            row.addWidget(latency_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        ts_lbl = QLabel(time_text(item.get("created_at_ms")), frame)
+        ts_lbl.setObjectName("FieldHint")
+        row.addWidget(ts_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
+        return frame
 
     def _build_decision_widget(
         self,
