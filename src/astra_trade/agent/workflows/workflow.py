@@ -76,6 +76,54 @@ def _fill_strategy_symbol(
     return payload
 
 
+# 策略类动作：执行层要求必须带 strategy_id。
+_STRATEGY_ACTIONS = frozenset({"update_strategy", "close_position", "stop_strategy", "early_exit"})
+
+# 模型照抄提示词模板时可能把示例 ID 原样输出，这类值等同于未填写。
+_STRATEGY_ID_PLACEHOLDERS = frozenset(
+    {"str_xxx", "str_xx", "str_x", "strxxx", "str_id", "strategy_id", "your_strategy_id"}
+)
+
+
+def _is_missing_strategy_id(value: object) -> bool:
+    """判断 strategy_id 是否等同于未填写（空值或模板占位符）。"""
+    text = str(value or "").strip()
+    if not text:
+        return True
+    return text.lower() in _STRATEGY_ID_PLACEHOLDERS
+
+
+def _fill_strategy_id(
+    payload: dict[str, Any], strategies: Sequence[Mapping[str, object]]
+) -> dict[str, Any]:
+    """策略类动作漏填 strategy_id 时，按上下文回填唯一候选策略。
+
+    模型经常在 ``close_position`` / ``early_exit`` 中只写 symbol 而漏掉
+    ``strategy_id``，直接校验会让整轮研判失败（``close_position 需要
+    strategy_id``）。这里只在候选唯一时回填，避免多策略场景下猜错标的：
+
+    1. 候选池优先取 ``agent_monitored`` 为真的策略（监控类动作的合法对象）；
+    2. 决策带了 symbol 时再按交易对收敛；
+    3. 仅当候选恰好剩一个才回填，否则保持原样，交给校验层报错让模型自行补齐。
+    """
+    action = str(payload.get("action") or "").strip().lower()
+    if action not in _STRATEGY_ACTIONS or not _is_missing_strategy_id(payload.get("strategy_id")):
+        return payload
+    monitored = [item for item in strategies if item.get("agent_monitored")]
+    pool = monitored or list(strategies)
+    symbol = str(payload.get("symbol") or "").strip().upper()
+    if symbol:
+        pool = [item for item in pool if str(item.get("symbol") or "").strip().upper() == symbol]
+    candidates = [
+        str(item.get("strategy_id") or "").strip()
+        for item in pool
+        if str(item.get("strategy_id") or "").strip()
+    ]
+    if len(candidates) != 1:
+        return payload
+    return {**payload, "strategy_id": candidates[0]}
+
+
 class WorkflowError(RuntimeError):
     """Agent 工作流失败。"""
 
@@ -259,6 +307,7 @@ class AgentWorkflow:
                     raise WorkflowError("模型输出不包含 JSON 对象")
                 payload = payloads[0]
 
+            payload = _fill_strategy_id(payload, context.strategies)
             payload = _fill_strategy_symbol(payload, context.strategies)
             try:
                 decision = AgentDecision.model_validate(payload)

@@ -50,7 +50,11 @@ SYSTEM_PROMPT = """你是 AstraTrade AI 的行情分析与交易决策 Agent。
 
 最终决策格式（只输出一个 JSON 对象，且只包含当前动作需要的字段）：
 - 与动作无关的参数必须**省略**，不得用 0、"" 或 null 占位；
-- 数值参数必须大于 0，否则该字段视为未填写。
+- 数值参数必须大于 0，否则该字段视为未填写；
+- update_strategy / close_position / stop_strategy / early_exit 这四个动作
+  **必须**带上 `strategy_id`，取值来自 context.strategies 中真实存在的
+  strategy_id；即使同时给了 symbol，也不能省略 strategy_id；
+  无法确定是哪条策略时输出 action=hold，不要凭空编造或照抄示例里的 str_xxx。
 
 hold / close_position / stop_strategy / early_exit：
 {"action": "early_exit", "symbol": "BTC-USDT", "strategy_id": "str_xxx",
