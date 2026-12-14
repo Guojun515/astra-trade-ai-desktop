@@ -14,13 +14,13 @@ from typing import Any
 import structlog
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from astra_trade.apps.agent.tools import build_tool_registry
-from astra_trade.apps.agent.tools.registry import ToolRegistry
 from astra_trade.apps.worker.accounts import (
     AccountRuntime,
     UnsupportedExchangeError,
     placeholder_account_config,
 )
+from astra_trade.apps.worker.tools import build_worker_tool_registry
+from astra_trade.libs.common.tools import ToolRegistry
 from astra_trade.apps.worker.backend import WorkerToolBackend
 from astra_trade.libs.common.config import Settings, get_settings
 from astra_trade.libs.exchange.hub import ExchangeMarketHub
@@ -302,7 +302,7 @@ class TradingWorkerRuntime:
     def _build_tools(self, account: AccountRuntime | None = None) -> ToolRegistry:
         """构造 Agent 工具注册表；默认使用主账户。"""
         target = account or self.primary
-        return build_tool_registry(
+        return build_worker_tool_registry(
             WorkerToolBackend(
                 market=target.market,
                 trading=target.trading,

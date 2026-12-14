@@ -11,8 +11,8 @@ from typing import Any
 
 import httpx
 
-from astra_trade.apps.agent.tools.backend import ToolError
 from astra_trade.libs.common.ipc.health import TOKEN_HEADER
+from astra_trade.libs.common.tools import ToolError
 
 
 class RemoteToolBackend:

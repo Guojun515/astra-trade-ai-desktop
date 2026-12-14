@@ -23,6 +23,7 @@ APP_ICON = ASSETS / "app_icon.ico"
 datas = [
     (str(ROOT / "alembic.ini"), "."),
     (str(SRC / "astra_trade" / "libs" / "storage" / "migrations"), "src/astra_trade/libs/storage/migrations"),
+    (str(SRC / "astra_trade" / "libs" / "prompts" / "builtin"), "src/astra_trade/libs/prompts/builtin"),
     (str(ASSETS), "src/astra_trade/apps/desktop/assets"),
 ]
 

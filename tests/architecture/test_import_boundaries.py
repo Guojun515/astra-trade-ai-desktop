@@ -63,17 +63,13 @@ ALLOWED_DEPS: dict[str, set[str]] = {
         "libs.llm",
         "libs.prompts",
     },
-    "apps.desktop": {"libs.common", "libs.domain"},
+    "apps.desktop": {"libs.common", "libs.domain", "libs.prompts"},
 }
 
 # 明确记录的过渡期/启动入口例外，随对应重构任务完成逐项清零。
 TRANSITIONAL_ALLOWLIST: dict[str, set[str]] = {
     # launcher 仅作为本地桌面启动器拉起 desktop 界面与启动页。
     "apps.launcher": {"apps.desktop"},
-    # T05 将工具协议下沉至 libs.common.tools 后移除。
-    "apps.worker": {"apps.agent"},
-    # T06 将提示词迁入 libs.prompts 后移除。
-    "apps.desktop": {"apps.agent"},
 }
 
 

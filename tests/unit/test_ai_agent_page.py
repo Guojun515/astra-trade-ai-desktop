@@ -260,14 +260,16 @@ def test_agent_config_symbol_selector_and_schedule_toggle() -> None:
 
 
 def test_agent_config_prompt_tab_displays_real_prompts(monkeypatch: pytest.MonkeyPatch) -> None:
-    """提示词页签仅展示真实生效的系统提示词与反向研判提示词，支持切换与复制。"""
+    """提示词页签仅展示真实生效的内置提示词片段，支持切换与复制。"""
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication
 
-    from astra_trade.apps.agent.prompts import REVERSE_PROBE_PROMPT, SYSTEM_PROMPT
     from astra_trade.apps.desktop.viewmodels.context import DesktopContext
     from astra_trade.apps.desktop.views.agent_config import AgentConfigPage
+    from astra_trade.libs.prompts import PromptRegistry
+
+    sections = {item.key: item for item in PromptRegistry().all_sections()}
 
     app = _app()
     context = DesktopContext()
@@ -277,17 +279,19 @@ def test_agent_config_prompt_tab_displays_real_prompts(monkeypatch: pytest.Monke
     page.select_tab("提示词与 Skill")
     app.processEvents()
 
-    assert list(page._prompt_items) == ["system", "reverse_probe"]
+    assert list(page._prompt_items) == list(sections.keys())
     assert page.prompt_editor.isReadOnly()
+    first_key = next(iter(sections))
     text = page.prompt_editor.toPlainText()
-    assert text == SYSTEM_PROMPT
+    assert text == sections[first_key].template
     assert "趋势突破策略" not in text
     assert "第三阶段" not in text
     assert "{{" not in text
 
-    QTest.mouseClick(page._prompt_items["reverse_probe"], Qt.MouseButton.LeftButton)
+    QTest.mouseClick(page._prompt_items["scenario.reverse_probe"], Qt.MouseButton.LeftButton)
     app.processEvents()
-    assert page.prompt_editor.toPlainText() == REVERSE_PROBE_PROMPT
+    reverse_text = sections["scenario.reverse_probe"].template
+    assert page.prompt_editor.toPlainText() == reverse_text
 
     copied: list[str] = []
 
@@ -298,7 +302,7 @@ def test_agent_config_prompt_tab_displays_real_prompts(monkeypatch: pytest.Monke
     monkeypatch.setattr(QApplication, "clipboard", staticmethod(lambda: _FakeClipboard()))
     page.copy_prompt_btn.click()
     app.processEvents()
-    assert copied == [REVERSE_PROBE_PROMPT]
+    assert copied == [reverse_text]
 
     page.deleteLater()
     context.close()

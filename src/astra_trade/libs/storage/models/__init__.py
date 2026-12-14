@@ -3,7 +3,12 @@
 新增模型后必须在此导出，Alembic 自动生成迁移时才能发现。
 """
 
-from astra_trade.libs.storage.models.agent import AgentDecision, AgentExecution, AgentToolCall
+from astra_trade.libs.storage.models.agent import (
+    AgentDecision,
+    AgentExecution,
+    AgentPrompt,
+    AgentToolCall,
+)
 from astra_trade.libs.storage.models.ai import AgentConfig, AIModel, AIProvider, AITaskBinding
 from astra_trade.libs.storage.models.base import Base
 from astra_trade.libs.storage.models.exchange import (
@@ -41,6 +46,7 @@ __all__ = [
     "AgentConfig",
     "AgentDecision",
     "AgentExecution",
+    "AgentPrompt",
     "AgentToolCall",
     "Base",
     "ExchangeAccount",

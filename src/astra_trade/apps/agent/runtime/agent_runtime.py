@@ -10,6 +10,12 @@ from typing import Any
 import httpx
 import structlog
 
+from astra_trade.apps.agent.capabilities import TRADING_CAPABILITY, CapabilityRegistry
+from astra_trade.apps.agent.runtime.request_queue import (
+    AnalysisRequest,
+    AnalysisRequestQueue,
+    TriggerSubmitResult,
+)
 from astra_trade.apps.agent.runtime.service import AgentRunResult, AgentService
 from astra_trade.apps.agent.tools import build_tool_registry
 from astra_trade.apps.agent.tools.remote import RemoteToolBackend
@@ -22,7 +28,13 @@ from astra_trade.libs.domain.agent import AgentRuntimeConfig, AgentTradeMode
 from astra_trade.libs.llm.factory import UnsupportedProviderError, create_llm_client
 from astra_trade.libs.llm.models import AIModelConfig, AIProviderConfig
 from astra_trade.libs.llm.router import LlmRouter, TaskRoute
-from astra_trade.libs.llm.tasks import AI_TASK_CODES
+from astra_trade.libs.llm.tasks import (
+    TASK_MARKET_ANALYSIS,
+    TASK_STRATEGY_DECISION,
+    TASK_TOOL_CALL,
+    get_ai_task_codes,
+)
+from astra_trade.libs.prompts import PromptComposer, PromptRegistry
 from astra_trade.libs.storage.db import get_sessionmaker
 from astra_trade.libs.storage.repositories.agent import AgentRepository
 from astra_trade.libs.storage.repositories.ai import (
@@ -66,6 +78,9 @@ class AgentRuntime:
         # 当前循环指向的交易所/账户，用于决策与模型调用留档。
         self._account_scope: dict[str, Any] = {}
         self._backend: RemoteToolBackend | None = None
+        self.capabilities = CapabilityRegistry()
+        self.capabilities.register(TRADING_CAPABILITY)
+        self.request_queue = AnalysisRequestQueue()
 
     async def start(self) -> None:
         """加载 SQLite 配置；仅当启用自动调度时启动周期分析任务。"""
@@ -159,9 +174,14 @@ class AgentRuntime:
             self._reset(errors[0] if errors else "默认模型不可用")
             return
 
+        self.capabilities.register_ai_tasks(self.settings)
+        prompt_registry = PromptRegistry()
+        self.capabilities.register_prompts(prompt_registry, self.settings)
+        composer = PromptComposer(prompt_registry)
+
         model_map = {item.model_id: item for item in usable}
         binding_map = {item.task: item.model_id for item in bindings}
-        for task in AI_TASK_CODES:
+        for task in get_ai_task_codes():
             model = model_map.get(binding_map.get(task, ""))
             route = build_route(model) if model is not None else None
             if route is not None:
@@ -186,11 +206,18 @@ class AgentRuntime:
             registry,
             max_tool_calls=config.max_tool_calls,
             on_call=self._on_model_call,
+            composer=composer,
         )
         self.enabled = bool(config.enabled)
         self.uses_langgraph = workflow.uses_langgraph
         # 无论自动调度是否开启，只要模型可用即构造 service，以支持手动「立即分析」。
-        self.service = AgentService(self.repository, backend, workflow, on_call=self._on_cycle)
+        self.service = AgentService(
+            self.repository,
+            backend,
+            workflow,
+            on_call=self._on_cycle,
+            section_collector=lambda syms: self.capabilities.collect_sections(syms, self.settings),
+        )
 
     async def _resolve_account_scope(self) -> dict[str, Any]:
         """读取 Worker 当前主账户；失败时返回空归属，不影响运行。"""
@@ -249,6 +276,10 @@ class AgentRuntime:
         self._backend = None
         self._account_scope = {}
 
+    def submit_trigger(self, request: AnalysisRequest) -> TriggerSubmitResult:
+        """向统一分析队列投递外部触发请求（如舆情异动）。"""
+        return self.request_queue.submit(request, enforce_limits=True)
+
     async def run_once(self) -> AgentRunResult:
         """立即运行一次分析。"""
         if self.service is None:
@@ -276,28 +307,49 @@ class AgentRuntime:
         assert self.service is not None
         while not self._stop_event.is_set():
             cycle_started_ms = utc_now_ms()
+            pending = self.request_queue.pop_pending()
+            trigger = (
+                {
+                    "reason": pending.reason,
+                    "symbols": list(pending.symbols),
+                    **pending.payload,
+                }
+                if pending is not None
+                else {"reason": "scheduled"}
+            )
             try:
                 account_scope = await self._resolve_account_scope()
                 self.last_result = await self.service.run_cycle(
                     self.symbols,
                     trade_mode=self.agent_config.trade_mode,
                     account_scope=account_scope,
+                    trigger=trigger,
                 )
                 self.last_run_ms = utc_now_ms()
             except Exception:
                 # run_cycle 内部已记录异常并降级，这里只拦截它之外的意外。
                 logger.exception("agent.loop_unexpected_error")
+            if self.request_queue.has_pending():
+                # 运行期间有新触发合并入队，立刻让出事件循环后进入下一轮。
+                await asyncio.sleep(0)
+                continue
             next_start_ms = cycle_started_ms + int(self.interval_seconds * 1000)
             self.next_run_ms = next_start_ms
             delay = max(0.0, (next_start_ms - utc_now_ms()) / 1000)
             if delay <= 0:
-                # 本轮耗时已超过间隔：立即进入下一轮，但让出事件循环避免饿死其它任务。
                 await asyncio.sleep(0)
                 continue
+            wait_stop = asyncio.create_task(self._stop_event.wait())
+            wait_trigger = asyncio.create_task(self.request_queue.wait_for_trigger(timeout=delay))
             try:
-                await asyncio.wait_for(self._stop_event.wait(), timeout=delay)
-            except TimeoutError:
-                continue
+                await asyncio.wait(
+                    {wait_stop, wait_trigger},
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+            finally:
+                for task in (wait_stop, wait_trigger):
+                    if not task.done():
+                        task.cancel()
 
     def status(self) -> dict[str, Any]:
         """返回 Agent 状态。"""

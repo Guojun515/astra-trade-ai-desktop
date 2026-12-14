@@ -32,6 +32,7 @@ DEV_ROOT_FILE.write_text(str(ROOT), encoding="utf-8")
 datas = [
     (str(ROOT / "alembic.ini"), "."),
     (str(SRC / "astra_trade" / "libs" / "storage" / "migrations"), "src/astra_trade/libs/storage/migrations"),
+    (str(SRC / "astra_trade" / "libs" / "prompts" / "builtin"), "src/astra_trade/libs/prompts/builtin"),
     (str(ASSETS), "src/astra_trade/apps/desktop/assets"),
     (str(DEV_ROOT_FILE), "."),
 ]

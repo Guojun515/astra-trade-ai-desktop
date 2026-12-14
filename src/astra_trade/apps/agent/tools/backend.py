@@ -6,13 +6,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass
+from collections.abc import Mapping
 from typing import Any, Protocol
 
-
-class ToolError(RuntimeError):
-    """工具调用失败。"""
+from astra_trade.libs.common.tools import ToolError
 
 
 class ToolBackend(Protocol):

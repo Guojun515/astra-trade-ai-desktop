@@ -8,10 +8,11 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query
+from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query
 
 from astra_trade import __version__
 from astra_trade.apps.agent.runtime.agent_runtime import AgentRuntime
+from astra_trade.apps.agent.runtime.request_queue import AnalysisRequest
 from astra_trade.libs.common.ipc.health import TOKEN_HEADER
 from astra_trade.libs.common.time import utc_now_ms
 
@@ -77,6 +78,29 @@ def create_agent_app(runtime: AgentRuntime, token: str) -> FastAPI:
             "executed": result.executed,
             "error": result.error,
             "decision": result.decision.model_dump() if result.decision else None,
+        }
+
+    @app.post("/api/trigger", dependencies=[Depends(require_token)])
+    async def trigger_analysis(body: dict[str, Any] = Body(default_factory=dict)) -> dict[str, Any]:
+        """接收外部事件触发请求（如舆情异动）并投递到统一分析队列。"""
+        if not runtime.enabled or runtime.service is None:
+            return {"accepted": False, "merged": False, "reject_reason": "Agent 未启用或未就绪"}
+        reason = str(body.get("reason") or "external").strip() or "external"
+        raw_symbols = body.get("symbols") or []
+        symbols = tuple(str(item) for item in raw_symbols if str(item).strip())
+        priority = int(body.get("priority") or 5)
+        payload = body.get("payload")
+        req = AnalysisRequest(
+            reason=reason,
+            symbols=symbols,
+            priority=priority,
+            payload=dict(payload) if isinstance(payload, dict) else {},
+        )
+        res = runtime.submit_trigger(req)
+        return {
+            "accepted": res.accepted,
+            "merged": res.merged,
+            "reject_reason": res.reject_reason,
         }
 
     @app.post("/api/reload", dependencies=[Depends(require_token)])

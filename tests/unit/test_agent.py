@@ -21,7 +21,7 @@ from astra_trade.apps.agent.contracts.decision import (
 )
 from astra_trade.apps.agent.runtime.service import AgentService
 from astra_trade.apps.agent.tools import build_tool_registry
-from astra_trade.apps.agent.tools.backend import ToolError
+from astra_trade.libs.common.tools import ToolError
 from astra_trade.apps.agent.workflow import (
     AgentWorkflow,
     WorkflowError,

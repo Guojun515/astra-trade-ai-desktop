@@ -22,6 +22,8 @@ class AgentExecution(Base):
     completion_tokens: Mapped[int] = mapped_column(Integer, default=0)
     latency_ms: Mapped[int] = mapped_column(Integer, default=0)
     error: Mapped[str] = mapped_column(Text, default="")
+    prompt_hash: Mapped[str] = mapped_column(String(32), default="")
+    prompt_versions_json: Mapped[str] = mapped_column(Text, default="[]")
     started_at_ms: Mapped[int] = mapped_column(BigInteger, default=utc_now_ms)
     finished_at_ms: Mapped[int] = mapped_column(BigInteger, default=utc_now_ms)
 
@@ -96,4 +98,16 @@ class AgentToolCall(Base):
     created_at_ms: Mapped[int] = mapped_column(BigInteger, default=utc_now_ms, index=True)
 
 
-__all__ = ["AgentDecision", "AgentExecution", "AgentModelCall", "AgentToolCall"]
+class AgentPrompt(Base):
+    """用户自定义的提示词片段覆盖。"""
+
+    __tablename__ = "agent_prompt"
+
+    key: Mapped[str] = mapped_column(String(128), primary_key=True)
+    content: Mapped[str] = mapped_column(Text, default="")
+    mode: Mapped[str] = mapped_column(String(16), default="replace")
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    updated_at_ms: Mapped[int] = mapped_column(BigInteger, default=utc_now_ms)
+
+
+__all__ = ["AgentDecision", "AgentExecution", "AgentModelCall", "AgentPrompt", "AgentToolCall"]

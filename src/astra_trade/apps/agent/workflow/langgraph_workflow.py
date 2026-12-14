@@ -10,12 +10,13 @@ from typing import Any
 import structlog
 
 from astra_trade.apps.agent.contracts.context import AgentContext
-from astra_trade.apps.agent.tools.registry import ToolRegistry
+from astra_trade.libs.common.tools import ToolRegistry
 from astra_trade.apps.agent.workflow.agent_workflow import AgentWorkflow
 from astra_trade.apps.agent.workflow.error import WorkflowError
 from astra_trade.apps.agent.workflow.result import WorkflowResult
 from astra_trade.libs.llm.client import LlmClient
 from astra_trade.libs.llm.router import LlmRouter
+from astra_trade.libs.prompts import PromptComposer
 
 logger = structlog.get_logger(__name__)
 
@@ -29,14 +30,19 @@ class LangGraphAgentWorkflow:
     def __init__(
         self,
         client: LlmClient | LlmRouter,
-        tools: ToolRegistry,
+        tools: Any,
         *,
         max_tool_calls: int = 8,
         on_call: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
+        composer: PromptComposer | None = None,
     ) -> None:
         """创建底层线性实现，并尝试构建 LangGraph。"""
         self._fallback = AgentWorkflow(
-            client, tools, max_tool_calls=max_tool_calls, on_call=on_call
+            client,
+            tools,
+            max_tool_calls=max_tool_calls,
+            on_call=on_call,
+            composer=composer,
         )
         self._router = self._fallback.router
         self._tools = tools

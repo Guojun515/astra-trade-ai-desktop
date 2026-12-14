@@ -5,9 +5,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from astra_trade.apps.agent.tools.backend import ToolBackend, ToolError
-from astra_trade.apps.agent.tools.definition import ToolDefinition
-from astra_trade.apps.agent.tools.registry import ToolRegistry
+from astra_trade.apps.agent.tools.backend import ToolBackend
+from astra_trade.libs.common.tools import ToolDefinition, ToolError, ToolRegistry
 from astra_trade.libs.domain.agent import AgentTradeMode
 
 

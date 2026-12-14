@@ -13,9 +13,6 @@ from pydantic import ValidationError
 
 from astra_trade.apps.agent.contracts.context import AgentContext
 from astra_trade.apps.agent.contracts.decision import AgentDecision, format_decision_error
-from astra_trade.apps.agent.prompts import REVERSE_PROBE_PROMPT, SYSTEM_PROMPT, context_prompt
-from astra_trade.apps.agent.tools.backend import ToolError
-from astra_trade.apps.agent.tools.registry import ToolRegistry
 from astra_trade.apps.agent.workflow.error import WorkflowError
 from astra_trade.apps.agent.workflow.helpers import (
     _RETRY_MAX_TOKENS_CAP,
@@ -28,11 +25,13 @@ from astra_trade.apps.agent.workflow.helpers import (
 from astra_trade.apps.agent.workflow.invocation import ToolInvocation
 from astra_trade.apps.agent.workflow.json_parser import parse_json_objects
 from astra_trade.apps.agent.workflow.result import WorkflowResult
+from astra_trade.libs.common.tools import ToolError, ToolRegistry
 from astra_trade.libs.llm.client import LlmClient
 from astra_trade.libs.llm.errors import LlmError, LlmInvalidResponse
 from astra_trade.libs.llm.model_response import ModelResponse
 from astra_trade.libs.llm.router import LlmRouter
 from astra_trade.libs.llm.tasks import TASK_MARKET_ANALYSIS, TASK_STRATEGY_DECISION, TASK_TOOL_CALL
+from astra_trade.libs.prompts import PromptComposer, context_prompt
 
 logger = structlog.get_logger(__name__)
 
@@ -46,16 +45,18 @@ class AgentWorkflow:
     def __init__(
         self,
         client: LlmClient | LlmRouter,
-        tools: ToolRegistry,
+        tools: Any,
         *,
         max_tool_calls: int = 8,
         on_call: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
+        composer: PromptComposer | None = None,
     ) -> None:
         """绑定模型路由器与工具注册表。"""
         self._router = client if isinstance(client, LlmRouter) else LlmRouter.single(client)
         self._tools = tools
         self._max_tool_calls = max_tool_calls
         self._on_call = on_call
+        self._composer = composer or PromptComposer()
         self._execution_id = ""
 
     def set_execution(self, execution_id: str) -> None:
@@ -85,16 +86,20 @@ class AgentWorkflow:
         read_only_specs = json.dumps(
             self._tools.specs(write=False), ensure_ascii=False, default=str
         )
-        system_content = (
-            SYSTEM_PROMPT
-            + "\n\n只读工具说明（JSON Schema）：\n"
-            + read_only_specs
-            + "\n\n工具循环只允许调用上述只读工具。创建、调整、停止策略和平仓"
-            "必须输出对应的最终决策，由执行层统一完成；不得请求写工具。"
+        reason = (
+            "reverse_probe"
+            if context.reverse_probe
+            else str(context.trigger.get("reason") or "scheduled")
         )
-        if context.reverse_probe:
-            # 反向研判轮次只允许反手开仓或观望，追加专用约束。
-            system_content += "\n\n" + REVERSE_PROBE_PROMPT
+        present_sections = [k for k, v in context.sections.items() if v is not None]
+        composed = self._composer.compose(
+            "agent.decision",
+            reason=reason,
+            trade_mode=context.trade_mode,
+            present_sections=present_sections,
+            variables={"tool_specs": read_only_specs},
+        )
+        system_content = composed.content
         messages: list[dict[str, str]] = [
             {"role": "system", "content": system_content},
             {
@@ -209,6 +214,8 @@ class AgentWorkflow:
                 raw_content=response.content,
                 task_models=task_models,
                 model_id=response.model_id,
+                prompt_hash=composed.prompt_hash,
+                prompt_versions=composed.versions,
             )
 
         raise WorkflowError(f"工具循环轮次超过上限 {self._max_tool_calls}")

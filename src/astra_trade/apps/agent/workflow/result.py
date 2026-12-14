@@ -23,6 +23,8 @@ class WorkflowResult:
     raw_content: str = ""
     task_models: Mapping[str, str] = field(default_factory=dict)
     model_id: str = ""
+    prompt_hash: str = ""
+    prompt_versions: tuple[dict[str, Any], ...] = ()
 
 
 __all__ = ["WorkflowResult"]

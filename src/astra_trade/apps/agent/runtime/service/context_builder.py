@@ -20,7 +20,11 @@ from astra_trade.libs.domain.agent import AgentTradeMode
 
 class ContextBuilderMixin:
     async def build_context(
-        self, symbols: list[str], trade_mode: AgentTradeMode = AgentTradeMode.AUTO
+        self,
+        symbols: list[str],
+        trade_mode: AgentTradeMode = AgentTradeMode.AUTO,
+        *,
+        trigger: Mapping[str, object] | None = None,
     ) -> AgentContext:
         """构建只读上下文，不包含任何密钥。"""
         market: dict[str, object] = {}
@@ -50,6 +54,8 @@ class ContextBuilderMixin:
             allowed_actions.append(AgentAction.OPEN_DIRECT.value)
         if trade_mode in {AgentTradeMode.GRID, AgentTradeMode.AUTO}:
             allowed_actions.append(AgentAction.CREATE_GRID.value)
+        collector = getattr(self, "_section_collector", None)
+        sections = await collector(symbols) if collector is not None else {}
         return AgentContext(
             symbols=symbols,
             trade_mode=trade_mode.value,
@@ -58,4 +64,6 @@ class ContextBuilderMixin:
             positions=positions,
             strategies=strategies,
             risk={"account": account, "config": risk_config, "limits": risk_limits},
+            sections=dict(sections),
+            trigger=dict(trigger or {}),
         )

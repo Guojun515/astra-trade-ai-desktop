@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from astra_trade.apps.agent.prompts import REVERSE_PROBE_PROMPT, SYSTEM_PROMPT
+from astra_trade.libs.prompts import PromptRegistry
 from astra_trade.apps.desktop.services.api_client import SupervisorApiClient
 from astra_trade.apps.desktop.theme.icons import make_icon
 from astra_trade.apps.desktop.viewmodels.context import DesktopContext
@@ -37,24 +37,29 @@ from astra_trade.apps.desktop.widgets.underline_tabs import UnderlineTabs
 from astra_trade.libs.common.symbols import DEFAULT_EXCHANGE_SYMBOLS
 
 _TAB_NAMES = ("运行与绑定", "提示词与 Skill", "工具与 MCP")
-_AGENT_PROMPTS: tuple[tuple[str, str, str, str, str, str], ...] = (
-    (
-        "system",
-        "系统主提示词",
-        "运行中",
-        "success",
-        "Agent 每轮行情分析与交易决策使用的系统提示词（运行时自动附加只读工具 Schema）",
-        SYSTEM_PROMPT,
-    ),
-    (
-        "reverse_probe",
-        "反向研判提示词",
-        "条件触发",
-        "info",
-        "AI 平仓后触发反向研判轮次时，追加在系统主提示词之后的专用约束",
-        REVERSE_PROBE_PROMPT,
-    ),
-)
+
+
+def _load_default_prompts() -> tuple[tuple[str, str, str, str, str, str], ...]:
+    """从 ``libs.prompts`` 加载内置提示词列表供页面展示。"""
+    registry = PromptRegistry()
+    items: list[tuple[str, str, str, str, str, str]] = []
+    for section in registry.all_sections():
+        badge = "系统锁定" if section.locked else ("条件触发" if section.when != "always" else "运行中")
+        tone = "warning" if section.locked else ("info" if section.when != "always" else "success")
+        items.append(
+            (
+                section.key,
+                section.title or section.key,
+                badge,
+                tone,
+                section.description,
+                section.template,
+            )
+        )
+    return tuple(items)
+
+
+_AGENT_PROMPTS: tuple[tuple[str, str, str, str, str, str], ...] = _load_default_prompts()
 _TRADE_MODES = (
     ("auto", "自动选择"),
     ("direct", "直接交易"),

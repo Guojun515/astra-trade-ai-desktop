@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from astra_trade.apps.agent.tools.registry import ToolRegistry
+from astra_trade.libs.common.tools import ToolRegistry
 
 
 class McpUnavailable(RuntimeError):

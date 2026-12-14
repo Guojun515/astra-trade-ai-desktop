@@ -1,16 +1,15 @@
-"""工具注册表。"""
+"""通用进程内工具注册表。"""
 
 from __future__ import annotations
 
 from collections.abc import Mapping
 from typing import Any
 
-from astra_trade.apps.agent.tools.backend import ToolError
-from astra_trade.apps.agent.tools.definition import ToolDefinition
+from astra_trade.libs.common.tools.definition import ToolDefinition, ToolError
 
 
 class ToolRegistry:
-    """注册并调用 Agent 工具。"""
+    """注册并调用进程内工具。"""
 
     def __init__(self) -> None:
         """初始化空注册表。"""
@@ -30,9 +29,17 @@ class ToolRegistry:
             raise ToolError(f"Unknown tool: {name}") from exc
 
     def specs(self, *, write: bool | None = None) -> list[dict[str, Any]]:
-        """列出工具规格。"""
+        """列出模型可读的工具规格。"""
         return [
             tool.spec() for tool in self._tools.values() if write is None or tool.write is write
+        ]
+
+    def descriptors(self, *, write: bool | None = None) -> list[dict[str, Any]]:
+        """列出包含 ``write`` / ``requires_strategy`` 的完整工具描述。"""
+        return [
+            tool.descriptor()
+            for tool in self._tools.values()
+            if write is None or tool.write is write
         ]
 
     async def call(self, name: str, arguments: Mapping[str, Any] | None = None) -> dict[str, Any]:

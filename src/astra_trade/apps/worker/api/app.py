@@ -29,12 +29,12 @@ from fastapi import (
 )
 
 from astra_trade import __version__
-from astra_trade.apps.agent.tools.registry import ToolRegistry
 from astra_trade.apps.worker.accounts import AccountRuntime
 from astra_trade.apps.worker.runtime import TradingWorkerRuntime, runtime_summary
 from astra_trade.libs.common.ipc.health import TOKEN_HEADER
 from astra_trade.libs.common.money import clean_decimal
 from astra_trade.libs.common.time import utc_now_ms
+from astra_trade.libs.common.tools import ToolRegistry
 from astra_trade.libs.domain.risk import RiskConfig, RiskConfigError
 from astra_trade.libs.domain.strategy import StrategyEventType, StrategyMode, StrategyStatus
 from astra_trade.libs.domain.trading import FillSnapshot
@@ -1056,6 +1056,12 @@ def create_worker_app(
         except Exception as exc:
             raise HTTPException(status_code=502, detail=f"行情获取失败: {exc}") from exc
         return {"ticker": ticker, "klines": klines.get("items", [])}
+
+    @app.get("/api/tools", dependencies=[Depends(require_token)])
+    async def list_tools(account: str | None = Query(default=None)) -> dict[str, Any]:
+        """返回 Worker 提供的工具规格目录（供 Agent 动态发现与 UI 展示）。"""
+        tools_reg = _tools_for(account)
+        return {"service": "worker", "tools": tools_reg.descriptors()}
 
     @app.post("/api/tools/{tool_name}", dependencies=[Depends(require_token)])
     async def call_tool(

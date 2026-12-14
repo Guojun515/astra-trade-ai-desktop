@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from decimal import ROUND_DOWN, Decimal, InvalidOperation
@@ -37,12 +38,14 @@ class AgentService(ContextBuilderMixin, DecisionExecutorMixin, ReverseProbeMixin
         backend: ToolBackend,
         workflow: WorkflowRunner,
         on_call: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
+        section_collector: Callable[[list[str]], Awaitable[dict[str, object]]] | None = None,
     ) -> None:
         """绑定审计仓储、交易后端与工作流。"""
         self._repository = repository
         self._backend = backend
         self._workflow = workflow
         self._on_call = on_call
+        self._section_collector = section_collector
         self._run_lock = asyncio.Lock()
         # 本次循环对应的交易所/账户归属，写入决策与工具调用审计。
         self._account_scope: dict[str, Any] = {}
@@ -84,6 +87,7 @@ class AgentService(ContextBuilderMixin, DecisionExecutorMixin, ReverseProbeMixin
         *,
         trade_mode: AgentTradeMode = AgentTradeMode.AUTO,
         account_scope: Mapping[str, Any] | None = None,
+        trigger: Mapping[str, object] | None = None,
     ) -> AgentRunResult:
         """执行一次闭环；周期与手动运行共用互斥锁。
 
@@ -91,10 +95,14 @@ class AgentService(ContextBuilderMixin, DecisionExecutorMixin, ReverseProbeMixin
             symbols: 本轮监控的交易对。
             trade_mode: Agent 允许的交易模式。
             account_scope: 运行指向的交易所/账户（用于审计归属）。
+            trigger: 触发来源元信息（如 ``reason`` / ``event_ids``）。
         """
         async with self._run_lock:
             return await self._run_cycle_locked(
-                symbols, trade_mode=trade_mode, account_scope=account_scope
+                symbols,
+                trade_mode=trade_mode,
+                account_scope=account_scope,
+                trigger=trigger,
             )
 
     async def _run_cycle_locked(
@@ -103,6 +111,7 @@ class AgentService(ContextBuilderMixin, DecisionExecutorMixin, ReverseProbeMixin
         *,
         trade_mode: AgentTradeMode,
         account_scope: Mapping[str, Any] | None = None,
+        trigger: Mapping[str, object] | None = None,
     ) -> AgentRunResult:
         """在互斥锁内执行分析→风控预检→策略执行→监控闭环。"""
         trade_mode = AgentTradeMode.normalize(trade_mode)
@@ -114,7 +123,7 @@ class AgentService(ContextBuilderMixin, DecisionExecutorMixin, ReverseProbeMixin
         if set_execution is not None:
             set_execution(execution_id)
         try:
-            context = await self.build_context(symbols, trade_mode)
+            context = await self.build_context(symbols, trade_mode, trigger=trigger)
             result = await self._workflow.run(context)
         except Exception as exc:
             logger.exception("agent.cycle_failed", execution_id=execution_id, error=str(exc))
@@ -189,6 +198,10 @@ class AgentService(ContextBuilderMixin, DecisionExecutorMixin, ReverseProbeMixin
             prompt_tokens=total_prompt_tokens,
             completion_tokens=total_completion_tokens,
             latency_ms=total_latency_ms,
+            prompt_hash=result.prompt_hash,
+            prompt_versions_json=json.dumps(
+                list(result.prompt_versions), ensure_ascii=False, default=str
+            ),
         )
         logger.info(
             "agent.cycle_finished",
