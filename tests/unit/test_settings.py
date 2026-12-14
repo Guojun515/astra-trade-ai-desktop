@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from astra_trade.common.config import Settings, get_settings
+from astra_trade.libs.common.config import Settings, get_settings
 
 
 def test_settings_defaults() -> None:

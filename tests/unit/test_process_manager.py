@@ -7,9 +7,9 @@ from pathlib import Path
 
 import pytest
 
-from astra_trade.common.config import Settings
-from astra_trade.supervisor import manager as manager_module
-from astra_trade.supervisor.manager import ProcessManager
+from astra_trade.apps.supervisor import manager as manager_module
+from astra_trade.apps.supervisor.manager import ProcessManager
+from astra_trade.libs.common.config import Settings
 
 
 class _FakeProcess:
@@ -56,7 +56,7 @@ async def test_manager_inherits_console_in_development(
     command = captured["command"]
     assert isinstance(command, tuple)
     assert "-m" in command
-    assert "astra_trade.agent.main" in command
+    assert "astra_trade.apps.agent.main" in command
     assert "stdout" not in captured
     assert "stderr" not in captured
 

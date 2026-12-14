@@ -1,0 +1,81 @@
+"""HTTP 错误详情解析。"""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+_DETAIL_LIMIT = 80
+
+
+def describe_http_error(status: int, body: str) -> str:
+    """把非 2xx 响应压缩成一句可读提示。
+
+    网关（尤其是本地代理）常在响应体里带 attempts、uid、账号名等内部诊断，
+    直接拼进界面提示会变成一大段 JSON，用户读不出所以然。这里只保留
+    状态码、人话原因和一小段可读说明，完整 body 交给日志。
+
+    Args:
+        status: HTTP 状态码。
+        body: 响应体原文。
+
+    Returns:
+        适合直接展示的一行提示。
+    """
+    detail = _error_detail(body)
+    probe = f"{detail} {body[:200]}".lower()
+    if status in (401, 403) or "401" in probe or "unauthorized" in probe:
+        hint = "认证失败，请检查 API Key 是否正确或已过期"
+    elif status == 404:
+        hint = "接口或模型不存在，请检查 Base URL 与模型名称"
+    elif status == 429:
+        hint = "请求过于频繁，请稍后重试"
+    elif status >= 500:
+        hint = "服务端错误，请稍后重试"
+    else:
+        hint = "请求被拒绝，请检查模型参数"
+    suffix = f"（{detail}）" if detail else ""
+    return f"LLM HTTP {status} {hint}{suffix}"
+
+
+def _error_detail(body: str) -> str:
+    """从错误响应体里取一句可读补充说明；取不到时返回空串。"""
+    text = body.strip()
+    if not text:
+        return ""
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return _shorten(text)
+    detail = _pick_detail(data)
+    # 说明本身若还是一段 JSON，就不往提示里塞了。
+    if detail.lstrip().startswith(("{", "[")):
+        return ""
+    return _shorten(detail)
+
+
+def _pick_detail(data: Any) -> str:
+    """按常见错误结构挑出可读字段。"""
+    if isinstance(data, str):
+        return data
+    if not isinstance(data, dict):
+        return ""
+    for key in ("detail", "message", "reason", "error_description"):
+        value = data.get(key)
+        if isinstance(value, str) and value.strip():
+            return value
+    error = data.get("error")
+    if isinstance(error, str):
+        return error
+    if isinstance(error, dict):
+        for key in ("message", "detail", "reason", "type"):
+            value = error.get(key)
+            if isinstance(value, str) and value.strip():
+                return value
+    return ""
+
+
+def _shorten(text: str, limit: int = _DETAIL_LIMIT) -> str:
+    """压掉换行与多余空白，并限制长度。"""
+    flat = " ".join(text.split())
+    return flat if len(flat) <= limit else f"{flat[:limit]}…"

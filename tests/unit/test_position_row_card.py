@@ -42,7 +42,7 @@ def _position(**overrides: object) -> dict[str, object]:
 
 def test_position_row_card_layout_and_values() -> None:
     """摘要条、主体列与平仓动作按持仓字段渲染。"""
-    from astra_trade.desktop.widgets.position_row_card import PositionRowCard
+    from astra_trade.apps.desktop.widgets.position_row_card import PositionRowCard
 
     app = _app()
     card = PositionRowCard(_position())
@@ -71,7 +71,7 @@ def test_position_row_card_layout_and_values() -> None:
 
 def test_position_row_card_missing_fields() -> None:
     """缺杠杆/保证金率/强平价时逐项降级，不出现拼接残渣。"""
-    from astra_trade.desktop.widgets.position_row_card import PositionRowCard
+    from astra_trade.apps.desktop.widgets.position_row_card import PositionRowCard
 
     app = _app()
     card = PositionRowCard(
@@ -104,7 +104,7 @@ def test_position_row_card_missing_fields() -> None:
 
 def test_position_row_card_emits_close_action() -> None:
     """点击平仓按钮向外发出动作 key。"""
-    from astra_trade.desktop.widgets.position_row_card import PositionRowCard
+    from astra_trade.apps.desktop.widgets.position_row_card import PositionRowCard
 
     app = _app()
     card = PositionRowCard(_position())
@@ -120,7 +120,7 @@ def test_position_row_card_emits_close_action() -> None:
 
 def test_mode_and_pnl_text_helpers() -> None:
     """辅助函数把交易所字段格式化为界面文案。"""
-    from astra_trade.desktop.widgets.position_row_card import close_key, mode_text, pnl_text
+    from astra_trade.apps.desktop.widgets.position_row_card import close_key, mode_text, pnl_text
 
     assert mode_text(_position()) == "全仓 10x"
     assert mode_text(_position(margin_mode="isolated", leverage=3)) == "逐仓 3x"

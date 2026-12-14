@@ -1,19 +1,14 @@
-﻿"""AI 供应商、模型、任务绑定与 Agent 配置仓储测试。"""
+"""AI 供应商、模型、任务绑定与 Agent 配置仓储测试。"""
 
 from __future__ import annotations
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from astra_trade.agent.config.agent import AgentRuntimeConfig
-from astra_trade.agent.config.models import (
-    TASK_MARKET_ANALYSIS,
-    TASK_STRATEGY_DECISION,
-    TASK_TOOL_CALL,
-    
-)
-from astra_trade.common.security.secrets import SecretBox, generate_fernet_key
-from astra_trade.storage.repositories.ai import (
+from astra_trade.libs.common.security.secrets import SecretBox, generate_fernet_key
+from astra_trade.libs.domain.agent import AgentRuntimeConfig
+from astra_trade.libs.llm.tasks import TASK_MARKET_ANALYSIS, TASK_STRATEGY_DECISION, TASK_TOOL_CALL
+from astra_trade.libs.storage.repositories.ai import (
     AgentConfigRepository,
     AIModelRepository,
     AIProviderRepository,

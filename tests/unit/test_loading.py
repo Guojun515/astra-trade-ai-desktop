@@ -20,7 +20,7 @@ def _app():
 
 def test_loading_spinner_start_stop() -> None:
     """验证指示器可启动、停止并保持固定尺寸。"""
-    from astra_trade.desktop.widgets.loading import LoadingSpinner
+    from astra_trade.apps.desktop.widgets.loading import LoadingSpinner
 
     app = _app()
     spinner = LoadingSpinner(16, "#2563EB")
@@ -35,7 +35,7 @@ def test_loading_spinner_start_stop() -> None:
 
 def test_loading_button_toggles_text_and_enabled_state() -> None:
     """验证加载态禁用防连点、切换文案，并在结束后恢复。"""
-    from astra_trade.desktop.widgets.loading import LoadingButton
+    from astra_trade.apps.desktop.widgets.loading import LoadingButton
 
     app = _app()
     button = LoadingButton("测试连接")
@@ -55,7 +55,7 @@ def test_loading_overlay_show_and_hide() -> None:
     """验证遮罩跟随父控件显示与隐藏。"""
     from PySide6.QtWidgets import QWidget
 
-    from astra_trade.desktop.widgets.loading import LoadingOverlay
+    from astra_trade.apps.desktop.widgets.loading import LoadingOverlay
 
     app = _app()
     host = QWidget()
@@ -75,9 +75,9 @@ def test_loading_overlay_colors_follow_theme_qss() -> None:
     """验证遮罩颜色由主题 QSS 提供：深色主题不再是白色遮罩，组件无内联硬编码。"""
     from PySide6.QtWidgets import QWidget
 
-    from astra_trade.desktop.theme.styles import build_stylesheet
-    from astra_trade.desktop.theme.tokens import DARK_TOKENS, LIGHT_TOKENS
-    from astra_trade.desktop.widgets.loading import LoadingOverlay
+    from astra_trade.apps.desktop.theme.styles import build_stylesheet
+    from astra_trade.apps.desktop.theme.tokens import DARK_TOKENS, LIGHT_TOKENS
+    from astra_trade.apps.desktop.widgets.loading import LoadingOverlay
 
     app = _app()
     dark_qss = build_stylesheet(DARK_TOKENS)

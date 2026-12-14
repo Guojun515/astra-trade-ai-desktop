@@ -41,11 +41,11 @@ dev = [
 ]
 
 [project.scripts]
-astra-trade = "astra_trade.launcher.main:main"
-astra-supervisor = "astra_trade.supervisor.main:main"
-astra-agent = "astra_trade.agent.main:main"
-astra-worker = "astra_trade.trading.worker.main:main"
-astra-desktop = "astra_trade.desktop.app:main"
+astra-trade = "astra_trade.apps.launcher.main:main"
+astra-supervisor = "astra_trade.apps.supervisor.main:main"
+astra-agent = "astra_trade.apps.agent.main:main"
+astra-worker = "astra_trade.apps.worker.main:main"
+astra-desktop = "astra_trade.apps.desktop.app:main"
 
 [build-system]
 requires = ["hatchling"]
@@ -58,7 +58,7 @@ packages = ["src/astra_trade"]
 target-version = "py311"
 line-length = 100
 src = ["src", "tests"]
-extend-exclude = ["src/astra_trade/storage/migrations/versions", ".astra_tmp"]
+extend-exclude = ["src/astra_trade/libs/storage/migrations/versions", ".astra_tmp"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM", "RUF", "D"]
@@ -70,8 +70,8 @@ convention = "google"
 
 [tool.ruff.lint.per-file-ignores]
 # FastAPI 依赖注入惯用 `Body(...)`，B008 在此不适用。
-"src/astra_trade/supervisor/api.py" = ["B008"]
-"src/astra_trade/trading/worker/api.py" = ["B008"]
+"src/astra_trade/apps/supervisor/api.py" = ["B008"]
+"src/astra_trade/apps/worker/api/app.py" = ["B008"]
 # 测试替身与测试函数不强制完整 docstring；`pytest.raises(Exception)` 用于验证 schema 拒绝。
 "tests/**" = ["D101", "D102", "D107", "B017", "B009"]
 
@@ -92,11 +92,11 @@ ignore_missing_imports = true
 # PySide6 在无 UI 依赖的开发环境中不可用；这些模块由可选 UI 冒烟测试覆盖。
 [[tool.mypy.overrides]]
 module = [
-  "astra_trade.desktop.views.*",
-  "astra_trade.desktop.widgets.*",
-  "astra_trade.desktop.charts.*",
-  "astra_trade.desktop.main_window",
-  "astra_trade.desktop.app",
+  "astra_trade.apps.desktop.views.*",
+  "astra_trade.apps.desktop.widgets.*",
+  "astra_trade.apps.desktop.charts.*",
+  "astra_trade.apps.desktop.main_window",
+  "astra_trade.apps.desktop.app",
 ]
 ignore_errors = true
 

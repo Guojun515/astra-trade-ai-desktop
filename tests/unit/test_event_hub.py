@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from astra_trade.supervisor.events import EventHub
+from astra_trade.apps.supervisor.events import EventHub
 
 
 async def test_publish_and_unsubscribe() -> None:

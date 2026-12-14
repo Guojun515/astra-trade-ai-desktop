@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from astra_trade.storage.models import Base, SysConfig
+from astra_trade.libs.storage.models import Base, SysConfig
 
 
 def test_sys_config_metadata() -> None:

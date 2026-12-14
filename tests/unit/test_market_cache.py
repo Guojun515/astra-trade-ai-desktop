@@ -6,7 +6,7 @@ import asyncio
 
 import pytest
 
-from astra_trade.market.cache import TTLCache
+from astra_trade.libs.market.cache import TTLCache
 
 
 class FakeClock:

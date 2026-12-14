@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from astra_trade.storage.repositories.system import SystemConfigRepository
+from astra_trade.libs.storage.repositories.system import SystemConfigRepository
 
 
 async def test_ui_theme_is_persisted_in_sys_config(

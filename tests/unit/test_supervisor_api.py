@@ -6,11 +6,11 @@ from typing import Any
 
 from fastapi.testclient import TestClient
 
-from astra_trade.common.contracts import (
+from astra_trade.apps.supervisor.api import create_app
+from astra_trade.libs.common.contracts import (
     ProcessStatusDTO,
     SupervisorStatusDTO,
 )
-from astra_trade.supervisor.api import create_app
 
 TOKEN = "test-token"
 HEADERS = {"X-Astra-Token": TOKEN}

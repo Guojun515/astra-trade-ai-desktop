@@ -35,7 +35,7 @@ def _row(**overrides: object) -> dict[str, object]:
 
 def test_symbol_row_card_layout_and_values() -> None:
     """摘要条与主体列按交易对汇总渲染，盈亏带趋势属性。"""
-    from astra_trade.desktop.widgets.symbol_row_card import SymbolRowCard
+    from astra_trade.apps.desktop.widgets.symbol_row_card import SymbolRowCard
 
     app = _app()
     card = SymbolRowCard(_row(), share=0.75, unrealized="+10.00")
@@ -65,7 +65,7 @@ def test_symbol_row_card_layout_and_values() -> None:
 
 def test_symbol_row_card_position_only_row() -> None:
     """只有持仓、区间无成交的交易对：成交口径字段留空。"""
-    from astra_trade.desktop.widgets.symbol_row_card import SymbolRowCard
+    from astra_trade.apps.desktop.widgets.symbol_row_card import SymbolRowCard
 
     app = _app()
     card = SymbolRowCard(_row(unrealized_only=True), unrealized="+5.00")
@@ -85,7 +85,7 @@ def test_symbol_row_card_position_only_row() -> None:
 
 def test_symbol_row_card_missing_fields() -> None:
     """字段缺失时逐项降级，不出现拼接残渣。"""
-    from astra_trade.desktop.widgets.symbol_row_card import SymbolRowCard
+    from astra_trade.apps.desktop.widgets.symbol_row_card import SymbolRowCard
 
     app = _app()
     card = SymbolRowCard({})
@@ -100,7 +100,7 @@ def test_symbol_row_card_missing_fields() -> None:
 
 def test_symbol_helpers() -> None:
     """辅助函数把接口字段格式化为界面文案。"""
-    from astra_trade.desktop.widgets.symbol_row_card import (
+    from astra_trade.apps.desktop.widgets.symbol_row_card import (
         fees_text,
         fill_count,
         is_position_only,

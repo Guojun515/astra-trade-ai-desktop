@@ -14,22 +14,22 @@ def main() -> int:
     argv = sys.argv[1:]
     role = _take_role(argv)
     if role == "supervisor":
-        from astra_trade.supervisor.main import main as supervisor_main
+        from astra_trade.apps.supervisor.main import main as supervisor_main
 
         return supervisor_main(argv)
     if role == "agent":
-        from astra_trade.agent.runtime.main import main as agent_main
+        from astra_trade.apps.agent.runtime.main import main as agent_main
 
         return agent_main(argv)
     if role == "worker":
-        from astra_trade.trading.worker.main import main as worker_main
+        from astra_trade.apps.worker.main import main as worker_main
 
         return worker_main(argv)
     if role == "desktop":
-        from astra_trade.desktop.app import main as desktop_main
+        from astra_trade.apps.desktop.app import main as desktop_main
 
         return desktop_main()
-    from astra_trade.launcher.main import main as launcher_main
+    from astra_trade.apps.launcher.main import main as launcher_main
 
     return launcher_main(argv)
 

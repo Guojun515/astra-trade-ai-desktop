@@ -8,8 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from astra_trade.common import logging as logging_module
-from astra_trade.common.config import Settings
+from astra_trade.libs.common import logging as logging_module
+from astra_trade.libs.common.config import Settings
 
 
 def test_build_handlers_writes_stdout_and_file(tmp_path: Path) -> None:

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 
-from astra_trade.supervisor.market_relay import MarketRelay, interest_keys
+from astra_trade.apps.supervisor.market_relay import MarketRelay, interest_keys
 
 
 def test_interest_key_parsing() -> None:

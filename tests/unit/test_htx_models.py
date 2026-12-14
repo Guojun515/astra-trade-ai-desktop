@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from decimal import Decimal
 
-from astra_trade.exchange.htx.transport.models import (
+from astra_trade.libs.exchange.htx.transport.models import (
     HtxAccountBalance,
     HtxAssetMode,
     HtxCancelResult,

@@ -1,4 +1,4 @@
-﻿"""Supervisor 业务数据代理 API 测试。"""
+"""Supervisor 业务数据代理 API 测试。"""
 
 from __future__ import annotations
 
@@ -9,10 +9,10 @@ import httpx
 from fastapi.testclient import TestClient
 from test_supervisor_api import FakeManager
 
-from astra_trade.agent.llm.errors import LlmUnavailable
-from astra_trade.agent.llm.model_response import ModelResponse
-from astra_trade.supervisor.api import create_app
-from astra_trade.trading.account.config import ExchangeAccountConfig, ExchangeConfig
+from astra_trade.apps.supervisor.api import create_app
+from astra_trade.libs.domain.account import ExchangeAccountConfig, ExchangeConfig
+from astra_trade.libs.llm.errors import LlmUnavailable
+from astra_trade.libs.llm.model_response import ModelResponse
 
 TOKEN = "test-token"
 HEADERS = {"X-Astra-Token": TOKEN}
@@ -158,7 +158,7 @@ def test_market_tickers_are_forwarded_with_symbols() -> None:
 
 def test_account_id_is_forwarded_as_worker_key(monkeypatch: object) -> None:
     """验证 account_id 解析为运行时键后透传给 Worker，未指定时不附带。"""
-    import astra_trade.supervisor.api as api_module
+    import astra_trade.apps.supervisor.api as api_module
 
     async def fake_account_key(account_id: int | None) -> str | None:
         return f"htx-1:futures-{account_id}" if account_id else None
@@ -236,7 +236,7 @@ class FakeExchangeRepository:
 
 def test_deposit_demo_funds_endpoint(monkeypatch: object) -> None:
     """验证充值端点透传金额、返回最新余额并区分错误码。"""
-    import astra_trade.supervisor.api as api_module
+    import astra_trade.apps.supervisor.api as api_module
 
     repository = FakeExchangeRepository()
     monkeypatch.setattr(api_module, "_exchange_repository", lambda: repository)  # type: ignore[attr-defined]
@@ -267,7 +267,7 @@ def test_deposit_demo_funds_endpoint(monkeypatch: object) -> None:
 
 def test_exchange_cash_flows_endpoint(monkeypatch: object) -> None:
     """验证资金流水端点透传账户与条数，账户不存在时返回 404。"""
-    import astra_trade.supervisor.api as api_module
+    import astra_trade.apps.supervisor.api as api_module
 
     repository = FakeExchangeRepository()
     monkeypatch.setattr(api_module, "_exchange_repository", lambda: repository)  # type: ignore[attr-defined]
@@ -345,7 +345,7 @@ class FakeLlmClient:
 
 def _ai_fixtures(api_key: str = "sk-test") -> tuple[Any, Any]:
     """构造测试用的模型与供应商配置。"""
-    from astra_trade.agent.config.models import AIModelConfig, AIProviderConfig
+    from astra_trade.libs.llm.models import AIModelConfig, AIProviderConfig
 
     provider = AIProviderConfig(
         provider_id="prov1",
@@ -360,7 +360,7 @@ def _ai_fixtures(api_key: str = "sk-test") -> tuple[Any, Any]:
 
 def test_ai_model_test_endpoint(monkeypatch: object) -> None:
     """验证单模型测试返回成功信息与延迟，失败不抛 500。"""
-    import astra_trade.supervisor.api as api_module
+    import astra_trade.apps.supervisor.api as api_module
 
     model, provider = _ai_fixtures()
     fake = FakeLlmClient()
@@ -402,8 +402,8 @@ def test_ai_model_test_endpoint(monkeypatch: object) -> None:
 
 def test_ai_provider_test_endpoint(monkeypatch: object) -> None:
     """验证供应商测试逐个模型真实请求并汇总结果。"""
-    import astra_trade.supervisor.api as api_module
-    from astra_trade.agent.config.models import AIModelConfig
+    import astra_trade.apps.supervisor.api as api_module
+    from astra_trade.libs.llm.models import AIModelConfig
 
     _, provider = _ai_fixtures()
     first = AIModelConfig(model_id="m1", provider_id="prov1", model_name="deepseek-chat")
@@ -450,7 +450,7 @@ def test_ai_provider_test_endpoint(monkeypatch: object) -> None:
 
 def test_ai_provider_test_without_models(monkeypatch: object) -> None:
     """验证供应商下没有模型时不发请求，直接提示先新增模型。"""
-    import astra_trade.supervisor.api as api_module
+    import astra_trade.apps.supervisor.api as api_module
 
     _, provider = _ai_fixtures()
     monkeypatch.setattr(api_module, "_ai_model_repository", lambda: FakeAIModelRepository())  # type: ignore[attr-defined]
@@ -475,7 +475,7 @@ def test_model_payload_formats_temperature() -> None:
     from decimal import Decimal
     from types import SimpleNamespace
 
-    import astra_trade.supervisor.api as api_module
+    import astra_trade.apps.supervisor.api as api_module
 
     item = SimpleNamespace(
         model_id="m1",
@@ -496,7 +496,7 @@ def test_model_payload_formats_temperature() -> None:
 
 def test_ai_model_test_without_api_key(monkeypatch: object) -> None:
     """验证缺少 API Key 时直接返回可读原因（不发起请求）。"""
-    import astra_trade.supervisor.api as api_module
+    import astra_trade.apps.supervisor.api as api_module
 
     model, provider = _ai_fixtures(api_key="")
     monkeypatch.setattr(api_module, "_ai_model_repository", lambda: FakeAIModelRepository(model))  # type: ignore[attr-defined]
@@ -531,7 +531,7 @@ class FakeSystemConfigRepository:
 
 def test_ui_theme_settings_api(monkeypatch: object) -> None:
     """验证主题通过 Supervisor API 写入 sys_config。"""
-    import astra_trade.supervisor.api as api_module
+    import astra_trade.apps.supervisor.api as api_module
 
     repository = FakeSystemConfigRepository()
     monkeypatch.setattr(api_module, "_system_config_repository", lambda: repository)  # type: ignore[attr-defined]
@@ -577,7 +577,7 @@ def test_ui_theme_settings_api(monkeypatch: object) -> None:
 
 def test_ui_depth_color_settings_api(monkeypatch: object) -> None:
     """验证盘口配色方案的持久化与非法值拦截。"""
-    import astra_trade.supervisor.api as api_module
+    import astra_trade.apps.supervisor.api as api_module
 
     repository = FakeSystemConfigRepository()
     monkeypatch.setattr(api_module, "_system_config_repository", lambda: repository)  # type: ignore[attr-defined]
@@ -610,7 +610,7 @@ class FakeMarketRepository:
 
 def _patch_shrink(monkeypatch: object) -> None:
     """把 SQLite 收缩替换成空操作，避免单元测试真的连库。"""
-    import astra_trade.storage.db as db_module
+    import astra_trade.libs.storage.db as db_module
 
     async def noop() -> None:
         return None
@@ -620,7 +620,7 @@ def _patch_shrink(monkeypatch: object) -> None:
 
 def test_system_cleanup_memory_scope(monkeypatch: object) -> None:
     """验证清理内存转发 Worker 并返回前后内存快照。"""
-    import astra_trade.supervisor.api as api_module
+    import astra_trade.apps.supervisor.api as api_module
 
     _patch_shrink(monkeypatch)
     repository = FakeSystemConfigRepository()
@@ -659,7 +659,7 @@ class _BrokenWorkerClient(FakeInternalClient):
 
 def test_system_cleanup_survives_worker_failure(monkeypatch: object) -> None:
     """验证 Worker 不可用时仍返回 200，并把失败写进细节。"""
-    import astra_trade.supervisor.api as api_module
+    import astra_trade.apps.supervisor.api as api_module
 
     _patch_shrink(monkeypatch)
     manager = FakeManager()
@@ -682,7 +682,7 @@ def test_system_cleanup_survives_worker_failure(monkeypatch: object) -> None:
 
 def test_system_cleanup_market_history_scope(monkeypatch: object) -> None:
     """验证裁剪 K 线按保留天数计算截止时间，并拦截非法参数。"""
-    import astra_trade.supervisor.api as api_module
+    import astra_trade.apps.supervisor.api as api_module
 
     _patch_shrink(monkeypatch)
     repository = FakeMarketRepository()
@@ -716,7 +716,7 @@ def test_system_cleanup_market_history_scope(monkeypatch: object) -> None:
 
 def test_system_info_reports_memory_and_wal(monkeypatch: object) -> None:
     """验证系统信息带上各进程内存与 WAL 体积字段。"""
-    import astra_trade.supervisor.api as api_module
+    import astra_trade.apps.supervisor.api as api_module
 
     # 拦住 sys_config 读取，避免单元测试去连真实数据库。
     monkeypatch.setattr(  # type: ignore[attr-defined]
@@ -731,7 +731,7 @@ def test_system_info_reports_memory_and_wal(monkeypatch: object) -> None:
 
 def test_system_info_reports_persisted_cleanup_time(monkeypatch: object) -> None:
     """验证上次清理时间落库后，重启（新建 app）仍能读回。"""
-    import astra_trade.supervisor.api as api_module
+    import astra_trade.apps.supervisor.api as api_module
 
     repository = FakeSystemConfigRepository()
     monkeypatch.setattr(api_module, "_system_config_repository", lambda: repository)  # type: ignore[attr-defined]

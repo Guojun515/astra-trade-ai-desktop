@@ -8,36 +8,36 @@ import pytest
 from fakes import FakeTradingAdapter
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from astra_trade.common.time import utc_now_ms
-from astra_trade.market.freshness import MarketFreshnessGuard
-from astra_trade.market.in_memory import InMemoryMarketData
-from astra_trade.storage.repositories.agent import AgentRepository
-from astra_trade.storage.repositories.leverage import LeverageRepository
-from astra_trade.storage.repositories.risk import RiskRepository
-from astra_trade.storage.repositories.strategy import StrategyRepository
-from astra_trade.storage.repositories.trading import TradingRepository
-from astra_trade.strategy.direct.engine import DirectStrategyEngine
-from astra_trade.strategy.dispatcher import StrategyEngine
-from astra_trade.strategy.grid.engine import GridStrategyEngine
-from astra_trade.strategy.grid.port import EngineGridPort
-from astra_trade.strategy.models import (
+from astra_trade.apps.worker.backend import WorkerToolBackend
+from astra_trade.libs.common.time import utc_now_ms
+from astra_trade.libs.domain.risk import RiskConfig, RiskRecordType
+from astra_trade.libs.domain.strategy import (
     DirectConfig,
     StrategyDefinition,
     StrategyMode,
     StrategyStatus,
     StrategyValidationError,
 )
-from astra_trade.trading.account.manager import AccountManager
-from astra_trade.trading.domain import (
+from astra_trade.libs.domain.trading import (
     PositionSide,
     PositionSnapshot,
 )
-from astra_trade.trading.engine.engine import TradingEngine
-from astra_trade.trading.order.manager import OrderManager
-from astra_trade.trading.position.manager import PositionManager
-from astra_trade.trading.risk.config import RiskConfig, RiskRecordType
-from astra_trade.trading.risk.manager import RiskManager
-from astra_trade.trading.worker.backend import WorkerToolBackend
+from astra_trade.libs.market.freshness import MarketFreshnessGuard
+from astra_trade.libs.market.in_memory import InMemoryMarketData
+from astra_trade.libs.storage.repositories.agent import AgentRepository
+from astra_trade.libs.storage.repositories.leverage import LeverageRepository
+from astra_trade.libs.storage.repositories.risk import RiskRepository
+from astra_trade.libs.storage.repositories.strategy import StrategyRepository
+from astra_trade.libs.storage.repositories.trading import TradingRepository
+from astra_trade.libs.strategy.direct.engine import DirectStrategyEngine
+from astra_trade.libs.strategy.dispatcher import StrategyEngine
+from astra_trade.libs.strategy.grid.engine import GridStrategyEngine
+from astra_trade.libs.strategy.grid.port import EngineGridPort
+from astra_trade.libs.trading.account.manager import AccountManager
+from astra_trade.libs.trading.engine.engine import TradingEngine
+from astra_trade.libs.trading.order.manager import OrderManager
+from astra_trade.libs.trading.position.manager import PositionManager
+from astra_trade.libs.trading.risk.manager import RiskManager
 
 
 async def build_services(
@@ -205,7 +205,7 @@ async def test_direct_stop_loss_executes_without_agent(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     """验证 Agent 不在线时本地止损仍可平仓。"""
-    from astra_trade.trading.risk.manager import StopLossMonitor
+    from astra_trade.libs.trading.risk.manager import StopLossMonitor
 
     strategies, trading_repo, risk, trading, market = await build_services(session_factory)
     strategy = await strategies.create(direct_strategy())

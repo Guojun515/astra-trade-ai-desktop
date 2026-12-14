@@ -7,9 +7,17 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from astra_trade.exchange.htx.trading.perp import HtxPerpAdapter
-from astra_trade.exchange.htx.transport.errors import HtxApiError, HtxTransportError
-from astra_trade.exchange.htx.transport.models import (
+from astra_trade.libs.domain.errors import AdapterRejectedError, AdapterUnavailableError
+from astra_trade.libs.domain.trading import (
+    OrderRequest,
+    OrderSide,
+    OrderStatus,
+    OrderType,
+    PositionSide,
+)
+from astra_trade.libs.exchange.htx.trading.perp import HtxPerpAdapter
+from astra_trade.libs.exchange.htx.transport.errors import HtxApiError, HtxTransportError
+from astra_trade.libs.exchange.htx.transport.models import (
     HtxAccountBalance,
     HtxCancelResult,
     HtxFill,
@@ -19,14 +27,6 @@ from astra_trade.exchange.htx.transport.models import (
     HtxPlaceOrderResult,
     HtxPosition,
 )
-from astra_trade.trading.domain import (
-    OrderRequest,
-    OrderSide,
-    OrderStatus,
-    OrderType,
-    PositionSide,
-)
-from astra_trade.trading.errors import AdapterRejectedError, AdapterUnavailableError
 
 
 def make_adapter() -> tuple[HtxPerpAdapter, AsyncMock]:

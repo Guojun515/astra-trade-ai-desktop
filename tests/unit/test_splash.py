@@ -17,7 +17,7 @@ def test_splash_geometry_and_module_status() -> None:
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QApplication, QLabel
 
-    from astra_trade.desktop.startup_loading import AstraSplashScreen
+    from astra_trade.apps.desktop.startup_loading import AstraSplashScreen
 
     app = QApplication.instance() or QApplication([])
     splash = AstraSplashScreen()
@@ -45,7 +45,7 @@ def test_splash_legacy_status_and_finish_callback() -> None:
     """验证 launcher 文案映射、进度与淡出回调。"""
     from PySide6.QtWidgets import QApplication
 
-    from astra_trade.desktop.startup_loading import StartupLoading
+    from astra_trade.apps.desktop.startup_loading import StartupLoading
 
     app = QApplication.instance() or QApplication([])
     loading = StartupLoading()

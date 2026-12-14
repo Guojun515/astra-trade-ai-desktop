@@ -6,8 +6,8 @@ from decimal import Decimal
 
 import pytest
 
-from astra_trade.exchange.htx.transport.errors import HtxValidationError
-from astra_trade.exchange.htx.transport.symbols import (
+from astra_trade.libs.exchange.htx.transport.errors import HtxValidationError
+from astra_trade.libs.exchange.htx.transport.symbols import (
     HtxContract,
     HtxSymbolCache,
     decimal_places,

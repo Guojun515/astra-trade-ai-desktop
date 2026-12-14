@@ -8,9 +8,8 @@ from decimal import Decimal
 import pytest
 from fakes import FakeTradingAdapter, unavailable
 
-from astra_trade.storage.repositories.trading import TradingRepository
-from astra_trade.trading.account.manager import AccountManager
-from astra_trade.trading.domain import (
+from astra_trade.libs.domain.errors import RiskRejectedError, TradingPausedError
+from astra_trade.libs.domain.trading import (
     AccountSnapshot,
     OrderRequest,
     OrderSide,
@@ -19,10 +18,11 @@ from astra_trade.trading.domain import (
     PositionSide,
     PositionSnapshot,
 )
-from astra_trade.trading.engine.engine import TradingEngine
-from astra_trade.trading.errors import RiskRejectedError, TradingPausedError
-from astra_trade.trading.order.manager import OrderManager
-from astra_trade.trading.position.manager import PositionManager
+from astra_trade.libs.storage.repositories.trading import TradingRepository
+from astra_trade.libs.trading.account.manager import AccountManager
+from astra_trade.libs.trading.engine.engine import TradingEngine
+from astra_trade.libs.trading.order.manager import OrderManager
+from astra_trade.libs.trading.position.manager import PositionManager
 
 
 def build_engine(
