@@ -722,6 +722,112 @@ class SupervisorApiClient:
         payload = self._post_json("/api/shutdown")
         return payload if isinstance(payload, dict) else {}
 
+    # ---------- 提示词管理、动态工具与舆情看盘接口 ----------
+
+    def agent_prompts(self) -> list[dict[str, Any]]:
+        """获取全部内置提示词片段及用户覆盖状态。"""
+        return _as_list(self._get_json("/api/agent/prompts"))
+
+    def save_agent_prompt(
+        self, key: str, content: str, *, mode: str = "replace"
+    ) -> dict[str, Any]:
+        """保存自定义提示词覆盖。"""
+        payload = self._put_json(
+            f"/api/agent/prompts/{key}", {"content": content, "mode": mode}
+        )
+        return payload if isinstance(payload, dict) else {}
+
+    def reset_agent_prompt(self, key: str) -> dict[str, Any]:
+        """恢复提示词片段为内置默认。"""
+        payload = self._delete_json(f"/api/agent/prompts/{key}")
+        return payload if isinstance(payload, dict) else {}
+
+    def preview_agent_prompts(
+        self,
+        *,
+        target: str = "agent.decision",
+        reason: str = "scheduled",
+        trade_mode: str = "AUTO",
+        present_sections: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """按指定场景预览组合后的完整提示词。"""
+        payload = self._post_json(
+            "/api/agent/prompts/preview",
+            {
+                "target": target,
+                "reason": reason,
+                "trade_mode": trade_mode,
+                "present_sections": present_sections or [],
+            },
+        )
+        return payload if isinstance(payload, dict) else {}
+
+    def agent_tools(self) -> dict[str, Any]:
+        """动态获取各后台服务上报的工具清单。"""
+        payload = self._get_json("/api/agent/tools")
+        return payload if isinstance(payload, dict) else {}
+
+    def intel_sources(self) -> list[dict[str, Any]]:
+        """获取舆情数据源配置列表。"""
+        return _as_list(self._get_json("/api/intel/sources"))
+
+    def save_intel_source(self, source_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """保存舆情数据源配置。"""
+        res = self._put_json(f"/api/intel/sources/{source_id}", payload)
+        return res if isinstance(res, dict) else {}
+
+    def intel_snapshot(self, symbols: str = "BTC-USDT") -> dict[str, Any]:
+        """读取币种舆情聚合快照。"""
+        payload = self._get_json("/api/intel/snapshot", symbols=symbols)
+        return payload if isinstance(payload, dict) else {"available": False, "items": {}}
+
+    def intel_news(
+        self,
+        *,
+        symbol: str | None = None,
+        since_hours: int = 24,
+        min_importance: int = 0,
+        limit: int = 30,
+    ) -> dict[str, Any]:
+        """查询轻量新闻摘要列表。"""
+        params: dict[str, Any] = {
+            "since_hours": since_hours,
+            "min_importance": min_importance,
+            "limit": limit,
+        }
+        if symbol:
+            params["symbol"] = symbol
+        payload = self._get_json("/api/intel/news", **params)
+        return payload if isinstance(payload, dict) else {"available": False, "items": []}
+
+    def intel_news_detail(self, item_id: str) -> dict[str, Any]:
+        """查询单条新闻详情（含 3 天内完整原文）。"""
+        payload = self._get_json(f"/api/intel/news/{item_id}")
+        return payload if isinstance(payload, dict) else {}
+
+    def intel_history(
+        self, symbol: str = "MARKET", metric: str = "fng", window: str = "7d"
+    ) -> dict[str, Any]:
+        """查询第三方情绪指标序列。"""
+        payload = self._get_json(
+            "/api/intel/history", symbol=symbol, metric=metric, window=window
+        )
+        return payload if isinstance(payload, dict) else {"available": False, "items": []}
+
+    def market_derivatives(
+        self,
+        symbol: str = "BTC-USDT",
+        *,
+        metric: str | None = None,
+        limit: int = 200,
+    ) -> dict[str, Any]:
+        """查询 Worker 采集的衍生品情绪指标汇总与曲线。"""
+        params: dict[str, Any] = {"symbol": symbol, "limit": limit}
+        if metric:
+            params["metric"] = metric
+        payload = self._get_json("/api/market/derivatives", **params)
+        return payload if isinstance(payload, dict) else {}
+
 
 def _account(account_id: int | None) -> dict[str, Any]:
     """构造账户查询参数；未选账户时不附加，保持旧行为。"""

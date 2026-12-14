@@ -36,8 +36,8 @@ from astra_trade.apps.desktop.viewmodels.formatting import (
     price_text,
 )
 from astra_trade.apps.desktop.views.base import BasePage
+from astra_trade.apps.desktop.views.market_sentiment_panel import MarketSentimentPanel
 from astra_trade.apps.desktop.widgets.depth_panel import DepthPanel
-from astra_trade.apps.desktop.widgets.event_log import EventLogPanel
 from astra_trade.apps.desktop.widgets.market_row import MarketRow
 from astra_trade.apps.desktop.widgets.panel import Panel
 from astra_trade.apps.desktop.widgets.segmented_control import SegmentedControl
@@ -217,6 +217,12 @@ class MarketPage(BasePage):
         top.addWidget(self.perp_badge, 0, Qt.AlignmentFlag.AlignVCenter)
         top.addWidget(self.price, 0, Qt.AlignmentFlag.AlignVCenter)
         top.addWidget(self.change, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.funding_badge = StatusBadge("费率 --", "neutral", self.header)
+        self.ls_badge = StatusBadge("多空 --", "neutral", self.header)
+        self.sentiment_badge = StatusBadge("情绪 中性", "neutral", self.header)
+        top.addWidget(self.funding_badge, 0, Qt.AlignmentFlag.AlignVCenter)
+        top.addWidget(self.ls_badge, 0, Qt.AlignmentFlag.AlignVCenter)
+        top.addWidget(self.sentiment_badge, 0, Qt.AlignmentFlag.AlignVCenter)
         top.addStretch(1)
 
         self.refresh_button = QPushButton(self.header)
@@ -310,8 +316,11 @@ class MarketPage(BasePage):
         self.stale_banner.setWordWrap(True)
         self.stale_banner.hide()
 
-        # 底部通栏动态流：位置与 Java 版一致，横跨整个工作区。
-        self.event_log = EventLogPanel(tokens, self)
+        # 底部通栏三页签联动板块（舆情简报 / 衍生品情绪 / 实时动态流）。
+        self.sentiment_panel = MarketSentimentPanel(context, self)
+        self.sentiment_panel.navigation_requested.connect(self.navigation_requested.emit)
+        self.sentiment_panel.summary_updated.connect(self._update_sentiment_badges)
+        self.event_log = self.sentiment_panel.event_log
 
         body = QHBoxLayout()
         body.setContentsMargins(0, 0, 0, 0)
@@ -322,13 +331,13 @@ class MarketPage(BasePage):
         body.addWidget(self.side_panel, 0)
         self.content.addWidget(self.stale_banner)
         self.content.addLayout(body)
-        self.content.addWidget(self.event_log)
+        self.content.addWidget(self.sentiment_panel)
         self.content.addStretch(1)
 
         context.theme.add_listener(self.chart.apply_theme)
         context.theme.add_listener(self.depth_panel.apply_theme)
         context.theme.add_listener(self.trade_panel.apply_theme)
-        context.theme.add_listener(self.event_log.apply_theme)
+        context.theme.add_listener(self.sentiment_panel.apply_theme)
         # 盘口配色是独立于主题的偏好，切换后由上下文广播到这里重绘。
         context.add_depth_color_listener(self._on_depth_color_changed)
 
@@ -377,6 +386,7 @@ class MarketPage(BasePage):
         for code, row in self._rows.items():
             row.set_selected(code == symbol)
         self._resubscribe_selection(old_symbol, old_period)
+        self.sentiment_panel.set_symbol(symbol)
         if self._loading:
             self._pending_symbol = symbol
             QTimer.singleShot(200, self._retry_pending)
@@ -773,6 +783,59 @@ class MarketPage(BasePage):
             f"低 {price_text(low) if low else '--'}   量 {self._volume_24h or '--'}"
         )
 
+    def _update_sentiment_badges(self, data: dict[str, Any]) -> None:
+        """根据舆情与衍生品快照更新页头情绪胶囊。"""
+        funding = data.get("funding_rate")
+        if funding is None:
+            self.funding_badge.setText("资金费率 --")
+            self.funding_badge.set_tone("neutral")
+        else:
+            try:
+                fval = float(funding)
+            except (TypeError, ValueError):
+                self.funding_badge.setText("资金费率 --")
+                self.funding_badge.set_tone("neutral")
+            else:
+                self.funding_badge.setText(f"资金费率 {fval * 100:+.4f}%")
+                self.funding_badge.set_tone("success" if fval >= 0 else "danger")
+
+        ls_val = data.get("elite_account_ls")
+        if ls_val is None:
+            self.ls_badge.setText("多空比 --")
+            self.ls_badge.set_tone("neutral")
+        else:
+            try:
+                lval = float(ls_val)
+            except (TypeError, ValueError):
+                self.ls_badge.setText("多空比 --")
+                self.ls_badge.set_tone("neutral")
+            else:
+                self.ls_badge.setText(f"多空比 {lval:.2f}")
+                if lval >= 1.2:
+                    self.ls_badge.set_tone("success")
+                elif lval <= 0.85:
+                    self.ls_badge.set_tone("danger")
+                else:
+                    self.ls_badge.set_tone("info")
+
+        label = str(data.get("label") or "").strip()
+        score = data.get("composite_score")
+        fng = data.get("fng")
+        if label:
+            score_part = f" {float(score):+.2f}" if isinstance(score, (int, float)) else ""
+            fng_part = f" · FnG {fng}" if fng is not None else ""
+            self.sentiment_badge.setText(f"情绪 {label}{score_part}{fng_part}")
+            lower = label.lower()
+            if any(k in lower for k in ("bull", "greed", "偏多", "乐观")):
+                self.sentiment_badge.set_tone("success")
+            elif any(k in lower for k in ("bear", "fear", "偏空", "恐慌")):
+                self.sentiment_badge.set_tone("danger")
+            else:
+                self.sentiment_badge.set_tone("info")
+        else:
+            self.sentiment_badge.setText("情绪 --")
+            self.sentiment_badge.set_tone("neutral")
+
     def refresh(self) -> None:
         """WS 健康时跳过 REST 轮询；否则在后台读取前捕获界面选择。"""
         symbols = list(self.context.symbols or DEFAULT_EXCHANGE_SYMBOLS)
@@ -790,6 +853,7 @@ class MarketPage(BasePage):
             QTimer.singleShot(200, self._retry_pending)
             return
         self._request = self._build_request()
+        self.sentiment_panel.refresh_data()
         if self._ws_connected and self._request[:2] == self._applied_key and not self._request[3]:
             # 实时流接管增量，且 K 线缓存未过期：无需 REST 轮询。
             # need_klines 为真（切换交易对/周期，或缓存超过 _KLINE_REFRESH_MS）时必须

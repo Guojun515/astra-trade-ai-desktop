@@ -54,4 +54,39 @@ class ApiTask(QObject):
             self.succeeded.emit(result)
 
 
-__all__ = ["ApiTask"]
+def run_api_task(
+    owner: QObject,
+    fn: Callable[[], Any],
+    *,
+    on_success: Callable[[Any], None] | None = None,
+    on_error: Callable[[str], None] | None = None,
+) -> ApiTask:
+    """创建并启动 ``ApiTask``，由 ``owner`` 持有生命周期直到完成。"""
+    task = ApiTask(fn)
+    tasks = getattr(owner, "_active_api_tasks", None)
+    if not isinstance(tasks, set):
+        tasks = set()
+        owner._active_api_tasks = tasks  # type: ignore[attr-defined]
+    tasks.add(task)
+
+    def _cleanup() -> None:
+        tasks.discard(task)
+
+    def _handle_ok(data: Any) -> None:
+        _cleanup()
+        if on_success is not None:
+            on_success(data)
+
+    def _handle_err(msg: str) -> None:
+        _cleanup()
+        if on_error is not None:
+            on_error(msg)
+
+    task.succeeded.connect(_handle_ok)
+    task.failed.connect(_handle_err)
+    owner.destroyed.connect(lambda *_args: task.wait(0.1))
+    task.start()
+    return task
+
+
+__all__ = ["ApiTask", "run_api_task"]

@@ -17,10 +17,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from astra_trade.libs.prompts import PromptRegistry
 from astra_trade.apps.desktop.services.api_client import SupervisorApiClient
+from astra_trade.apps.desktop.services.api_task import run_api_task
 from astra_trade.apps.desktop.theme.icons import make_icon
 from astra_trade.apps.desktop.viewmodels.context import DesktopContext
+from astra_trade.apps.desktop.views.agent_sentiment_tab import AgentSentimentTab
 from astra_trade.apps.desktop.views.base import BasePage
 from astra_trade.apps.desktop.widgets.alert_banner import AlertBanner
 from astra_trade.apps.desktop.widgets.combo import ComboBox
@@ -35,8 +36,9 @@ from astra_trade.apps.desktop.widgets.tag_input import TagInput
 from astra_trade.apps.desktop.widgets.toast import show_toast
 from astra_trade.apps.desktop.widgets.underline_tabs import UnderlineTabs
 from astra_trade.libs.common.symbols import DEFAULT_EXCHANGE_SYMBOLS
+from astra_trade.libs.prompts import PromptRegistry
 
-_TAB_NAMES = ("运行与绑定", "提示词与 Skill", "工具与 MCP")
+_TAB_NAMES = ("运行与绑定", "提示词与 Skill", "工具与 MCP", "舆情与数据源")
 
 
 def _load_default_prompts() -> tuple[tuple[str, str, str, str, str, str], ...]:
@@ -66,12 +68,14 @@ _TRADE_MODES = (
     ("grid", "网格交易"),
 )
 _BUILTIN_TOOLS = (
-    ("get_klines", "读取 K 线历史", "只读"),
-    ("get_market_depth", "读取实时盘口深度", "只读"),
-    ("get_positions", "读取当前持仓", "只读"),
-    ("get_account_balance", "读取账户权益与保证金", "只读"),
+    ("get_market_data", "读取实时行情快照", "只读"),
+    ("get_kline", "读取 K 线历史", "只读"),
+    ("get_position", "读取当前持仓", "只读"),
+    ("get_account_info", "读取账户权益与保证金", "只读"),
+    ("get_derivatives_sentiment", "读取 HTX 衍生品情绪指标", "只读"),
     ("create_strategy", "创建交易策略（受风控约束）", "写操作"),
-    ("update_strategy_state", "启停或平仓策略", "写操作"),
+    ("update_strategy", "调整运行中策略参数", "写操作"),
+    ("close_position", "请求平仓或提前止损", "写操作"),
 )
 
 
@@ -119,6 +123,7 @@ class AgentConfigPage(BasePage):
         self._build_runtime_tab()
         self._build_skill_tab()
         self._build_mcp_tab()
+        self._build_sentiment_tab()
 
     def _build_runtime_tab(self) -> None:
         """构建页签 1：运行与绑定（调度参数 + 任务模型绑定）。"""
@@ -290,9 +295,43 @@ class AgentConfigPage(BasePage):
 
         self.prompt_panel = Panel("提示词内容", "", tab)
         self.prompt_panel.subtitle_label.setWordWrap(True)
+        self._prompt_records: dict[str, dict[str, Any]] = {
+            key: {
+                "key": key,
+                "title": title,
+                "description": desc,
+                "content": content,
+                "default_content": content,
+                "locked": badge == "系统锁定",
+                "customized": False,
+                "version": 1,
+            }
+            for key, title, badge, _tone, desc, content in _AGENT_PROMPTS
+        }
+        self._current_prompt_key = _AGENT_PROMPTS[0][0]
+        self.edit_prompt_btn = QPushButton("编辑", self.prompt_panel)
+        self.edit_prompt_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.edit_prompt_btn.clicked.connect(self._toggle_prompt_edit)
+        self.save_prompt_btn = QPushButton("保存覆盖", self.prompt_panel)
+        self.save_prompt_btn.setObjectName("Primary")
+        self.save_prompt_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.save_prompt_btn.clicked.connect(self._save_prompt_override)
+        self.save_prompt_btn.hide()
+        self.reset_prompt_btn = QPushButton("恢复默认", self.prompt_panel)
+        self.reset_prompt_btn.setObjectName("Ghost")
+        self.reset_prompt_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.reset_prompt_btn.clicked.connect(self._reset_prompt_override)
+        self.preview_prompt_btn = QPushButton("组合预览", self.prompt_panel)
+        self.preview_prompt_btn.setObjectName("Ghost")
+        self.preview_prompt_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.preview_prompt_btn.clicked.connect(self._preview_composed_prompt)
         self.copy_prompt_btn = QPushButton("复制", self.prompt_panel)
         self.copy_prompt_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.copy_prompt_btn.clicked.connect(self._copy_prompt)
+        self.prompt_panel.add_header_action(self.edit_prompt_btn)
+        self.prompt_panel.add_header_action(self.save_prompt_btn)
+        self.prompt_panel.add_header_action(self.reset_prompt_btn)
+        self.prompt_panel.add_header_action(self.preview_prompt_btn)
         self.prompt_panel.add_header_action(self.copy_prompt_btn)
         self.prompt_editor = QPlainTextEdit(self.prompt_panel)
         self.prompt_editor.setReadOnly(True)
@@ -304,18 +343,93 @@ class AgentConfigPage(BasePage):
 
     def _select_prompt(self, key: str) -> None:
         """切换左侧提示词项并在右侧展示其完整内容。"""
-        selected = next((entry for entry in _AGENT_PROMPTS if entry[0] == key), None)
+        selected = self._prompt_records.get(key)
         if selected is None:
             return
-        _, title, _badge, _tone, description, content = selected
+        self._current_prompt_key = key
         for item_key, item in self._prompt_items.items():
             item.set_selected(item_key == key)
-        self.prompt_panel.title_label.setText(title)
-        self.prompt_panel.set_subtitle(description)
-        self.prompt_editor.setPlainText(content)
+        self.prompt_panel.title_label.setText(str(selected.get("title") or key))
+        self.prompt_panel.set_subtitle(str(selected.get("description") or ""))
+        self.prompt_editor.setReadOnly(True)
+        self.prompt_editor.setPlainText(str(selected.get("content") or ""))
+        locked = bool(selected.get("locked"))
+        self.edit_prompt_btn.setEnabled(not locked)
+        self.edit_prompt_btn.setText("已锁定" if locked else "编辑")
+        self.save_prompt_btn.hide()
+        self.reset_prompt_btn.setEnabled(bool(selected.get("customized")) and not locked)
         bar = self.prompt_editor.verticalScrollBar()
         if bar is not None:
             bar.setValue(0)
+
+    def _toggle_prompt_edit(self) -> None:
+        """进入或退出提示词编辑模式。"""
+        rec = self._prompt_records.get(self._current_prompt_key)
+        if rec is None or rec.get("locked"):
+            return
+        editing = self.prompt_editor.isReadOnly()
+        self.prompt_editor.setReadOnly(not editing)
+        self.edit_prompt_btn.setText("取消" if editing else "编辑")
+        self.save_prompt_btn.setVisible(editing)
+        if not editing:
+            self.prompt_editor.setPlainText(str(rec.get("content") or ""))
+
+    def _save_prompt_override(self) -> None:
+        """保存当前非锁定提示词片段覆盖。"""
+        key = self._current_prompt_key
+        content = self.prompt_editor.toPlainText()
+        run_api_task(
+            self,
+            lambda: self.context.api_client.save_agent_prompt(key, content),
+            on_success=lambda _res: self._on_prompt_saved(key, content),
+            on_error=lambda msg: show_toast(self, msg, self.context.theme.tokens, level="error"),
+        )
+
+    def _on_prompt_saved(self, key: str, content: str) -> None:
+        rec = self._prompt_records.get(key)
+        if rec is not None:
+            rec["content"] = content
+            rec["customized"] = True
+        self._select_prompt(key)
+        show_toast(self, "提示词覆盖已保存", self.context.theme.tokens, level="success")
+
+    def _reset_prompt_override(self) -> None:
+        """恢复当前提示词片段为内置默认。"""
+        key = self._current_prompt_key
+        run_api_task(
+            self,
+            lambda: self.context.api_client.reset_agent_prompt(key),
+            on_success=lambda _res: self._on_prompt_reset(key),
+            on_error=lambda msg: show_toast(self, msg, self.context.theme.tokens, level="error"),
+        )
+
+    def _on_prompt_reset(self, key: str) -> None:
+        rec = self._prompt_records.get(key)
+        if rec is not None:
+            rec["content"] = rec.get("default_content", "")
+            rec["customized"] = False
+        self._select_prompt(key)
+        show_toast(self, "已恢复默认提示词", self.context.theme.tokens, level="success")
+
+    def _preview_composed_prompt(self) -> None:
+        """预览默认决策场景下组合出的完整系统提示词。"""
+        run_api_task(
+            self,
+            lambda: self.context.api_client.preview_agent_prompts(
+                target="agent.decision",
+                reason="scheduled",
+                present_sections=["sentiment"],
+            ),
+            on_success=lambda res: self._show_preview_result(res),
+            on_error=lambda msg: show_toast(self, msg, self.context.theme.tokens, level="error"),
+        )
+
+    def _show_preview_result(self, res: dict[str, Any]) -> None:
+        self.prompt_panel.title_label.setText("组合预览（含舆情上下文）")
+        self.prompt_panel.set_subtitle(f"Prompt Hash: {res.get('prompt_hash', '')}")
+        self.prompt_editor.setReadOnly(True)
+        self.prompt_editor.setPlainText(str(res.get("content") or ""))
+        self.save_prompt_btn.hide()
 
     def _copy_prompt(self) -> None:
         """复制当前展示的系统提示词到剪贴板。"""
@@ -372,6 +486,11 @@ class AgentConfigPage(BasePage):
         layout.addWidget(panel, 1)
         self.stack.addWidget(tab)
 
+    def _build_sentiment_tab(self) -> None:
+        """构建页签 4：免费舆情与数据源配置。"""
+        self.sentiment_tab = AgentSentimentTab(self.context, self.stack)
+        self.stack.addWidget(self.sentiment_tab)
+
     def select_tab(self, name: str) -> None:
         """程序化切换到指定页签。"""
         self.tabs.set_current(name, emit=True)
@@ -397,6 +516,7 @@ class AgentConfigPage(BasePage):
 
     def fetch_data(self, client: SupervisorApiClient) -> dict[str, Any]:
         """后台读取 Agent 配置、任务清单、可用模型与交易所可用币种。"""
+        self.sentiment_tab.load_sources()
         return {
             "agent_config": client.agent_config(),
             "tasks": client.ai_tasks(),

@@ -46,6 +46,7 @@ from astra_trade.libs.common.contracts import (
 from astra_trade.libs.common.ids import new_request_id
 from astra_trade.libs.common.ipc.health import TOKEN_HEADER
 from astra_trade.libs.common.memory import own_rss, process_rss
+from astra_trade.libs.common.security.secrets import SecretBox
 from astra_trade.libs.common.services import ServiceCatalog
 from astra_trade.libs.common.symbols import DEFAULT_EXCHANGE_SYMBOLS
 from astra_trade.libs.common.time import utc_now_ms
@@ -53,7 +54,9 @@ from astra_trade.libs.domain.agent import AgentRuntimeConfig, AgentTradeMode
 from astra_trade.libs.llm.errors import LlmError
 from astra_trade.libs.llm.factory import UnsupportedProviderError, create_llm_client
 from astra_trade.libs.llm.models import AIModelConfig, AIProviderConfig
-from astra_trade.libs.llm.tasks import AI_TASKS
+from astra_trade.libs.llm.tasks import get_ai_tasks
+from astra_trade.libs.prompts import PromptComposer, PromptRegistry, PromptValidationError
+from astra_trade.libs.storage.db import get_sessionmaker
 from astra_trade.libs.storage.repositories.agent import AgentRepository
 from astra_trade.libs.storage.repositories.ai import (
     AgentConfigRepository,
@@ -63,6 +66,8 @@ from astra_trade.libs.storage.repositories.ai import (
 )
 from astra_trade.libs.storage.repositories.exchange import ExchangeRepository
 from astra_trade.libs.storage.repositories.market import MarketKlineRepository
+from astra_trade.libs.storage.repositories.prompt import PromptRepository
+from astra_trade.libs.storage.repositories.sentiment_source import SentimentSourceRepository
 from astra_trade.libs.storage.repositories.system import SystemConfigRepository
 
 # 行情请求需要 Worker 实时拉取交易所 K 线，limit 较大时耗时远超默认 3 秒，
@@ -392,6 +397,7 @@ def create_app(
     *,
     worker_client: InternalApiClient | None = None,
     agent_client: InternalApiClient | None = None,
+    intel_client: InternalApiClient | None = None,
 ) -> FastAPI:
     """创建 Supervisor FastAPI 应用。
 
@@ -401,6 +407,7 @@ def create_app(
         start_processes: 应用启动时是否自动拉起子进程（测试时可关闭）。
         worker_client: Worker 内部 API 客户端；省略时按配置端口创建。
         agent_client: Agent 内部 API 客户端；省略时按配置端口创建。
+        intel_client: Intel 内部 API 客户端；省略时按配置端口创建。
 
     Returns:
         配置好 HTTP 与 WebSocket 路由的 FastAPI 应用。
@@ -409,6 +416,7 @@ def create_app(
     catalog = ServiceCatalog(settings)
     worker = worker_client or InternalApiClient(catalog.url_for("worker"), token)
     agent = agent_client or InternalApiClient(catalog.url_for("agent"), token)
+    intel = intel_client or InternalApiClient(catalog.url_for("intel"), token)
     hub = EventHub()
     market_relay = MarketRelay(catalog.ws_url_for("worker", "/ws/market"), token)
     manager.set_listener(hub.publish)
@@ -435,7 +443,7 @@ def create_app(
             # 应用关闭：停止所有子进程，避免残留。
             await market_relay.stop()
             await manager.stop_all()
-            for client in {id(worker): worker, id(agent): agent}.values():
+            for client in {id(worker): worker, id(agent): agent, id(intel): intel}.values():
                 close = getattr(client, "aclose", None)
                 if close is not None:
                     await close()
@@ -1348,7 +1356,7 @@ def create_app(
         models = {item.model_id: item for item in await _ai_model_repository().list()}
         providers = {item.provider_id: item.name for item in await _ai_provider_repository().list()}
         payload: list[dict[str, Any]] = []
-        for task, label in AI_TASKS:
+        for task, label in get_ai_tasks():
             model = models.get(bindings.get(task, ""))
             payload.append(
                 {
@@ -1754,6 +1762,233 @@ def create_app(
 
         app.state.shutdown_task = asyncio.create_task(_shutdown())
         return {"status": "shutting_down"}
+
+    @app.get("/api/agent/prompts", dependencies=[Depends(require_token)])
+    async def list_agent_prompts() -> list[dict[str, Any]]:
+        """列出全部内置提示词片段及用户自定义覆盖状态。"""
+        base_registry = PromptRegistry()
+        merged_registry = PromptRegistry()
+        prompt_repo = PromptRepository(get_sessionmaker())
+        overrides = await prompt_repo.list_overrides()
+        merged_registry.apply_overrides(overrides)
+        override_map = {item["key"]: item for item in overrides}
+        result: list[dict[str, Any]] = []
+        for base in base_registry.all_sections():
+            cur = merged_registry.get(base.key)
+            ov = override_map.get(base.key)
+            result.append(
+                {
+                    "key": base.key,
+                    "title": base.title or base.key,
+                    "description": base.description,
+                    "target": base.target,
+                    "kind": base.kind.value,
+                    "order": base.order,
+                    "when": base.when,
+                    "locked": base.locked,
+                    "editable_mode": base.editable_mode.value,
+                    "required_vars": list(base.required_vars),
+                    "version": cur.version,
+                    "customized": cur.customized,
+                    "mode": str(ov["mode"]) if ov else base.editable_mode.value,
+                    "content": cur.template,
+                    "default_content": base.template,
+                }
+            )
+        return result
+
+    @app.put("/api/agent/prompts/{key}", dependencies=[Depends(require_token)])
+    async def save_agent_prompt(
+        key: str, body: dict[str, Any] = Body(default_factory=dict)
+    ) -> dict[str, Any]:
+        """校验并保存用户自定义提示词覆盖。"""
+        content = str(body.get("content") or "")
+        mode = str(body.get("mode") or "replace")
+        registry = PromptRegistry()
+        try:
+            updated = registry.apply_override(key, content, mode=mode)
+        except PromptValidationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        prompt_repo = PromptRepository(get_sessionmaker())
+        saved = await prompt_repo.upsert_override(key, content, mode=mode)
+        await _reload_agent()
+        return {**saved, "rendered_content": updated.template}
+
+    @app.delete("/api/agent/prompts/{key}", dependencies=[Depends(require_token)])
+    async def reset_agent_prompt(key: str) -> dict[str, Any]:
+        """删除用户自定义覆盖，恢复内置默认提示词。"""
+        prompt_repo = PromptRepository(get_sessionmaker())
+        deleted = await prompt_repo.delete_override(key)
+        await _reload_agent()
+        return {"key": key, "reset": deleted}
+
+    @app.post("/api/agent/prompts/preview", dependencies=[Depends(require_token)])
+    async def preview_agent_prompts(body: dict[str, Any] = Body(default_factory=dict)) -> dict[str, Any]:
+        """按指定场景预览组合后的完整提示词。"""
+        target = str(body.get("target") or "agent.decision")
+        reason = str(body.get("reason") or "scheduled")
+        trade_mode = str(body.get("trade_mode") or "AUTO")
+        present = [str(s) for s in (body.get("present_sections") or [])]
+        registry = PromptRegistry()
+        prompt_repo = PromptRepository(get_sessionmaker())
+        registry.apply_overrides(await prompt_repo.list_overrides())
+        composed = PromptComposer(registry).compose(
+            target,
+            reason=reason,
+            trade_mode=trade_mode,
+            present_sections=present,
+            variables={"tool_specs": "[]", "items_block": "(示例)", "context_block": "(示例)"},
+        )
+        return {
+            "content": composed.content,
+            "prompt_hash": composed.prompt_hash,
+            "versions": list(composed.versions),
+        }
+
+    @app.get("/api/agent/tools", dependencies=[Depends(require_token)])
+    async def list_agent_tools() -> dict[str, Any]:
+        """汇总各后台服务动态上报的工具目录。"""
+        items: list[dict[str, Any]] = []
+        services: dict[str, str] = {}
+        for svc_name, client in (("worker", worker), ("intel", intel)):
+            try:
+                data = await _forward(client, "GET", "/api/tools")
+                tools = data.get("tools") or []
+                for t in tools:
+                    if isinstance(t, dict):
+                        items.append({**t, "service": svc_name})
+                services[svc_name] = "online"
+            except HTTPException:
+                services[svc_name] = "offline"
+        return {"services": services, "tools": items}
+
+    @app.get("/api/intel/sources", dependencies=[Depends(require_token)])
+    async def list_intel_sources() -> list[dict[str, Any]]:
+        """列出舆情数据源配置（API Key 仅返回脱敏掩码）。"""
+        repo = SentimentSourceRepository(get_sessionmaker(), secret_box=SecretBox.from_settings())
+        await repo.ensure_defaults()
+        items = await repo.list_sources(decrypt=False)
+        return [
+            {
+                "source_id": s.source_id,
+                "provider": s.provider,
+                "kind": s.kind,
+                "enabled": s.enabled,
+                "interval_seconds": s.interval_seconds,
+                "api_key_hint": s.api_key_hint,
+                "options": s.options,
+                "monthly_budget": s.monthly_budget,
+                "daily_budget": s.daily_budget,
+                "retention_raw_days": s.retention_raw_days,
+                "retention_summary_days": s.retention_summary_days,
+            }
+            for s in items
+        ]
+
+    @app.put("/api/intel/sources/{source_id}", dependencies=[Depends(require_token)])
+    async def save_intel_source(
+        source_id: str, body: dict[str, Any] = Body(default_factory=dict)
+    ) -> dict[str, Any]:
+        """更新舆情数据源配置并通知 Intel Worker 重载。"""
+        repo = SentimentSourceRepository(get_sessionmaker(), secret_box=SecretBox.from_settings())
+        updated = await repo.upsert_source(
+            source_id,
+            provider=str(body.get("provider") or "rss"),
+            kind=str(body.get("kind") or "news"),
+            enabled=bool(body.get("enabled", True)),
+            interval_seconds=int(body.get("interval_seconds", 120)),
+            api_key=body.get("api_key") if "api_key" in body else None,
+            options=body.get("options") if isinstance(body.get("options"), dict) else None,
+            monthly_budget=int(body.get("monthly_budget", 0)),
+            daily_budget=int(body.get("daily_budget", 0)),
+            retention_raw_days=int(body.get("retention_raw_days", 3)),
+            retention_summary_days=int(body.get("retention_summary_days", 30)),
+        )
+        with contextlib.suppress(Exception):
+            await _forward(intel, "POST", "/api/reload")
+        return {
+            "source_id": updated.source_id,
+            "provider": updated.provider,
+            "kind": updated.kind,
+            "enabled": updated.enabled,
+            "interval_seconds": updated.interval_seconds,
+            "api_key_hint": updated.api_key_hint,
+            "options": updated.options,
+            "monthly_budget": updated.monthly_budget,
+            "daily_budget": updated.daily_budget,
+            "retention_raw_days": updated.retention_raw_days,
+            "retention_summary_days": updated.retention_summary_days,
+        }
+
+    @app.get("/api/intel/snapshot", dependencies=[Depends(require_token)])
+    async def intel_snapshot(symbols: str = Query(default="BTC-USDT")) -> dict[str, Any]:
+        """转发查询舆情快照；Intel 未启用时优雅降级返回空结果。"""
+        try:
+            res = await _forward(intel, "GET", "/api/snapshot", params={"symbols": symbols})
+            return {"available": True, **res} if isinstance(res, dict) else {"available": False, "items": {}}
+        except HTTPException:
+            return {"available": False, "items": {}}
+
+    @app.get("/api/intel/news", dependencies=[Depends(require_token)])
+    async def intel_news(
+        symbol: str | None = Query(default=None),
+        since_hours: int = Query(default=24, ge=1, le=720),
+        min_importance: int = Query(default=0, ge=0, le=5),
+        limit: int = Query(default=30, ge=1, le=100),
+    ) -> dict[str, Any]:
+        """转发查询轻量新闻摘要列表。"""
+        params: dict[str, Any] = {
+            "since_hours": since_hours,
+            "min_importance": min_importance,
+            "limit": limit,
+        }
+        if symbol:
+            params["symbol"] = symbol
+        try:
+            res = await _forward(intel, "GET", "/api/news", params=params)
+            return {"available": True, **res} if isinstance(res, dict) else {"available": False, "items": []}
+        except HTTPException:
+            return {"available": False, "items": []}
+
+    @app.get("/api/intel/news/{item_id}", dependencies=[Depends(require_token)])
+    async def intel_news_detail(item_id: str) -> dict[str, Any]:
+        """转发查询单条新闻详情。"""
+        try:
+            res = await _forward(intel, "GET", f"/api/news/{item_id}")
+            return dict(res) if isinstance(res, dict) else {"error": "invalid_response"}
+        except HTTPException as exc:
+            return {"error": exc.detail}
+
+    @app.get("/api/intel/history", dependencies=[Depends(require_token)])
+    async def intel_history(
+        symbol: str = Query(default="MARKET"),
+        metric: str = Query(default="fng"),
+        window: str = Query(default="7d"),
+    ) -> dict[str, Any]:
+        """转发查询情绪指标序列。"""
+        try:
+            res = await _forward(
+                intel,
+                "GET",
+                "/api/history",
+                params={"symbol": symbol, "metric": metric, "window": window},
+            )
+            return {"available": True, **res} if isinstance(res, dict) else {"available": False, "items": []}
+        except HTTPException:
+            return {"available": False, "items": []}
+
+    @app.get("/api/market/derivatives", dependencies=[Depends(require_token)])
+    async def market_derivatives(
+        symbol: str = Query(default="BTC-USDT"),
+        metric: str | None = Query(default=None),
+        limit: int = Query(default=200, ge=1, le=2000),
+    ) -> dict[str, Any]:
+        """转发查询 Worker 采集的 HTX 衍生品情绪指标与历史曲线。"""
+        params: dict[str, Any] = {"symbol": symbol, "limit": limit}
+        if metric:
+            params["metric"] = metric
+        res = await _forward(worker, "GET", "/api/market/derivatives", params=params)
+        return dict(res) if isinstance(res, dict) else {}
 
     @app.websocket("/ws/status")
     async def websocket_status(
