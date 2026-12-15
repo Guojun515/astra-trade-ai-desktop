@@ -2588,3 +2588,31 @@ async def test_agent_cycle_rejects_decision_for_unrelated_symbol(
     assert btc_result.stage == "symbol_rejected"
     assert "ETH-USDT" in btc_result.error
     assert backend.created == []
+
+
+async def test_agent_cycle_continues_monitoring_unconfigured_active_symbols(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """取消币种监控后，仍在运行的策略或未平仓持仓仍会继续监控，但不允许新开仓。"""
+    backend = SplitBackend()
+    backend.strategies = [
+        {"strategy_id": "str_eth", "symbol": "ETH-USDT", "status": "running"}
+    ]
+    backend.position_items = [{"symbol": "SOL-USDT", "volume": "1", "notional": "100"}]
+    workflow = RecordingHoldWorkflow()
+    service = AgentService(
+        AgentRepository(session_factory), backend, workflow  # type: ignore[arg-type]
+    )
+
+    result = await service.run_cycle(["BTC-USDT"])
+
+    assert [item.symbol for item in result.results] == ["ETH-USDT", "SOL-USDT", "BTC-USDT"]
+    ctx_by_symbol = {ctx.symbols[0]: ctx for ctx in workflow.contexts}
+    # 已移出监控配置的 ETH/SOL 仅允许管理/平仓/观望，不允许新开仓。
+    assert "open_direct" not in ctx_by_symbol["ETH-USDT"].allowed_actions
+    assert "create_grid" not in ctx_by_symbol["ETH-USDT"].allowed_actions
+    assert "close_position" in ctx_by_symbol["ETH-USDT"].allowed_actions
+    assert "open_direct" not in ctx_by_symbol["SOL-USDT"].allowed_actions
+    # 仍在配置内的 BTC-USDT 允许新开仓。
+    assert "open_direct" in ctx_by_symbol["BTC-USDT"].allowed_actions
+    assert "create_grid" in ctx_by_symbol["BTC-USDT"].allowed_actions

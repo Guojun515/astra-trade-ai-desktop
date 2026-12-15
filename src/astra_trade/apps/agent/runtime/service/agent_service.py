@@ -134,6 +134,7 @@ class AgentService(ContextBuilderMixin, DecisionExecutorMixin, ReverseProbeMixin
                     trade_mode=trade_mode,
                     account_scope=account_scope,
                     trigger=sub_trigger,
+                    allow_open=target_symbol in configured,
                 )
             )
         return self._aggregate_results(results)
@@ -157,7 +158,11 @@ class AgentService(ContextBuilderMixin, DecisionExecutorMixin, ReverseProbeMixin
             if self._has_nonzero_position(item)
         }
         monitored = active_symbols | position_symbols
-        mandatory = [symbol for symbol in configured if symbol in monitored]
+        # 已在运行的策略或持仓即使被移出监控配置，仍必须继续监控直到平仓/停止，
+        # 避免策略成为「无人看管」状态。
+        mandatory = [symbol for symbol in configured if symbol in monitored] + sorted(
+            symbol for symbol in monitored if symbol and symbol not in configured
+        )
         scan_pool = [symbol for symbol in configured if symbol not in mandatory]
         scan_target = self._pick_scan_target(scan_pool, trigger)
         targets: list[tuple[str, str]] = [(symbol, "monitor") for symbol in mandatory]
@@ -264,6 +269,7 @@ class AgentService(ContextBuilderMixin, DecisionExecutorMixin, ReverseProbeMixin
         trade_mode: AgentTradeMode,
         account_scope: Mapping[str, Any] | None,
         trigger: Mapping[str, object] | None,
+        allow_open: bool = True,
     ) -> AgentRunResult:
         """对单个目标币种执行完整决策闭环，每个目标独立一条 execution 记录。"""
         self._account_scope = dict(account_scope or {})
@@ -283,6 +289,7 @@ class AgentService(ContextBuilderMixin, DecisionExecutorMixin, ReverseProbeMixin
                 trade_mode,
                 trigger=trigger,
                 target=target_symbol,
+                allow_open=allow_open,
             )
             result = await self._workflow.run(context)
         except Exception as exc:
@@ -341,7 +348,7 @@ class AgentService(ContextBuilderMixin, DecisionExecutorMixin, ReverseProbeMixin
         else:
             executed, error, strategy_id, stage = await self._execute_decision(
                 result.decision,
-                [target_symbol],
+                [target_symbol] if allow_open else [],
                 trade_mode=trade_mode,
                 execution_id=execution_id,
                 decision_id=decision_id,

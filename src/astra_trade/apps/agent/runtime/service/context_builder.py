@@ -26,6 +26,7 @@ class ContextBuilderMixin:
         *,
         trigger: Mapping[str, object] | None = None,
         target: str | None = None,
+        allow_open: bool = True,
     ) -> AgentContext:
         """构建只读上下文，不包含任何密钥。
 
@@ -35,6 +36,8 @@ class ContextBuilderMixin:
             trigger: 触发来源元信息（原因、事件 ID、触发币种等）。
             target: 单币种子运行目标。提供时只向模型暴露该币种的行情、持仓与策略，
                 但风控总名义额度仍按账户全部持仓计算。
+            allow_open: 是否允许新开仓；已移出监控配置但仍有活跃策略/持仓的币种
+                设为 False，仅保留监控与管理动作。
         """
         wanted = str(target or "").strip().upper()
         context_symbols = [wanted] if wanted else list(symbols)
@@ -86,9 +89,9 @@ class ContextBuilderMixin:
             AgentAction.STOP_STRATEGY.value,
             AgentAction.EARLY_EXIT.value,
         ]
-        if trade_mode in {AgentTradeMode.DIRECT, AgentTradeMode.AUTO}:
+        if allow_open and trade_mode in {AgentTradeMode.DIRECT, AgentTradeMode.AUTO}:
             allowed_actions.append(AgentAction.OPEN_DIRECT.value)
-        if trade_mode in {AgentTradeMode.GRID, AgentTradeMode.AUTO}:
+        if allow_open and trade_mode in {AgentTradeMode.GRID, AgentTradeMode.AUTO}:
             allowed_actions.append(AgentAction.CREATE_GRID.value)
         collector = getattr(self, "_section_collector", None)
         sections = await collector(context_symbols) if collector is not None else {}

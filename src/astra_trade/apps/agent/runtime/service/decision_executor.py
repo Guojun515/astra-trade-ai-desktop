@@ -214,22 +214,24 @@ class DecisionExecutorMixin:
                         **({"early": True} if early else {}),
                     }
                 )
-                try:
-                    await self._maybe_reverse_probe(
-                        probe_decision,
-                        closed_side=closed_side,
-                        trade_mode=trade_mode,
-                        execution_id=execution_id,
-                    )
-                except Exception as exc:
-                    # 反向研判是平仓后的附加动作：审计或后端的任何意外都只记录，
-                    # 不得把已经完成的平仓改写成失败。
-                    logger.exception(
-                        "agent.reverse_probe_unexpected",
-                        symbol=target_symbol,
-                        execution_id=execution_id,
-                        error=str(exc),
-                    )
+                allowed_open = {str(item).strip().upper() for item in symbols}
+                if str(target_symbol).strip().upper() in allowed_open:
+                    try:
+                        await self._maybe_reverse_probe(
+                            probe_decision,
+                            closed_side=closed_side,
+                            trade_mode=trade_mode,
+                            execution_id=execution_id,
+                        )
+                    except Exception as exc:
+                        # 反向研判是平仓后的附加动作：审计或后端的任何意外都只记录，
+                        # 不得把已经完成的平仓改写成失败。
+                        logger.exception(
+                            "agent.reverse_probe_unexpected",
+                            symbol=target_symbol,
+                            execution_id=execution_id,
+                            error=str(exc),
+                        )
                 return True, "", None, "monitoring"
         except Exception as exc:
             logger.exception("agent.execute_failed", action=decision.action.value)
