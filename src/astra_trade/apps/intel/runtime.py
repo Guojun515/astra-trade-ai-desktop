@@ -360,7 +360,7 @@ class IntelRuntime:
         self,
         *,
         symbol: str | None = None,
-        since_hours: int = 24,
+        since_hours: int = 6,
         min_importance: int = 0,
         lang: str | None = None,
         limit: int = 20,
@@ -387,7 +387,7 @@ class IntelRuntime:
         self,
         query: str,
         *,
-        since_hours: int = 24,
+        since_hours: int = 6,
         limit: int = 10,
     ) -> dict[str, Any]:
         """按需调用已启用的免费实时搜索（Tavily 优先，其次 Exa）。"""

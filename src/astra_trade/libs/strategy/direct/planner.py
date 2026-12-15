@@ -5,6 +5,7 @@ from __future__ import annotations
 from decimal import ROUND_DOWN, ROUND_UP, Decimal
 
 from astra_trade.libs.common.money import clean_decimal, money_text
+from astra_trade.libs.domain.risk import TakeProfitMode
 from astra_trade.libs.domain.strategy import (
     DirectConfig,
     StrategyValidationError,
@@ -32,6 +33,7 @@ def build_direct_plan(
     atr_multiplier: Decimal,
     atr_timeframe: str = "1h",
     atr_period: int = 14,
+    take_profit_atr_multiplier: Decimal | None = None,
 ) -> TradePlan:
     """根据 DIRECT 配置、当前价格与 ATR 生成交易计划。
 
@@ -44,6 +46,7 @@ def build_direct_plan(
         atr_multiplier: ATR 倍数。
         atr_timeframe: ATR 周期。
         atr_period: ATR 计算周期。
+        take_profit_atr_multiplier: AGENT 模式下默认的 ATR 止盈倍数；为空时不设上限。
 
     Returns:
         包含数量、止损价与名义金额的交易计划。
@@ -82,12 +85,22 @@ def build_direct_plan(
     if position_side == "short" and stop <= entry_price:
         raise StrategyValidationError("空单止损价必须高于开仓价")
 
-    take_profit: Decimal | None = None
+    tp_distance: Decimal | None = None
     if config.take_profit_distance is not None:
+        tp_distance = config.take_profit_distance
+    elif (
+        config.take_profit_mode is TakeProfitMode.AGENT
+        and take_profit_atr_multiplier is not None
+        and take_profit_atr_multiplier > 0
+    ):
+        tp_distance = atr * take_profit_atr_multiplier
+
+    take_profit: Decimal | None = None
+    if tp_distance is not None:
         take_profit = _round_price(
             take_profit_price(
                 entry_price=entry_price,
-                distance=config.take_profit_distance,
+                distance=tp_distance,
                 position_side=position_side,
             ),
             config.price_tick,

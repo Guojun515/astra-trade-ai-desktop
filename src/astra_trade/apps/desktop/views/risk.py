@@ -220,7 +220,7 @@ class RiskPage(BasePage):
         atr.add(Field("ATR 倍数", _expanding(self.atr_multiplier), width=0, parent=self.stop_panel))
         self.stop_panel.add_widget(atr)
 
-        take_profit = FieldGrid(columns=2, parent=self.stop_panel)
+        take_profit = FieldGrid(columns=3, parent=self.stop_panel)
         self.take_profit_mode = ComboBox(self.stop_panel)
         fill_mapping(self.take_profit_mode, RISK_TAKE_PROFIT_MODE)
         self.take_profit = self._amount_box(minimum=0.0)
@@ -228,6 +228,13 @@ class RiskPage(BasePage):
         self.take_profit_field = Field(
             "固定止盈距离", _expanding(self.take_profit), width=0, parent=self.stop_panel
         )
+        self.take_profit_atr_multiplier = QDoubleSpinBox(self.stop_panel)
+        self.take_profit_atr_multiplier.setRange(0.0, 50.0)
+        self.take_profit_atr_multiplier.setDecimals(2)
+        self.take_profit_atr_multiplier.setSingleStep(0.5)
+        self.take_profit_atr_multiplier.setValue(4.0)
+        self.take_profit_atr_multiplier.setSpecialValueText("不设上限")
+        self.take_profit_atr_multiplier.setSuffix(" ×ATR")
         take_profit.add(
             Field(
                 "止盈模式",
@@ -238,8 +245,57 @@ class RiskPage(BasePage):
             )
         )
         take_profit.add(self.take_profit_field)
+        take_profit.add(
+            Field(
+                "上限止盈",
+                _expanding(self.take_profit_atr_multiplier),
+                hint="AGENT 模式默认兜底止盈倍数（0=不设上限）",
+                width=0,
+                parent=self.stop_panel,
+            )
+        )
         self.stop_panel.add_widget(take_profit)
         self.take_profit_mode.currentIndexChanged.connect(self._sync_take_profit)
+
+        self.trailing_stop_enabled = ToggleSwitch(tokens, self.stop_panel)
+        self.trailing_stop_enabled.setChecked(True)
+        self.stop_panel.add_widget(
+            SwitchRow(
+                "保本与移动追踪止损",
+                "浮盈达到触发倍数后自动上移/下移至保本位，并随盈利方向按 ATR 回撤追踪锁利。",
+                self.trailing_stop_enabled,
+                parent=self.stop_panel,
+            )
+        )
+        trailing = FieldGrid(columns=3, parent=self.stop_panel)
+        self.breakeven_trigger_atr = QDoubleSpinBox(self.stop_panel)
+        self.breakeven_trigger_atr.setRange(0.1, 20)
+        self.breakeven_trigger_atr.setDecimals(2)
+        self.breakeven_trigger_atr.setSingleStep(0.1)
+        self.breakeven_trigger_atr.setValue(1.0)
+        self.breakeven_trigger_atr.setSuffix(" ×ATR")
+        self.breakeven_fee_buffer_pct = QDoubleSpinBox(self.stop_panel)
+        self.breakeven_fee_buffer_pct.setRange(0.0, 5.0)
+        self.breakeven_fee_buffer_pct.setDecimals(2)
+        self.breakeven_fee_buffer_pct.setSingleStep(0.05)
+        self.breakeven_fee_buffer_pct.setValue(0.10)
+        self.breakeven_fee_buffer_pct.setSuffix(" %")
+        self.trailing_stop_atr = QDoubleSpinBox(self.stop_panel)
+        self.trailing_stop_atr.setRange(0.1, 20)
+        self.trailing_stop_atr.setDecimals(2)
+        self.trailing_stop_atr.setSingleStep(0.1)
+        self.trailing_stop_atr.setValue(1.0)
+        self.trailing_stop_atr.setSuffix(" ×ATR")
+        trailing.add(
+            Field("保本触发", _expanding(self.breakeven_trigger_atr), width=0, parent=self.stop_panel)
+        )
+        trailing.add(
+            Field("手续费缓冲", _expanding(self.breakeven_fee_buffer_pct), width=0, parent=self.stop_panel)
+        )
+        trailing.add(
+            Field("追踪回撤", _expanding(self.trailing_stop_atr), width=0, parent=self.stop_panel)
+        )
+        self.stop_panel.add_widget(trailing)
 
         top = QHBoxLayout()
         top.setContentsMargins(0, 0, 0, 0)
@@ -351,13 +407,21 @@ class RiskPage(BasePage):
             self.atr_period,
             self.atr_multiplier,
             self.take_profit,
+            self.take_profit_atr_multiplier,
+            self.breakeven_trigger_atr,
+            self.breakeven_fee_buffer_pct,
+            self.trailing_stop_atr,
             self.reverse_min_confidence,
             self.reverse_cooldown_minutes,
         ):
             box.valueChanged.connect(self._mark_dirty)
         for combo in (self.atr_timeframe, self.take_profit_mode):
             combo.currentIndexChanged.connect(self._mark_dirty)
-        for toggle in (self.enable_trading, self.reverse_probe_enabled):
+        for toggle in (
+            self.enable_trading,
+            self.trailing_stop_enabled,
+            self.reverse_probe_enabled,
+        ):
             toggle.toggled.connect(self._mark_dirty)
 
     def _mark_dirty(self, *_args: Any) -> None:
@@ -558,6 +622,23 @@ class RiskPage(BasePage):
             cooldown = config.get("reverse_cooldown_seconds")
             self.reverse_cooldown_minutes.setValue(round(float(cooldown or 0) / 60))
             self.stop_loss_enabled.setChecked(bool(config.get("stop_loss_enabled", True)))
+            self.trailing_stop_enabled.setChecked(bool(config.get("trailing_stop_enabled", True)))
+            trigger_atr = config.get("breakeven_trigger_atr")
+            self.breakeven_trigger_atr.setValue(
+                float(trigger_atr) if trigger_atr not in (None, "") else 1.0
+            )
+            fee_buffer = config.get("breakeven_fee_buffer")
+            self.breakeven_fee_buffer_pct.setValue(
+                (float(fee_buffer) * 100.0) if fee_buffer not in (None, "") else 0.10
+            )
+            trail_atr = config.get("trailing_stop_atr")
+            self.trailing_stop_atr.setValue(
+                float(trail_atr) if trail_atr not in (None, "") else 1.0
+            )
+            tp_atr = config.get("take_profit_atr_multiplier")
+            self.take_profit_atr_multiplier.setValue(
+                float(tp_atr) if tp_atr not in (None, "") else 0.0
+            )
         finally:
             self._applying = False
 
@@ -604,7 +685,16 @@ class RiskPage(BasePage):
                 if current_value(self.take_profit_mode) == "MANUAL"
                 else None
             ),
+            "take_profit_atr_multiplier": (
+                self.take_profit_atr_multiplier.value()
+                if self.take_profit_atr_multiplier.value() > 0
+                else None
+            ),
             "enable_trading": self.enable_trading.isChecked(),
+            "trailing_stop_enabled": self.trailing_stop_enabled.isChecked(),
+            "breakeven_trigger_atr": self.breakeven_trigger_atr.value(),
+            "breakeven_fee_buffer": round(self.breakeven_fee_buffer_pct.value() / 100.0, 6),
+            "trailing_stop_atr": self.trailing_stop_atr.value(),
             "reverse_probe_enabled": self.reverse_probe_enabled.isChecked(),
             "reverse_min_confidence": self.reverse_min_confidence.value(),
             "reverse_cooldown_seconds": int(self.reverse_cooldown_minutes.value() * 60),

@@ -36,6 +36,14 @@ class RiskConfigRow(Base):
     reverse_probe_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
     reverse_min_confidence: Mapped[Decimal] = mapped_column(DECIMAL_TYPE, default=Decimal("0.6"))
     reverse_cooldown_seconds: Mapped[int] = mapped_column(Integer, default=900)
+    # 本地保本与移动追踪止损：开关、保本触发 ATR 倍数、保本手续费缓冲、追踪回撤 ATR 倍数。
+    trailing_stop_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    breakeven_trigger_atr: Mapped[Decimal] = mapped_column(DECIMAL_TYPE, default=Decimal("1.0"))
+    breakeven_fee_buffer: Mapped[Decimal] = mapped_column(DECIMAL_TYPE, default=Decimal("0.001"))
+    trailing_stop_atr: Mapped[Decimal] = mapped_column(DECIMAL_TYPE, default=Decimal("1.0"))
+    take_profit_atr_multiplier: Mapped[Decimal | None] = mapped_column(
+        DECIMAL_TYPE, nullable=True, default=Decimal("4.0")
+    )
     updated_by: Mapped[str] = mapped_column(String(64), default="system")
     created_at_ms: Mapped[int] = mapped_column(BigInteger, default=utc_now_ms)
     updated_at_ms: Mapped[int] = mapped_column(BigInteger, default=utc_now_ms, onupdate=utc_now_ms)

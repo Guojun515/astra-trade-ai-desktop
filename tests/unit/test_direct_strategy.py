@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from astra_trade.apps.worker.backend import WorkerToolBackend
 from astra_trade.libs.common.time import utc_now_ms
-from astra_trade.libs.domain.risk import RiskConfig, RiskRecordType
+from astra_trade.libs.domain.risk import RiskConfig, RiskRecordType, TakeProfitMode
 from astra_trade.libs.domain.strategy import (
     DirectConfig,
     GridConfig,
@@ -1285,3 +1285,36 @@ async def test_direct_close_avoids_idempotency_conflict_across_closes(
     latest = await strategies.get(strategy.strategy_id)
     assert latest is not None
     assert latest.status is StrategyStatus.STOPPED
+
+
+async def test_direct_agent_mode_sets_default_atr_take_profit(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """AGENT 模式下默认按 take_profit_atr_multiplier（4.0×ATR）生成上限止盈价，且 NONE 不生成。"""
+    strategies, _, risk, trading, market = await build_services(session_factory)
+    agent_strategy = StrategyDefinition(
+        strategy_id="str_direct_agent_tp",
+        name="BTC AGENT 止盈",
+        symbol="BTC-USDT",
+        mode=StrategyMode.DIRECT,
+        status=StrategyStatus.DRAFT,
+        direct=DirectConfig(
+            direction="long",
+            amount=Decimal("100"),
+            leverage=2,
+            contract_size=Decimal("1"),
+            price_tick=Decimal("0.01"),
+            take_profit_mode=TakeProfitMode.AGENT,
+        ),
+        created_at_ms=utc_now_ms(),
+        updated_at_ms=utc_now_ms(),
+    )
+    created = await strategies.create(agent_strategy)
+    engine = DirectStrategyEngine(strategies, trading, risk, market)
+    result = await engine.start(created)
+
+    # entry=100, atr=5, take_profit_atr_multiplier=4.0 -> take_profit_price=120.00
+    assert result.plan.take_profit_price == Decimal("120.00")
+    protection = await risk.latest_protection(created.strategy_id)
+    assert protection is not None
+    assert protection.take_profit_price == Decimal("120.00")

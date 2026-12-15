@@ -23,7 +23,7 @@ class IntelToolBackend(Protocol):
         self,
         *,
         symbol: str | None = None,
-        since_hours: int = 24,
+        since_hours: int = 6,
         min_importance: int = 0,
         lang: str | None = None,
         limit: int = 20,
@@ -39,7 +39,7 @@ class IntelToolBackend(Protocol):
         self,
         query: str,
         *,
-        since_hours: int = 24,
+        since_hours: int = 6,
         limit: int = 10,
     ) -> dict[str, Any]:
         """按需调用实时外部搜索（受免费额度月度预算限制）。"""
@@ -62,7 +62,7 @@ def build_intel_tool_registry(backend: IntelToolBackend) -> ToolRegistry:
 
     async def get_news(args: Mapping[str, Any]) -> dict[str, Any]:
         symbol = str(args["symbol"]).strip().upper() if args.get("symbol") else None
-        since_hours = max(1, min(int(args.get("since_hours") or 24), 720))
+        since_hours = max(1, min(int(args.get("since_hours") or 6), 720))
         min_importance = max(0, min(int(args.get("min_importance") or 0), 5))
         lang = str(args["lang"]) if args.get("lang") else None
         limit = max(1, min(int(args.get("limit") or 20), 20))
@@ -84,7 +84,7 @@ def build_intel_tool_registry(backend: IntelToolBackend) -> ToolRegistry:
         query = str(args.get("query") or "").strip()
         if not query:
             return {"error": "缺少搜索关键词 query"}
-        since_hours = max(1, min(int(args.get("since_hours") or 24), 168))
+        since_hours = max(1, min(int(args.get("since_hours") or 6), 168))
         limit = max(1, min(int(args.get("limit") or 10), 10))
         return await backend.search_news(query, since_hours=since_hours, limit=limit)
 

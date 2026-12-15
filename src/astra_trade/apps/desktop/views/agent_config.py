@@ -35,6 +35,7 @@ from astra_trade.apps.desktop.widgets.tag_input import TagInput
 from astra_trade.apps.desktop.widgets.toast import show_toast
 from astra_trade.apps.desktop.widgets.underline_tabs import UnderlineTabs
 from astra_trade.libs.common.symbols import DEFAULT_EXCHANGE_SYMBOLS
+from astra_trade.libs.domain.agent import AgentTradeMode
 from astra_trade.libs.prompts import PromptRegistry
 
 _TAB_NAMES = ("运行与绑定", "提示词与 Skill", "工具与 MCP", "舆情与数据源")
@@ -62,9 +63,9 @@ def _load_default_prompts() -> tuple[tuple[str, str, str, str, str, str], ...]:
 
 _AGENT_PROMPTS: tuple[tuple[str, str, str, str, str, str], ...] = _load_default_prompts()
 _TRADE_MODES = (
-    ("auto", "自动选择"),
-    ("direct", "直接交易"),
-    ("grid", "网格交易"),
+    (AgentTradeMode.AUTO.value, "自动选择"),
+    (AgentTradeMode.DIRECT.value, "直接交易"),
+    (AgentTradeMode.GRID.value, "网格交易"),
 )
 _BUILTIN_TOOLS = (
     ("get_market_data", "读取实时行情快照", "只读"),
@@ -648,7 +649,8 @@ class AgentConfigPage(BasePage):
         self._applying = True
         self.enabled_toggle.setChecked(bool(self._agent_config.get("enabled")))
         self.interval_seconds.setValue(int(self._agent_config.get("interval_seconds") or 300))
-        idx = self.trade_mode.findData(str(self._agent_config.get("trade_mode") or "auto"))
+        trade_mode = AgentTradeMode.normalize(self._agent_config.get("trade_mode")).value
+        idx = self.trade_mode.findData(trade_mode)
         self.trade_mode.setCurrentIndex(max(idx, 0))
         self.max_tool_calls.setValue(int(self._agent_config.get("max_tool_calls") or 8))
         raw_symbols = self._agent_config.get("symbols") or []
@@ -718,7 +720,7 @@ class AgentConfigPage(BasePage):
             **self._agent_config,
             "enabled": self.enabled_toggle.isChecked(),
             "interval_seconds": self.interval_seconds.value(),
-            "trade_mode": str(self.trade_mode.currentData() or "auto"),
+            "trade_mode": str(self.trade_mode.currentData() or AgentTradeMode.AUTO.value),
             "max_tool_calls": self.max_tool_calls.value(),
             "symbols": symbols,
         }

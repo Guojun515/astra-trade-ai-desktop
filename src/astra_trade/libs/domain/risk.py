@@ -96,6 +96,11 @@ class RiskConfig:
     reverse_probe_enabled: bool = False
     reverse_min_confidence: Decimal = Decimal("0.6")
     reverse_cooldown_seconds: int = 900
+    trailing_stop_enabled: bool = True
+    breakeven_trigger_atr: Decimal = Decimal("1.0")
+    breakeven_fee_buffer: Decimal = Decimal("0.001")
+    trailing_stop_atr: Decimal = Decimal("1.0")
+    take_profit_atr_multiplier: Decimal | None = Decimal("4.0")
 
     def __post_init__(self) -> None:
         """校验关键参数范围。
@@ -127,6 +132,14 @@ class RiskConfig:
             raise RiskConfigError("reverse_min_confidence 必须在 0..1 之间")
         if self.reverse_cooldown_seconds < 0:
             raise RiskConfigError("reverse_cooldown_seconds 不能为负数")
+        if self.breakeven_trigger_atr <= 0:
+            raise RiskConfigError("breakeven_trigger_atr 必须大于 0")
+        if self.breakeven_fee_buffer < 0 or self.breakeven_fee_buffer >= Decimal("0.1"):
+            raise RiskConfigError("breakeven_fee_buffer 必须在 0..0.1 之间")
+        if self.trailing_stop_atr <= 0:
+            raise RiskConfigError("trailing_stop_atr 必须大于 0")
+        if self.take_profit_atr_multiplier is not None and self.take_profit_atr_multiplier <= 0:
+            raise RiskConfigError("take_profit_atr_multiplier 必须大于 0")
 
     def with_changes(self, **changes: Any) -> RiskConfig:
         """返回修改后的新配置。
@@ -150,11 +163,17 @@ class RiskConfig:
             "atr_multiplier",
             "take_profit",
             "reverse_min_confidence",
+            "breakeven_trigger_atr",
+            "breakeven_fee_buffer",
+            "trailing_stop_atr",
+            "take_profit_atr_multiplier",
         ):
             if key in changes and changes[key] is not None:
                 changes[key] = to_decimal(changes[key])
         if changes.get("reverse_cooldown_seconds") is not None:
             changes["reverse_cooldown_seconds"] = int(changes["reverse_cooldown_seconds"])
+        if "trailing_stop_enabled" in changes:
+            changes["trailing_stop_enabled"] = _to_bool(changes["trailing_stop_enabled"])
         return replace(self, **changes)
 
     def to_dict(self) -> dict[str, Any]:
@@ -166,6 +185,10 @@ class RiskConfig:
             "atr_multiplier",
             "take_profit",
             "reverse_min_confidence",
+            "breakeven_trigger_atr",
+            "breakeven_fee_buffer",
+            "trailing_stop_atr",
+            "take_profit_atr_multiplier",
         ):
             value = payload[key]
             payload[key] = str(value) if value is not None else None
@@ -197,6 +220,11 @@ class RiskConfig:
             "reverse_probe_enabled",
             "reverse_min_confidence",
             "reverse_cooldown_seconds",
+            "trailing_stop_enabled",
+            "breakeven_trigger_atr",
+            "breakeven_fee_buffer",
+            "trailing_stop_atr",
+            "take_profit_atr_multiplier",
         }
         data = {key: payload[key] for key in allowed if key in payload}
         for key in (
@@ -205,6 +233,10 @@ class RiskConfig:
             "atr_multiplier",
             "take_profit",
             "reverse_min_confidence",
+            "breakeven_trigger_atr",
+            "breakeven_fee_buffer",
+            "trailing_stop_atr",
+            "take_profit_atr_multiplier",
         ):
             if key in data and data[key] is not None:
                 data[key] = to_decimal(data[key])
@@ -212,6 +244,8 @@ class RiskConfig:
             data["take_profit_mode"] = TakeProfitMode(str(data["take_profit_mode"]).upper())
         if "reverse_probe_enabled" in data:
             data["reverse_probe_enabled"] = _to_bool(data["reverse_probe_enabled"])
+        if "trailing_stop_enabled" in data:
+            data["trailing_stop_enabled"] = _to_bool(data["trailing_stop_enabled"])
         if data.get("reverse_cooldown_seconds") is not None:
             data["reverse_cooldown_seconds"] = int(data["reverse_cooldown_seconds"])
         return cls(**data)
@@ -308,6 +342,38 @@ class StopProtection:
         if self.position_side == "short":
             return mark_price <= self.take_profit_price
         return False
+
+    def trailing_stop_candidate(
+        self,
+        mark_price: Decimal,
+        *,
+        breakeven_trigger_atr: Decimal,
+        breakeven_fee_buffer: Decimal,
+        trailing_stop_atr: Decimal,
+    ) -> Decimal | None:
+        """计算保本与移动追踪止损候选价；仅在严格收紧现有止损时返回。
+
+        网格整体止损记录不做保本/移动收紧，避免正常区间震荡被误平。
+        """
+        if self.atr <= 0 or self.entry_price <= 0:
+            return None
+        if "网格" in self.note or "grid" in self.note.lower():
+            return None
+        if self.position_side == "long":
+            if mark_price < self.entry_price + self.atr * breakeven_trigger_atr:
+                return None
+            breakeven_stop = self.entry_price * (Decimal("1") + breakeven_fee_buffer)
+            trailing_stop = mark_price - self.atr * trailing_stop_atr
+            candidate = max(breakeven_stop, trailing_stop)
+            return candidate if candidate > self.stop_loss_price else None
+        if self.position_side == "short":
+            if mark_price > self.entry_price - self.atr * breakeven_trigger_atr:
+                return None
+            breakeven_stop = self.entry_price * (Decimal("1") - breakeven_fee_buffer)
+            trailing_stop = mark_price + self.atr * trailing_stop_atr
+            candidate = min(breakeven_stop, trailing_stop)
+            return candidate if candidate < self.stop_loss_price else None
+        return None
 
 
 # 常见杠杆档位；Agent 上下文只展示这些档位，避免把 1..125 全部写进提示词。

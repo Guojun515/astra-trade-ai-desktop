@@ -126,6 +126,7 @@ class DirectStrategyEngine:
             atr_multiplier=risk_config.atr_multiplier,
             atr_timeframe=risk_config.atr_timeframe,
             atr_period=risk_config.atr_period,
+            take_profit_atr_multiplier=risk_config.take_profit_atr_multiplier,
         )
 
         if decision is not None:

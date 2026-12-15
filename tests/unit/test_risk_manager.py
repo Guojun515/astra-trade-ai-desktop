@@ -627,3 +627,152 @@ async def test_guard_strategy_start_rejects_when_active_strategies_exceed_total_
             strategy_notional=Decimal("600"),
             active_strategies=[active_eth],
         )
+
+
+async def test_stop_loss_monitor_breakeven_and_trailing_long(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """多单浮盈达标后自动移至保本位、随高点追踪锁利、回撤不放宽并在回落触及时平仓。"""
+    repository, risk = await build(
+        session_factory,
+        trailing_stop_enabled=True,
+        breakeven_trigger_atr=Decimal("1.0"),
+        breakeven_fee_buffer=Decimal("0.001"),
+        trailing_stop_atr=Decimal("1.0"),
+    )
+    protection = await risk.create_protection(
+        strategy_id="str_trail_long",
+        symbol="BTC-USDT",
+        position_side="long",
+        entry_price=Decimal("100"),
+        atr=Decimal("2"),
+        atr_multiplier=Decimal("2"),
+        note="direct initial protection",
+    )
+    await risk.confirm_protection(protection.protection_id)
+
+    position = PositionSnapshot(
+        symbol="BTC-USDT",
+        position_side=PositionSide.LONG,
+        margin_mode="cross",
+        volume=Decimal("2"),
+        available=Decimal("2"),
+        entry_price=Decimal("100"),
+        mark_price=Decimal("101"),
+        unrealized_pnl=Decimal("2"),
+        leverage=2,
+    )
+    engine = FakeEngine(position)
+    prices = FakePrices(Decimal("101"))
+    monitor = StopLossMonitor(engine, risk, prices)
+
+    # 1. 未达 1.0 * ATR（102）：止损保持 96，且 check_once 自动同步新建保护。
+    assert await monitor.check_once() == []
+    latest = await risk.latest_protection("str_trail_long")
+    assert latest is not None and latest.stop_loss_price == Decimal("96")
+
+    # 2. 达到 102：触发保本，止损收紧到 100 * 1.001 = 100.1。
+    prices.value = Decimal("102")
+    assert await monitor.check_once() == []
+    latest = await risk.latest_protection("str_trail_long")
+    assert latest is not None
+    assert abs(latest.stop_loss_price - Decimal("100.1")) < Decimal("1e-9")
+
+    # 3. 冲高到 106：移动追踪止损上移至 106 - 2 = 104。
+    prices.value = Decimal("106")
+    assert await monitor.check_once() == []
+    latest = await risk.latest_protection("str_trail_long")
+    assert latest is not None and latest.stop_loss_price == Decimal("104")
+
+    # 4. 小幅回落到 105：止损只收紧不放宽，仍维持 104。
+    prices.value = Decimal("105")
+    assert await monitor.check_once() == []
+    latest = await risk.latest_protection("str_trail_long")
+    assert latest is not None and latest.stop_loss_price == Decimal("104")
+
+    # 5. 跌破 104：本地触发止损平仓并锁定盈利。
+    prices.value = Decimal("104")
+    triggered = await monitor.check_once()
+    assert triggered == [protection.protection_id]
+    assert len(engine.closed) == 1
+    record = await repository.get_record(protection.protection_id)
+    assert record is not None and record["status"] == ProtectionStatus.TRIGGERED.value
+
+
+async def test_stop_loss_monitor_trailing_short_and_skips_grid(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """空单浮盈同样触发保本与下移追踪；网格整体止损记录不做保本收紧。"""
+    _, risk = await build(
+        session_factory,
+        trailing_stop_enabled=True,
+        breakeven_trigger_atr=Decimal("1.0"),
+        breakeven_fee_buffer=Decimal("0.001"),
+        trailing_stop_atr=Decimal("1.0"),
+    )
+    short_prot = await risk.create_protection(
+        strategy_id="str_trail_short",
+        symbol="ETH-USDT",
+        position_side="short",
+        entry_price=Decimal("100"),
+        atr=Decimal("2"),
+        atr_multiplier=Decimal("2"),
+        note="direct initial protection",
+    )
+    await risk.confirm_protection(short_prot.protection_id)
+
+    grid_prot = await risk.create_protection(
+        strategy_id="str_grid_skip",
+        symbol="SOL-USDT",
+        position_side="long",
+        entry_price=Decimal("100"),
+        atr=Decimal("2"),
+        atr_multiplier=Decimal("2"),
+        note="grid overall stop",
+    )
+    await risk.confirm_protection(grid_prot.protection_id, note="网格整体止损（本地监控）")
+
+    class SymbolPrices:
+        async def price(self, symbol: str) -> Decimal:
+            return Decimal("95") if symbol == "ETH-USDT" else Decimal("105")
+
+    engine = FakeEngine(
+        PositionSnapshot(
+            symbol="ETH-USDT",
+            position_side=PositionSide.SHORT,
+            margin_mode="cross",
+            volume=Decimal("1"),
+            available=Decimal("1"),
+            entry_price=Decimal("100"),
+            mark_price=Decimal("95"),
+            unrealized_pnl=Decimal("5"),
+            leverage=2,
+        )
+    )
+    monitor = StopLossMonitor(engine, risk, SymbolPrices())
+    assert await monitor.check_once() == []
+
+    latest_short = await risk.latest_protection("str_trail_short")
+    assert latest_short is not None and latest_short.stop_loss_price == Decimal("97")
+
+    latest_grid = await risk.latest_protection("str_grid_skip")
+    assert latest_grid is not None and latest_grid.stop_loss_price == Decimal("96")
+
+
+async def test_risk_config_trailing_stop_roundtrip(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """保本与移动追踪止损配置可正确持久化并读取。"""
+    repository, _ = await build(
+        session_factory,
+        trailing_stop_enabled=False,
+        breakeven_trigger_atr=Decimal("1.5"),
+        breakeven_fee_buffer=Decimal("0.002"),
+        trailing_stop_atr=Decimal("0.8"),
+    )
+    loaded = await repository.get_config()
+    assert loaded.trailing_stop_enabled is False
+    assert abs(loaded.breakeven_trigger_atr - Decimal("1.5")) < Decimal("1e-9")
+    assert abs(loaded.breakeven_fee_buffer - Decimal("0.002")) < Decimal("1e-9")
+    assert abs(loaded.trailing_stop_atr - Decimal("0.8")) < Decimal("1e-9")
+    assert abs((loaded.take_profit_atr_multiplier or Decimal("0")) - Decimal("4.0")) < Decimal("1e-9")

@@ -293,3 +293,70 @@ def test_agent_config_fetch_apply_and_prompt_titles() -> None:
     for item in page._prompt_items.values():
         assert item.title_label.wordWrap() is True
     page.close()
+
+
+@pytest.mark.skipif(
+    importlib.util.find_spec("PySide6") is None,
+    reason="未安装 PySide6（uv sync --extra ui）",
+)
+def test_agent_config_trade_mode_applies_uppercase_and_lowercase() -> None:
+    """AgentConfigPage 正确回填后端大写 trade_mode（DIRECT/GRID/AUTO）并保持选中项一致。"""
+    from PySide6.QtWidgets import QApplication
+
+    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
+    from astra_trade.apps.desktop.views.agent_config import AgentConfigPage
+
+    QApplication.instance() or QApplication([])
+    page = AgentConfigPage(DesktopContext())
+    for raw_mode, expected in (("DIRECT", "DIRECT"), ("GRID", "GRID"), ("direct", "DIRECT"), ("AUTO", "AUTO")):
+        page.apply_data(
+            {
+                "agent_config": {
+                    "enabled": True,
+                    "interval_seconds": 180,
+                    "trade_mode": raw_mode,
+                    "max_tool_calls": 20,
+                    "symbols": ["BTC-USDT"],
+                },
+                "tasks": [],
+                "models": [],
+                "exchanges": [{"exchange_id": 1, "is_default": True, "symbols": ["BTC-USDT"]}],
+                "intel_sources": [],
+                "prompts": [],
+            }
+        )
+        assert page.trade_mode.currentData() == expected
+    page.close()
+
+
+@pytest.mark.skipif(
+    importlib.util.find_spec("PySide6") is None,
+    reason="未安装 PySide6（uv sync --extra ui）",
+)
+def test_risk_page_constructs_and_applies_trailing_and_atr_tp() -> None:
+    """RiskPage 可正常实例化并回填保本移动止损与 AGENT 上限止盈字段。"""
+    from PySide6.QtWidgets import QApplication
+
+    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
+    from astra_trade.apps.desktop.views.risk import RiskPage
+
+    QApplication.instance() or QApplication([])
+    page = RiskPage(DesktopContext())
+    page._apply_config(
+        {
+            "max_leverage": 10,
+            "max_position_amount": "1000",
+            "max_total_position_amount": "5000",
+            "trailing_stop_enabled": True,
+            "breakeven_trigger_atr": "1.2",
+            "breakeven_fee_buffer": "0.0015",
+            "trailing_stop_atr": "0.8",
+            "take_profit_atr_multiplier": "4.5",
+        }
+    )
+    assert page.trailing_stop_enabled.isChecked() is True
+    assert page.breakeven_trigger_atr.value() == pytest.approx(1.2)
+    assert page.breakeven_fee_buffer_pct.value() == pytest.approx(0.15)
+    assert page.trailing_stop_atr.value() == pytest.approx(0.8)
+    assert page.take_profit_atr_multiplier.value() == pytest.approx(4.5)
+    page.close()

@@ -18,7 +18,9 @@ from astra_trade.libs.domain.sentiment import label_from_score
 from astra_trade.libs.storage.intel.repositories import IntelRepository
 from astra_trade.libs.storage.repositories.derivative import DerivativeRepository
 
-_HALF_LIFE_HOURS = 6.0
+_HALF_LIFE_HOURS = 1.5
+_NEWS_WINDOW_MS = 6 * 3_600_000
+_TOP_EVENT_WINDOW_MS = 4 * 3_600_000
 
 
 def news_time_decay_weight(age_hours: float, *, half_life_hours: float = _HALF_LIFE_HOURS) -> float:
@@ -52,12 +54,13 @@ class SentimentAggregator:
     ) -> dict[str, Any]:
         """聚合指定币种当前态势快照并写入 ``intel.db``。"""
         ts = now_ms if now_ms is not None else utc_now_ms()
-        since_24h = ts - 86_400_000
+        since_window = ts - _NEWS_WINDOW_MS
+        top_since_window = ts - _TOP_EVENT_WINDOW_MS
 
-        # 1. 新闻情绪分（按重要度 × 时间半衰期加权平均）。
+        # 1. 新闻情绪分（最近 6 小时内按重要度 × 1.5 小时半衰期加权平均）。
         news_items = await self._intel.list_news(
             symbol=symbol,
-            since_ms=since_24h,
+            since_ms=since_window,
             min_importance=1,
             limit=30,
         )
@@ -65,7 +68,7 @@ class SentimentAggregator:
         if len(news_items) < 3:
             macro_items = await self._intel.list_news(
                 symbol=None,
-                since_ms=since_24h,
+                since_ms=since_window,
                 min_importance=3,
                 limit=10,
             )
@@ -76,8 +79,13 @@ class SentimentAggregator:
                     seen_ids.add(item["item_id"])
 
         news_score = _weighted_news_score(news_items, now_ms=ts)
+        recent_events = [
+            item
+            for item in news_items
+            if int(item.get("published_at_ms") or 0) >= top_since_window
+        ]
         top_events = sorted(
-            news_items,
+            recent_events,
             key=lambda x: (int(x.get("importance", 1)), int(x.get("published_at_ms", 0))),
             reverse=True,
         )[:3]
@@ -102,12 +110,17 @@ class SentimentAggregator:
             )
         deriv_score = _derivatives_sentiment_score(deriv_summary)
 
-        # 4. 加权合成综合分（新闻 0.45 + 衍生品 0.35 + F&G 0.20）。
-        composite = (
-            news_score * Decimal("0.45")
-            + deriv_score * Decimal("0.35")
-            + fng_score * Decimal("0.20")
-        )
+        # 4. 加权合成综合分（有新闻：衍生品 0.50 + 新闻 0.30 + F&G 0.20；无新闻时按比例归一化）。
+        if news_items:
+            composite = (
+                news_score * Decimal("0.30")
+                + deriv_score * Decimal("0.50")
+                + fng_score * Decimal("0.20")
+            )
+        else:
+            composite = (
+                deriv_score * Decimal("0.50") + fng_score * Decimal("0.20")
+            ) / Decimal("0.70")
         composite = max(Decimal("-1"), min(Decimal("1"), composite)).quantize(Decimal("0.0001"))
         label = label_from_score(composite)
 

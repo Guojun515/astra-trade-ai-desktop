@@ -64,6 +64,29 @@ def _to_config(row: RiskConfigRow) -> RiskConfig:
             else Decimal("0.6")
         ),
         reverse_cooldown_seconds=int(row.reverse_cooldown_seconds or 0),
+        trailing_stop_enabled=(
+            True if row.trailing_stop_enabled is None else bool(row.trailing_stop_enabled)
+        ),
+        breakeven_trigger_atr=(
+            to_decimal(row.breakeven_trigger_atr)
+            if row.breakeven_trigger_atr is not None
+            else Decimal("1.0")
+        ),
+        breakeven_fee_buffer=(
+            to_decimal(row.breakeven_fee_buffer)
+            if row.breakeven_fee_buffer is not None
+            else Decimal("0.001")
+        ),
+        trailing_stop_atr=(
+            to_decimal(row.trailing_stop_atr)
+            if row.trailing_stop_atr is not None
+            else Decimal("1.0")
+        ),
+        take_profit_atr_multiplier=(
+            to_decimal(row.take_profit_atr_multiplier)
+            if row.take_profit_atr_multiplier is not None
+            else None
+        ),
     )
 
 
@@ -141,6 +164,11 @@ class RiskRepository:
             row.reverse_probe_enabled = config.reverse_probe_enabled
             row.reverse_min_confidence = config.reverse_min_confidence
             row.reverse_cooldown_seconds = config.reverse_cooldown_seconds
+            row.trailing_stop_enabled = config.trailing_stop_enabled
+            row.breakeven_trigger_atr = config.breakeven_trigger_atr
+            row.breakeven_fee_buffer = config.breakeven_fee_buffer
+            row.trailing_stop_atr = config.trailing_stop_atr
+            row.take_profit_atr_multiplier = config.take_profit_atr_multiplier
             row.updated_by = updated_by
             row.updated_at_ms = utc_now_ms()
             await session.commit()
