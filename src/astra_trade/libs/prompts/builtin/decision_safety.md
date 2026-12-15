@@ -30,10 +30,10 @@ version: 1
   取两者允许的较小值；示例数字只是格式，不得照抄；
   GRID 预检同样返回 limits.max_margin_by_leverage（各杠杆档位保证金上限），
   可用它交叉校验每格张数是否超限；
-- 做网格前必须先调用 calculate_grid：只传 symbol 即可拿到合约面值 contract_size、
-  价格步长 price_tick、按当前价±N×ATR 的建议区间（lower_price/upper_price）以及
-  suggested_quantity_per_grid（按单策略最大名义仓位与总名义额度反算的每格建议张数），
-  再据此定 create_grid 参数；
+- 做网格前必须先调用 calculate_grid：传入 symbol 与初步 quantity_per_grid（可省略区间上下限），
+  即可拿到合约面值 contract_size、价格步长 price_tick、按当前价±N×ATR 的建议区间（lower_price/upper_price）
+  以及 suggested_quantity_per_grid（按单策略最大名义仓位与总名义额度反算的每格建议张数），
+  再据此核对并确定最终 create_grid 参数；
 - 不确定时输出 action=hold；
 - 不得编造行情、账户或订单数据；
 - 不得输出 API Key、Secret 或任何凭证。

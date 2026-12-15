@@ -28,6 +28,10 @@ class ToolRegistry:
         except KeyError as exc:
             raise ToolError(f"Unknown tool: {name}") from exc
 
+    def definitions(self) -> list[ToolDefinition]:
+        """返回已注册的全部工具定义。"""
+        return list(self._tools.values())
+
     def specs(self, *, write: bool | None = None) -> list[dict[str, Any]]:
         """列出模型可读的工具规格。"""
         return [

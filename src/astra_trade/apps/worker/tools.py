@@ -270,9 +270,8 @@ def build_worker_tool_registry(
         ToolDefinition(
             "calculate_grid",
             "按网格区间计算上下限、格数、间距、每格方向与整体止损，并返回合约面值与价格步长；"
-            "只传 symbol 时返回按当前价 ± N×ATR 的建议区间（band_source=derived）。"
-            "另返回 suggested_quantity_per_grid：按单笔上限与仓位上限反算的每格建议张数，"
-            "可直接作为 create_grid 的 quantity_per_grid。",
+            "未传区间参数（lower_price/upper_price）时返回按当前价 ± N×ATR 的建议区间（band_source=derived）；"
+            "quantity_per_grid 为必填参数，可先传估算张数再按返回的 suggested_quantity_per_grid 校准。",
             calculate_grid,
             schema=_calculate_grid_schema(),
         )

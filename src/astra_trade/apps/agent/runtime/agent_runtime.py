@@ -22,7 +22,7 @@ from astra_trade.apps.agent.runtime.request_queue import (
 )
 from astra_trade.apps.agent.runtime.service import AgentRunResult, AgentService
 from astra_trade.apps.agent.tools import build_tool_registry
-from astra_trade.apps.agent.tools.remote import RemoteToolBackend
+from astra_trade.apps.agent.tools.remote import RemoteIntelBackend, RemoteToolBackend
 from astra_trade.apps.agent.workflow import LangGraphAgentWorkflow
 from astra_trade.libs.common.config import Settings, get_settings
 from astra_trade.libs.common.ipc.health import TOKEN_HEADER
@@ -202,14 +202,29 @@ class AgentRuntime:
         assert self.router is not None  # 上面已赋值，帮助类型检查器缩窄
         self.default_model = default_model
 
-        worker_url = ServiceCatalog(self.settings).url_for("worker")
+        catalog = ServiceCatalog(self.settings)
+        internal_token = os.environ.get("ASTRA_INTERNAL_TOKEN", "")
+        worker_url = catalog.url_for("worker")
         backend = RemoteToolBackend(
             worker_url,
-            os.environ.get("ASTRA_INTERNAL_TOKEN", ""),
+            internal_token,
             timeout_seconds=self.provider.timeout_seconds,
         )
         self._backend = backend
-        registry = build_tool_registry(backend, trade_mode=config.trade_mode)
+        intel_backend = (
+            RemoteIntelBackend(
+                catalog.url_for("intel"),
+                internal_token,
+                timeout_seconds=self.provider.timeout_seconds,
+            )
+            if self.settings.intel_enabled
+            else None
+        )
+        registry = build_tool_registry(
+            backend,
+            trade_mode=config.trade_mode,
+            intel_backend=intel_backend,
+        )
         workflow = LangGraphAgentWorkflow(
             self.router,
             registry,

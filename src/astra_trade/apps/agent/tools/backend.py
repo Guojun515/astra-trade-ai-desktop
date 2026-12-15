@@ -55,6 +55,10 @@ class ToolBackend(Protocol):
         """计算网格参数。"""
         ...
 
+    async def get_derivatives_sentiment(self, symbol: str) -> dict[str, Any]:
+        """获取衍生品情绪指标（资金费率、持仓量、精英多空比及 30 天分位）。"""
+        ...
+
     async def create_strategy(self, params: Mapping[str, Any]) -> dict[str, Any]:
         """创建策略。"""
         ...
