@@ -1,6 +1,7 @@
 """反向研判混入。
 
-提供 AgentService 反向持仓方法。"""
+提供 AgentService 反向持仓方法。
+"""
 
 
 # pyright: reportAttributeAccessIssue=false
@@ -13,11 +14,9 @@ from typing import Any
 
 import structlog
 
-from astra_trade.apps.agent.contracts.context import AgentContext
 from astra_trade.apps.agent.contracts.decision import AgentAction, AgentDecision
 from astra_trade.apps.agent.runtime.limits import (
     _ACTIVE_STRATEGY_STATUSES,
-    _config_with_override,
     _decimal_or_none,
     _reverse_rejection,
     _to_bool,
@@ -30,6 +29,8 @@ logger = structlog.get_logger(__name__)
 
 
 class ReverseProbeMixin:
+    """为 AgentService 提供平仓后反向研判能力。"""
+
     async def _reverse_settings(self) -> dict[str, Any] | None:
         """读取风控里的反向研判配置；未开启或读取失败时返回 None。"""
         loader = getattr(self._backend, "get_risk_config", None)
@@ -148,7 +149,7 @@ class ReverseProbeMixin:
             return
         expected = "short" if closed_side == "long" else "long"
         try:
-            context = await self.build_context([symbol], AgentTradeMode.DIRECT)
+            context = await self.build_context([symbol], AgentTradeMode.DIRECT, target=symbol)
             probe_context = context.model_copy(
                 update={
                     "allowed_actions": [AgentAction.HOLD.value, AgentAction.OPEN_DIRECT.value],

@@ -1,6 +1,7 @@
 """决策执行混入。
 
-提供 AgentService 的决策执行方法。"""
+提供 AgentService 的决策执行方法。
+"""
 
 
 # pyright: reportAttributeAccessIssue=false
@@ -24,15 +25,16 @@ from astra_trade.apps.agent.runtime.limits import (
     _clamp_direct_amount,
     _decimal_or_none,
     _margin_hint,
-    _position_notional,
+    _occupied_by_symbol,
 )
-from astra_trade.libs.common.time import utc_now_ms
 from astra_trade.libs.domain.agent import AgentTradeMode
 
 logger = structlog.get_logger(__name__)
 
 
 class DecisionExecutorMixin:
+    """为 AgentService 提供决策风控收敛与策略执行能力。"""
+
     async def _record_preflight(
         self,
         execution_id: str,
@@ -398,10 +400,10 @@ class DecisionExecutorMixin:
                     exposure_for_margin = max_exposure
                 margin_need = exposure_for_margin / leverage
             scale = min(scale, available / margin_need)
-        if scale >= 1:
-            target = min(requested * scale, _GRID_MAX_QUANTITY)
-        else:
-            target = requested * scale
+        if scale >= 1 and not margin_known:
+            # 账户可用保证金未知时不盲目放大张数，避免因余额不足被预检拒绝。
+            return requested, requested
+        target = min(requested * scale, _GRID_MAX_QUANTITY) if scale >= 1 else requested * scale
         adjusted = target.to_integral_value(rounding=ROUND_DOWN)
         if adjusted == requested:
             return requested, requested
@@ -422,21 +424,23 @@ class DecisionExecutorMixin:
         return requested, adjusted
 
     async def _position_notionals(self, symbol: str) -> tuple[Decimal, Decimal]:
-        """返回 ``(该币种持仓名义, 账户全部持仓名义)``，读取失败按 0 处理。"""
+        """返回 ``(该币种持仓名义, 账户持仓与在运行策略总占用名义)``，读取失败按 0 处理。"""
         try:
             positions = await self._backend.get_position()
         except Exception:
-            return Decimal("0"), Decimal("0")
-        symbol_total = Decimal("0")
-        grand_total = Decimal("0")
-        for item in positions or []:
-            if not isinstance(item, Mapping):
-                continue
-            notional = _position_notional(item)
-            grand_total += notional
-            if str(item.get("symbol") or "").strip().upper() == symbol:
-                symbol_total += notional
-        return symbol_total, grand_total
+            positions = []
+        strategies: list[Any] = []
+        loader = getattr(self._backend, "get_strategies", None)
+        if loader is not None:
+            try:
+                strategies = list(await loader() or [])
+            except Exception:
+                strategies = []
+        pos_by_symbol, _strat_by_symbol, grand_total = _occupied_by_symbol(
+            [dict(item) for item in (positions or []) if isinstance(item, Mapping)],
+            [dict(item) for item in strategies if isinstance(item, Mapping)],
+        )
+        return pos_by_symbol.get(symbol, Decimal("0")), grand_total
 
     def _strategy_params(self, decision: AgentDecision) -> dict[str, object]:
         """把开仓决策转换为 Worker 创建策略参数。"""

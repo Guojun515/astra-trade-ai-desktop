@@ -562,3 +562,68 @@ async def test_stop_loss_monitor_triggers_close(
     record = await repository.get_record(protection.protection_id)
     assert record is not None
     assert record["status"] == ProtectionStatus.TRIGGERED.value
+
+
+async def test_active_strategies_count_toward_total_cap(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """未成交的在运行策略同样占用总名义额度，但同策略内部订单不重复计数。"""
+    _, risk = await build(
+        session_factory,
+        max_position_amount=Decimal("1000"),
+        max_total_position_amount=Decimal("1500"),
+    )
+    active_eth = {
+        "strategy_id": "str_eth",
+        "symbol": "ETH-USDT",
+        "status": "running",
+        "notional": "1000",
+    }
+
+    rejected = await risk.evaluate(
+        open_request(symbol="BTC-USDT", volume=Decimal("6"), notional=Decimal("600")),
+        account=account(available=Decimal("5000")),
+        positions=[],
+        active_strategies=[active_eth],
+    )
+    assert rejected.approved is False
+    assert dict(rejected.checks)["max_total_position_amount"] is False
+
+    own_order = await risk.evaluate(
+        open_request(
+            symbol="ETH-USDT",
+            strategy_id="str_eth",
+            volume=Decimal("4"),
+            notional=Decimal("400"),
+        ),
+        account=account(available=Decimal("5000")),
+        positions=[],
+        active_strategies=[active_eth],
+    )
+    assert own_order.approved is True
+
+
+async def test_guard_strategy_start_rejects_when_active_strategies_exceed_total_cap(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """启动策略时在运行策略总占用超过总名义上限应被拒绝。"""
+    _, risk = await build(
+        session_factory,
+        max_position_amount=Decimal("1000"),
+        max_total_position_amount=Decimal("1500"),
+    )
+    active_eth = {
+        "strategy_id": "str_eth",
+        "symbol": "ETH-USDT",
+        "status": "running",
+        "notional": "1000",
+    }
+
+    with pytest.raises(RiskRejectedError, match="总名义上限"):
+        await risk.guard_strategy_start(
+            strategy_id="str_btc",
+            symbol="BTC-USDT",
+            position_side="long",
+            strategy_notional=Decimal("600"),
+            active_strategies=[active_eth],
+        )

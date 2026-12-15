@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
@@ -31,9 +31,11 @@ from astra_trade.libs.domain.trading import (
 from astra_trade.libs.market.indicators.atr import stop_loss_price
 from astra_trade.libs.trading.risk.helpers import (
     _grid_overall_stop,
+    _occupied_maps,
     _position_notional,
     _request_notional,
     _required_margin,
+    total_occupied_notional,
 )
 
 if TYPE_CHECKING:
@@ -52,6 +54,7 @@ class RiskManager:
         config: RiskConfig | None = None,
         *,
         freshness: Any | None = None,
+        strategy_repository: Any | None = None,
     ) -> None:
         """绑定仓储与初始配置。
 
@@ -60,11 +63,30 @@ class RiskManager:
             config: 可选的进程内配置；为空时从仓储读取。
             freshness: 可选的行情新鲜度守卫（Java 版 MarketFreshnessGuard 等价物）；
                 提供时行情陈旧的品种拒绝新开仓。
+            strategy_repository: 可选的策略仓储，用于统计在运行策略占用的总名义额度。
         """
         self._repository = repository
         self.freshness = freshness
+        self._strategy_repository = strategy_repository
         self._config = config
         self._last_decision = RiskDecision(approved=True)
+
+    async def _load_strategies(
+        self, active_strategies: Iterable[Any] | None
+    ) -> list[Any]:
+        """读取策略列表；显式传入时直接使用，否则从仓储查询。"""
+        if active_strategies is not None:
+            return list(active_strategies)
+        if self._strategy_repository is None:
+            return []
+        loader = getattr(self._strategy_repository, "list_strategies", None)
+        if loader is None:
+            return []
+        try:
+            return list(await loader() or [])
+        except Exception as exc:
+            logger.warning("risk.strategies_load_failed", error=str(exc))
+            return []
 
     @property
     def last_decision(self) -> RiskDecision:
@@ -164,6 +186,7 @@ class RiskManager:
         *,
         account: AccountSnapshot | None,
         positions: list[PositionSnapshot],
+        active_strategies: Iterable[Any] | None = None,
     ) -> RiskDecision:
         """计算风控结果而不抛异常，便于测试和 UI 预览。"""
         config = await self.config_for(request.symbol)
@@ -240,16 +263,17 @@ class RiskManager:
                 tuple(checks),
             )
 
-        existing_total = sum(
-            (_position_notional(item) for item in positions),
-            Decimal("0"),
-        )
-        total_ok = existing_total + notional <= config.max_total_position_amount
+        strategies = await self._load_strategies(active_strategies)
+        pos_by_symbol, strat_by_symbol = _occupied_maps(positions, strategies)
+        sym_key = str(request.symbol or "").strip().upper()
+        pos_by_symbol[sym_key] = pos_by_symbol.get(sym_key, Decimal("0")) + notional
+        projected_total = total_occupied_notional(pos_by_symbol, strat_by_symbol)
+        total_ok = projected_total <= config.max_total_position_amount
         checks.append(("max_total_position_amount", total_ok))
         if not total_ok:
             return RiskDecision(
                 False,
-                f"总持仓名义金额 {money_text(existing_total + notional)} 超过总名义额度 "
+                f"总持仓及运行策略名义金额 {money_text(projected_total)} 超过总名义额度 "
                 f"{money_text(config.max_total_position_amount)}",
                 tuple(checks),
             )
@@ -311,11 +335,14 @@ class RiskManager:
         strategy_id: str,
         symbol: str,
         position_side: str,
+        strategy_notional: Decimal | None = None,
+        positions: Iterable[PositionSnapshot] | None = None,
+        active_strategies: Iterable[Any] | None = None,
     ) -> None:
         """策略启动前的强制检查。
 
         Raises:
-            RiskRejectedError: 未启用止损、全局停止或配置非法。
+            RiskRejectedError: 未启用止损、全局停止、配置非法或运行策略总额超限。
         """
         config = await self.config_for(symbol)
         if not config.stop_loss_enabled:
@@ -324,6 +351,21 @@ class RiskManager:
             raise RiskRejectedError("系统交易开关未开启，策略不能启动")
         if config.global_stop:
             raise RiskRejectedError("全局停止新开仓期间不能启动策略")
+        if strategy_notional is not None and strategy_notional > 0:
+            strategies = await self._load_strategies(active_strategies)
+            pos_by_symbol, strat_by_symbol = _occupied_maps(
+                positions or (), strategies, exclude_strategy_id=strategy_id
+            )
+            sym_key = str(symbol or "").strip().upper()
+            strat_by_symbol[sym_key] = (
+                strat_by_symbol.get(sym_key, Decimal("0")) + strategy_notional
+            )
+            projected_total = total_occupied_notional(pos_by_symbol, strat_by_symbol)
+            if projected_total > config.max_total_position_amount:
+                raise RiskRejectedError(
+                    f"运行策略总名义额度 {money_text(projected_total)} 超过总名义上限 "
+                    f"{money_text(config.max_total_position_amount)}"
+                )
         await self._repository.add_record(
             RiskRecordType.CHECK,
             status="strategy_start",

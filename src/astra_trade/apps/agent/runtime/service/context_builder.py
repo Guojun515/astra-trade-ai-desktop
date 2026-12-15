@@ -1,6 +1,7 @@
 """上下文构建混入。
 
-提供 AgentService.build_context()。"""
+提供 AgentService.build_context()。
+"""
 
 
 # pyright: reportAttributeAccessIssue=false
@@ -16,6 +17,8 @@ from astra_trade.libs.domain.agent import AgentTradeMode
 
 
 class ContextBuilderMixin:
+    """为 AgentService 提供只读上下文构建能力。"""
+
     async def build_context(
         self,
         symbols: list[str],
@@ -46,18 +49,27 @@ class ContextBuilderMixin:
         strategies_loader = getattr(self._backend, "get_strategies", None)
         risk_loader = getattr(self._backend, "get_risk_config", None)
         strategies = await strategies_loader() if strategies_loader is not None else []
-        strategies = [dict(item) for item in strategies]
-        if wanted:
-            strategies = [
+        all_strategies = [dict(item) for item in strategies]
+        strategies = (
+            [
                 item
-                for item in strategies
+                for item in all_strategies
                 if str(item.get("symbol") or "").strip().upper() == wanted
             ]
+            if wanted
+            else list(all_strategies)
+        )
         for item in strategies:
             item["agent_monitored"] = _agent_monitored(item)
         risk_config = await risk_loader() if risk_loader is not None else {}
-        # 风控额度始终按全部持仓计算总名义占用；上下文只展示目标币种持仓。
-        risk_limits = _margin_limits_context(risk_config, all_positions, account, context_symbols)
+        # 风控额度始终按全部持仓与在运行策略计算总名义占用；上下文只展示目标币种持仓。
+        risk_limits = _margin_limits_context(
+            risk_config,
+            all_positions,
+            account,
+            context_symbols,
+            strategies=all_strategies,
+        )
         positions = (
             [
                 item

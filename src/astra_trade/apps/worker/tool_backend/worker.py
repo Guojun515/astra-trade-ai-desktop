@@ -19,6 +19,7 @@ from astra_trade.libs.domain.risk import (
     amount_text,
     margin_cap,
     margins_by_leverage,
+    total_occupied_notional,
 )
 from astra_trade.libs.domain.strategy import (
     DirectConfig,
@@ -51,6 +52,7 @@ from astra_trade.libs.strategy.grid.calculator import (
 )
 from astra_trade.libs.strategy.protocols import MarketData
 from astra_trade.libs.trading.engine.engine import TradingEngine
+from astra_trade.libs.trading.risk.helpers import _occupied_maps, _strategy_notional
 from astra_trade.libs.trading.risk.manager import RiskManager
 
 logger = structlog.get_logger(__name__)
@@ -361,6 +363,7 @@ class WorkerToolBackend:
         market_detail = await self._renew_stale_market(symbol)
         account = await self._trading.account()
         positions = await self._trading.positions()
+        active_strategies = await self._strategies.list_strategies()
         atr = await self._market.atr(symbol, risk_config.atr_timeframe, risk_config.atr_period)
         price = await self._market.price(symbol)
         existing = sum(
@@ -396,7 +399,12 @@ class WorkerToolBackend:
                 stop_loss_price=direct_plan.stop_loss_price,
                 metadata=dict(direct_plan.metadata),
             )
-            decision = await self._risk.evaluate(request, account=account, positions=positions)
+            decision = await self._risk.evaluate(
+                request,
+                account=account,
+                positions=positions,
+                active_strategies=active_strategies,
+            )
             checks = list(decision.checks)
             summary = {
                 "notional": str(plan_notional),
@@ -441,7 +449,12 @@ class WorkerToolBackend:
                     "grid_required_margin": str(required_margin),
                 },
             )
-            decision = await self._risk.evaluate(request, account=account, positions=positions)
+            decision = await self._risk.evaluate(
+                request,
+                account=account,
+                positions=positions,
+                active_strategies=active_strategies,
+            )
             checks = list(decision.checks)
             exposure_ok = (
                 grid_plan.max_exposure <= grid.max_position_amount
@@ -477,7 +490,8 @@ class WorkerToolBackend:
                 "both_sides": grid_both_sides,
             }
             plan_stop = grid_plan.overall_stop_price
-        existing_total = sum((_position_notional(item) for item in positions), Decimal("0"))
+        pos_by_symbol, strat_by_symbol = _occupied_maps(positions, active_strategies)
+        existing_total = total_occupied_notional(pos_by_symbol, strat_by_symbol)
         if mode is StrategyMode.DIRECT:
             assert direct is not None
             leverage = direct.leverage
@@ -633,11 +647,10 @@ class WorkerToolBackend:
         unit_plan = calculate_grid(unit_config, reference_price=price, atr=atr)
         # 建议每格张数只按「单策略最大名义仓位」与「账户总名义剩余额度」反算。
         positions = await self._trading.positions()
-        existing_symbol = sum(
-            (_position_notional(item) for item in positions if item.symbol == symbol),
-            Decimal("0"),
-        )
-        existing_total = sum((_position_notional(item) for item in positions), Decimal("0"))
+        active_strategies = await self._strategies.list_strategies()
+        pos_by_symbol, strat_by_symbol = _occupied_maps(positions, active_strategies)
+        existing_symbol = pos_by_symbol.get(symbol, Decimal("0"))
+        existing_total = total_occupied_notional(pos_by_symbol, strat_by_symbol)
         max_position_cap = min(max_position_amount, risk_config.max_position_amount)
         remaining_symbol = max(max_position_cap - existing_symbol, Decimal("0"))
         remaining_total = max(
@@ -1156,6 +1169,7 @@ def _strategy_dict(strategy: Any) -> dict[str, Any]:
         "mode": strategy.mode.value,
         "status": strategy.status.value,
         "budget": str(strategy.budget),
+        "notional": str(_strategy_notional(strategy)),
         "error": strategy.error,
     }
 

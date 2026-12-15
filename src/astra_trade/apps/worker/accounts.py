@@ -145,7 +145,10 @@ class AccountRuntime:
             account_id=config.account_id,
             exchange_id=config.exchange_id,
         )
-        self.risk = RiskManager(self.risk_repository)
+        self.risk = RiskManager(
+            self.risk_repository,
+            strategy_repository=self.strategy_repository,
+        )
         self.trading = TradingEngine(
             self.trading_repository,
             OrderManager(self.trading_repository, self.adapter),

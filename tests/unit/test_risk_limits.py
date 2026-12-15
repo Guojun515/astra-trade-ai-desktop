@@ -67,3 +67,24 @@ def test_margins_by_leverage_lists_common_levels() -> None:
     assert list(margins) == ["1", "2", "3", "4"]
     assert margins["3"] == "30.00000000"
     assert margins["4"] == "22.50000000"
+
+
+def test_margin_limits_context_counts_active_strategies_toward_total_cap() -> None:
+    """Agent 保证金上下文的总名义占用应计入未成交的在运行策略。"""
+    from astra_trade.apps.agent.runtime.limits import _margin_limits_context
+
+    limits = _margin_limits_context(
+        {
+            "max_leverage": 10,
+            "max_position_amount": "1000",
+            "max_total_position_amount": "1500",
+        },
+        positions=[],
+        account={"available": "5000"},
+        symbols=["BTC-USDT"],
+        strategies=[
+            {"strategy_id": "s1", "symbol": "ETH-USDT", "status": "running", "notional": "1000"}
+        ],
+    )
+    assert limits["current_total_notional"] == "1000.00000000"
+    assert limits["by_symbol"]["BTC-USDT"]["max_margin_by_leverage"]["10"] == "50.00000000"

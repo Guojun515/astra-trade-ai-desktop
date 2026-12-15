@@ -14,8 +14,13 @@ from typing import Any
 import structlog
 
 from astra_trade.apps.agent.contracts.decision import AgentAction, AgentDecision
-from astra_trade.libs.domain.agent import AgentTradeMode
-from astra_trade.libs.domain.risk import RiskConfig, amount_text, margin_cap, margins_by_leverage
+from astra_trade.libs.domain.risk import (
+    RiskConfig,
+    amount_text,
+    margin_cap,
+    margins_by_leverage,
+    total_occupied_notional,
+)
 
 logger = structlog.get_logger(__name__)
 
@@ -185,11 +190,49 @@ def _position_notional(item: Mapping[str, Any]) -> Decimal:
     return abs(volume * price)
 
 
+def _strategy_dict_notional(item: Mapping[str, Any]) -> Decimal:
+    """估算字典形态策略占用的名义额度，优先读取 Worker 提供的 ``notional``。"""
+    for key in ("notional", "max_position_amount", "budget"):
+        val = _decimal_or_none(item.get(key))
+        if val is not None and val > 0:
+            return abs(val)
+    return Decimal("0")
+
+
+def _occupied_by_symbol(
+    positions: list[dict[str, Any]],
+    strategies: list[dict[str, Any]] | None = None,
+) -> tuple[dict[str, Decimal], dict[str, Decimal], Decimal]:
+    """按交易对汇总持仓与在运行策略名义占用，返回 ``(持仓表, 策略表, 总占用)``。"""
+    existing_by_symbol: dict[str, Decimal] = {}
+    for item in positions:
+        symbol = str(item.get("symbol") or "").strip().upper()
+        # 必须按名义金额累加：volume 是张数，直接乘价格会漏掉合约面值，
+        # 在 BTC/ETH 这类 contract_size < 1 的币种上把已有持仓放大上百倍，
+        # 使剩余仓位额度变成负数、每一档保证金上限都被算成 0。
+        existing_by_symbol[symbol] = existing_by_symbol.get(
+            symbol, Decimal("0")
+        ) + _position_notional(item)
+    strategy_by_symbol: dict[str, Decimal] = {}
+    for strat in strategies or ():
+        if str(strat.get("status") or "").strip().lower() not in _ACTIVE_STRATEGY_STATUSES:
+            continue
+        symbol = str(strat.get("symbol") or "").strip().upper()
+        if not symbol:
+            continue
+        strategy_by_symbol[symbol] = strategy_by_symbol.get(
+            symbol, Decimal("0")
+        ) + _strategy_dict_notional(strat)
+    total = total_occupied_notional(existing_by_symbol, strategy_by_symbol)
+    return existing_by_symbol, strategy_by_symbol, total
+
+
 def _margin_limits_context(
     risk_config: Mapping[str, Any],
     positions: list[dict[str, Any]],
     account: dict[str, Any],
     symbols: list[str],
+    strategies: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """把风控名义上限换算成 Agent 可直接使用的保证金上限与建议金额。"""
     if not risk_config:
@@ -202,17 +245,9 @@ def _margin_limits_context(
     scoped = [str(symbol).strip().upper() for symbol in symbols if str(symbol).strip()]
     overrides = risk_config.get("symbol_overrides")
     overrides = overrides if isinstance(overrides, Mapping) else {}
-    existing_by_symbol: dict[str, Decimal] = {}
-    for item in positions:
-        symbol = str(item.get("symbol") or "").strip().upper()
-        # 必须按名义金额累加：volume 是张数，直接乘价格会漏掉合约面值，
-        # 在 BTC/ETH 这类 contract_size < 1 的币种上把已有持仓放大上百倍，
-        # 使剩余仓位额度变成负数、每一档保证金上限都被算成 0。
-        existing_by_symbol[symbol] = existing_by_symbol.get(
-            symbol, Decimal("0")
-        ) + _position_notional(item)
-    # 总名义额度按账户下全部持仓计算，不受本次上下文 scoped 币种影响。
-    existing_total = sum(existing_by_symbol.values(), Decimal("0"))
+    existing_by_symbol, _strategy_by_symbol, existing_total = _occupied_by_symbol(
+        positions, strategies
+    )
     available = _decimal_or_none(account.get("available")) if account else None
     if available is not None and available <= 0:
         # 账户快照未刷新时后端会返回 0；上下文不据此封死额度，

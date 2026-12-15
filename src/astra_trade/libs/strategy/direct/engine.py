@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from decimal import Decimal
 from typing import Any
 
 import structlog
@@ -108,6 +109,7 @@ class DirectStrategyEngine:
             strategy_id=strategy.strategy_id,
             symbol=strategy.symbol,
             position_side=direction,
+            strategy_notional=config.amount * Decimal(config.leverage),
         )
         risk_config = await self._risk.config_for(strategy.symbol)
         atr = await self._market.atr(

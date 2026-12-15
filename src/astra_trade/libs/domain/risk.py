@@ -396,6 +396,30 @@ def margins_by_leverage(
     }
 
 
+def total_occupied_notional(
+    position_by_symbol: Mapping[str, Decimal],
+    strategy_by_symbol: Mapping[str, Decimal],
+) -> Decimal:
+    """按交易对合并持仓与在运行策略的名义占用，避免同币种重复计数。
+
+    同一币种取 ``max(持仓名义, 在运行策略名义)``：
+    - 策略刚启动尚未成交时，按策略计划/预算占用总额度；
+    - 策略成交后持仓与策略额度重合，不会翻倍占用；
+    - 无策略归属的孤立持仓仍计入账户总占用。
+    """
+    all_symbols = set(position_by_symbol) | set(strategy_by_symbol)
+    return sum(
+        (
+            max(
+                position_by_symbol.get(sym, Decimal("0")),
+                strategy_by_symbol.get(sym, Decimal("0")),
+            )
+            for sym in all_symbols
+        ),
+        Decimal("0"),
+    )
+
+
 __all__ = [
     "MARGIN_LEVERAGES",
     "SUPPORTED_ATR_TIMEFRAMES",
@@ -410,4 +434,5 @@ __all__ = [
     "amount_text",
     "margin_cap",
     "margins_by_leverage",
+    "total_occupied_notional",
 ]

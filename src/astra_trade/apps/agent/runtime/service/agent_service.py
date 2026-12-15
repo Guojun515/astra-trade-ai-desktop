@@ -3,17 +3,13 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass
-from decimal import ROUND_DOWN, Decimal, InvalidOperation
+from decimal import Decimal
 from typing import Any
 
 import structlog
 
-from astra_trade.apps.agent.contracts.context import AgentContext
-from astra_trade.apps.agent.contracts.decision import AgentAction, AgentDecision
 from astra_trade.apps.agent.runtime.limits import (
     _ACTIVE_STRATEGY_STATUSES,
     _agent_monitored,
@@ -122,19 +118,22 @@ class AgentService(ContextBuilderMixin, DecisionExecutorMixin, ReverseProbeMixin
         """在互斥锁内按「监控与扫描分离」逐个币种执行分析→风控→策略→监控闭环。"""
         trade_mode = AgentTradeMode.normalize(trade_mode)
         self._account_scope = dict(account_scope or {})
-        configured = [str(item).strip().upper() for item in symbols if str(item).strip()]
+        configured = list(
+            dict.fromkeys(str(item).strip().upper() for item in symbols if str(item).strip())
+        )
         if not configured:
             configured = ["BTC-USDT"]
         targets = await self._plan_targets(configured, trigger)
         results: list[AgentRunResult] = []
-        for target_symbol, _mode in targets:
+        for target_symbol, mode in targets:
+            sub_trigger = dict(trigger or {})
+            sub_trigger.setdefault("cycle_mode", mode)
             results.append(
                 await self._run_single(
                     target_symbol,
-                    known_symbols=configured,
                     trade_mode=trade_mode,
                     account_scope=account_scope,
-                    trigger=trigger,
+                    trigger=sub_trigger,
                 )
             )
         return self._aggregate_results(results)
@@ -262,7 +261,6 @@ class AgentService(ContextBuilderMixin, DecisionExecutorMixin, ReverseProbeMixin
         self,
         target_symbol: str,
         *,
-        known_symbols: list[str],
         trade_mode: AgentTradeMode,
         account_scope: Mapping[str, Any] | None,
         trigger: Mapping[str, object] | None,
@@ -343,7 +341,7 @@ class AgentService(ContextBuilderMixin, DecisionExecutorMixin, ReverseProbeMixin
         else:
             executed, error, strategy_id, stage = await self._execute_decision(
                 result.decision,
-                known_symbols,
+                [target_symbol],
                 trade_mode=trade_mode,
                 execution_id=execution_id,
                 decision_id=decision_id,
