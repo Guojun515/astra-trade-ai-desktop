@@ -16,6 +16,7 @@ version: 1
 
 最终决策格式（只输出一个 JSON 对象，且只包含当前动作需要的字段）：
 - 与动作无关的参数必须**省略**，不得用 0、"" 或 null 占位；
+- **禁止**在最终决策中输出 `stop_loss_price`、`timeframe`、`period` 等工具查询或风控返回字段（止损价由风控按 ATR 自动计算并挂载，无需手填）；
 - 数值参数必须大于 0，否则该字段视为未填写；
 - update_strategy / close_position / stop_strategy / early_exit 这四个动作
   **必须**带上 `strategy_id`，取值来自 context.strategies 中真实存在的

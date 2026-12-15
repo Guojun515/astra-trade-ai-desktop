@@ -36,6 +36,8 @@ _ZERO_PLACEHOLDER_FIELDS = (
     "quantity_per_grid",
     "stop_atr_multiplier",
 )
+# 模型偶发把只读行情查询参数带入已含 action 的决策对象；无害剥离以避免误杀。
+_HARMLESS_QUERY_FIELDS = ("timeframe", "period", "interval")
 
 # Pydantic 错误类型 → 中文提示模板；未收录的保留原始消息。
 _ERROR_TEMPLATES = {
@@ -113,6 +115,10 @@ class AgentDecision(BaseModel):
         if not isinstance(data, dict):
             return data
         cleaned = dict(data)
+        if "action" in cleaned:
+            # 仅在明确给出 action 时剥离查询残留字段，避免漏写 tool 包装的查询对象被当成默认 hold。
+            for key in _HARMLESS_QUERY_FIELDS:
+                cleaned.pop(key, None)
         for key in _ZERO_PLACEHOLDER_FIELDS:
             if key in cleaned and _is_zero(cleaned[key]):
                 cleaned[key] = None
@@ -164,8 +170,6 @@ class AgentDecision(BaseModel):
 
 def _is_zero(value: object) -> bool:
     """判断数值占位符是否为 0（兼容 ``0``、``0.0`` 与字符串 ``"0"``）。"""
-    from decimal import Decimal, InvalidOperation
-
     if isinstance(value, bool):
         return False
     if isinstance(value, (int, float)):
@@ -183,7 +187,7 @@ def _missing_names(*fields: tuple[str, object]) -> str:
     return "、".join(name for name, value in fields if value is None)
 
 
-def format_decision_error(exc: "ValidationError") -> str:
+def format_decision_error(exc: ValidationError) -> str:
     """把 Pydantic 校验错误压缩成一句中文，便于在动态流里展示。
 
     Args:
@@ -193,9 +197,6 @@ def format_decision_error(exc: "ValidationError") -> str:
         形如 ``amount 必须大于 0；grid_count 必须大于等于 2`` 的一句话；
         未知错误保留 Pydantic 原始消息。
     """
-    from collections.abc import Mapping
-    from typing import Any
-
     parts: list[str] = []
     for error in exc.errors():
         field = ".".join(str(item) for item in error.get("loc", ()) if item != "body")
@@ -204,7 +205,7 @@ def format_decision_error(exc: "ValidationError") -> str:
     return "；".join(parts) or "未知校验错误"
 
 
-def _error_message(error: "Mapping[str, Any]") -> str:
+def _error_message(error: Mapping[str, Any]) -> str:
     """把单条 Pydantic 错误翻译为中文。"""
     template = _ERROR_TEMPLATES.get(str(error.get("type") or ""))
     if template is not None:

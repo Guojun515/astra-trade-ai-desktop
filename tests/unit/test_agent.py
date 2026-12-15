@@ -547,14 +547,13 @@ async def test_workflow_accepts_zero_placeholders_in_hold() -> None:
 
 
 async def test_workflow_reports_readable_schema_error() -> None:
-    """校验失败时只给中文字段提示，不再倾倒 Pydantic 原文。"""
+    """校验失败重试后仍不合法时，只给中文字段提示，不再倾倒 Pydantic 原文。"""
     registry = build_tool_registry(FakeBackend())  # type: ignore[arg-type]
-    llm = FakeLlm(
-        [
-            '{"action": "open_direct", "symbol": "BTC-USDT", '
-            '"direction": "long", "amount": 0, "leverage": 3}'
-        ]
+    invalid = (
+        '{"action": "open_direct", "symbol": "BTC-USDT", '
+        '"direction": "long", "amount": 0, "leverage": 3}'
     )
+    llm = FakeLlm([invalid, invalid])
 
     with pytest.raises(WorkflowError) as excinfo:
         await AgentWorkflow(llm, registry).run(AgentContext(symbols=["BTC-USDT"]))
@@ -563,6 +562,60 @@ async def test_workflow_reports_readable_schema_error() -> None:
     assert message.startswith("AI 决策不合法：")
     assert "amount" in message
     assert "For further information" not in message
+
+
+def test_agent_decision_strips_harmless_query_fields_only_with_action() -> None:
+    """带 action 的决策自动忽略 timeframe/period 等查询残留；缺少 action 时仍拒绝。"""
+    decision = AgentDecision.model_validate(
+        {
+            "action": "hold",
+            "symbol": "BTC-USDT",
+            "timeframe": "4h",
+            "period": 14,
+            "reason": "观望",
+        }
+    )
+    assert decision.action is AgentAction.HOLD
+    assert decision.symbol == "BTC-USDT"
+
+    with pytest.raises(ValidationError):
+        AgentDecision.model_validate({"symbol": "BTC-USDT", "timeframe": "4h", "period": 14})
+
+
+async def test_workflow_repairs_invalid_decision_extra_fields() -> None:
+    """模型决策携带 stop_loss_price 等不允许字段时自动纠错重试一次。"""
+    registry = build_tool_registry(FakeBackend())  # type: ignore[arg-type]
+    llm = FakeLlm(
+        [
+            json.dumps(
+                {
+                    "action": "open_direct",
+                    "symbol": "BTC-USDT",
+                    "direction": "long",
+                    "amount": 100,
+                    "leverage": 5,
+                    "stop_loss_price": 85000,
+                }
+            ),
+            json.dumps(
+                {
+                    "action": "open_direct",
+                    "symbol": "BTC-USDT",
+                    "direction": "long",
+                    "amount": 100,
+                    "leverage": 5,
+                    "reason": "已移除 stop_loss_price",
+                }
+            ),
+        ]
+    )
+
+    result = await AgentWorkflow(llm, registry).run(AgentContext(symbols=["BTC-USDT"]))
+
+    assert len(llm.calls) == 2
+    assert "stop_loss_price" in llm.calls[1][-1]["content"]
+    assert result.decision.action is AgentAction.OPEN_DIRECT
+    assert result.decision.amount == 100
 
 
 async def test_workflow_retries_once_when_output_lacks_json() -> None:
