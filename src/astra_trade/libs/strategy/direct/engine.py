@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from dataclasses import dataclass, replace
 from decimal import Decimal
 from typing import Any
@@ -308,7 +309,7 @@ class DirectStrategyEngine:
             position_side=position.position_side,
             volume=position.available or position.volume,
             strategy_id=strategy.strategy_id,
-            idempotency_key=f"direct_close_{strategy.strategy_id}",
+            idempotency_key=f"direct_close_{strategy.strategy_id}_{uuid.uuid4().hex[:8]}",
             reason=reason,
         )
         protection = await self._risk.latest_protection(strategy.strategy_id)

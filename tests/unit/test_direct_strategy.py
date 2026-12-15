@@ -13,6 +13,8 @@ from astra_trade.libs.common.time import utc_now_ms
 from astra_trade.libs.domain.risk import RiskConfig, RiskRecordType
 from astra_trade.libs.domain.strategy import (
     DirectConfig,
+    GridConfig,
+    GridMode,
     StrategyDefinition,
     StrategyMode,
     StrategyStatus,
@@ -1164,3 +1166,122 @@ async def test_worker_edit_strategy_rejects_open_position(
 
     with pytest.raises(StrategyValidationError, match="仍有持仓"):
         await backend.edit_strategy({"strategy_id": strategy.strategy_id, "name": "不能修改"})
+
+
+async def test_grid_close_all_avoids_idempotency_conflict_across_closes(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """网格策略再次平仓/停止时不应与历史平仓幂等键冲突。"""
+    strategies, trading_repo, _, trading, _ = await build_services(session_factory)
+    strategy = await strategies.create(
+        StrategyDefinition(
+            strategy_id="str_grid_close_twice",
+            name="BTC 网格",
+            symbol="BTC-USDT",
+            mode=StrategyMode.GRID,
+            status=StrategyStatus.RUNNING,
+            grid=GridConfig(
+                grid_mode=GridMode.SHORT,
+                lower_price=Decimal("90"),
+                upper_price=Decimal("110"),
+                grid_count=5,
+                quantity_per_grid=Decimal("1"),
+                contract_size=Decimal("1"),
+                price_tick=Decimal("0.01"),
+                stop_atr_multiplier=Decimal("2"),
+                max_position_amount=Decimal("10000"),
+            ),
+            created_at_ms=utc_now_ms(),
+            updated_at_ms=utc_now_ms(),
+        )
+    )
+    port = EngineGridPort(trading)
+
+    await trading_repo.replace_positions(
+        [
+            PositionSnapshot(
+                symbol="BTC-USDT",
+                position_side=PositionSide.SHORT,
+                margin_mode="cross",
+                volume=Decimal("5"),
+                available=Decimal("5"),
+                entry_price=Decimal("100"),
+                mark_price=Decimal("100"),
+                unrealized_pnl=Decimal("0"),
+                leverage=2,
+            )
+        ]
+    )
+    first_orders = await port.close_all(strategy, reason="early_exit")
+    assert len(first_orders) == 1
+
+    await trading_repo.replace_positions(
+        [
+            PositionSnapshot(
+                symbol="BTC-USDT",
+                position_side=PositionSide.SHORT,
+                margin_mode="cross",
+                volume=Decimal("3"),
+                available=Decimal("3"),
+                entry_price=Decimal("100"),
+                mark_price=Decimal("100"),
+                unrealized_pnl=Decimal("0"),
+                leverage=2,
+            )
+        ]
+    )
+    second_orders = await port.close_all(strategy, reason="stop:manual")
+    assert len(second_orders) == 1
+    assert second_orders[0].local_order_id != first_orders[0].local_order_id
+    assert second_orders[0].volume == Decimal("3")
+
+
+async def test_direct_close_avoids_idempotency_conflict_across_closes(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """DIRECT 策略再次平仓时不应与历史平仓幂等键冲突。"""
+    strategies, trading_repo, risk, trading, market = await build_services(session_factory)
+    strategy = await strategies.create(direct_strategy())
+    engine = DirectStrategyEngine(strategies, trading, risk, market)
+    await engine.start(strategy)
+
+    await trading_repo.replace_positions(
+        [
+            PositionSnapshot(
+                symbol="BTC-USDT",
+                position_side=PositionSide.LONG,
+                margin_mode="cross",
+                volume=Decimal("2"),
+                available=Decimal("2"),
+                entry_price=Decimal("100"),
+                mark_price=Decimal("105"),
+                unrealized_pnl=Decimal("10"),
+                leverage=2,
+            )
+        ]
+    )
+    first_order = await engine.close(await strategies.get(strategy.strategy_id), reason="first")
+    assert first_order is not None
+
+    await trading_repo.replace_positions(
+        [
+            PositionSnapshot(
+                symbol="BTC-USDT",
+                position_side=PositionSide.LONG,
+                margin_mode="cross",
+                volume=Decimal("1"),
+                available=Decimal("1"),
+                entry_price=Decimal("100"),
+                mark_price=Decimal("105"),
+                unrealized_pnl=Decimal("5"),
+                leverage=2,
+            )
+        ]
+    )
+    second_order = await engine.close(await strategies.get(strategy.strategy_id), reason="second")
+    assert second_order is not None
+    assert second_order.local_order_id != first_order.local_order_id
+    assert second_order.volume == Decimal("1")
+    latest = await strategies.get(strategy.strategy_id)
+    assert latest is not None
+    assert latest.status is StrategyStatus.STOPPED

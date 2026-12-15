@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import uuid
+
 from astra_trade.libs.domain.strategy import GridConfig, StrategyDefinition
 from astra_trade.libs.domain.trading import (
     OrderRequest,
@@ -106,7 +108,10 @@ class EngineGridPort:
                     position_side=position.position_side,
                     volume=position.available or position.volume,
                     strategy_id=strategy.strategy_id,
-                    idempotency_key=f"grid_close_{strategy.strategy_id}_{position.position_side.value}",
+                    idempotency_key=(
+                        f"grid_close_{strategy.strategy_id}"
+                        f"_{position.position_side.value}_{uuid.uuid4().hex[:8]}"
+                    ),
                     reason=reason,
                 )
             )
