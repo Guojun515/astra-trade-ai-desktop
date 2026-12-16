@@ -60,14 +60,17 @@ class BarCloseScheduler:
         symbols_provider: Callable[[], Sequence[str]],
         scope_provider: Callable[[], Awaitable[Mapping[str, Any]]],
         on_candidate: Callable[[AnalysisRequest], Any] | None = None,
+        on_scan_complete: Callable[[list[ScanSymbolResult], str, str], Awaitable[None]]
+        | None = None,
     ) -> None:
-        """绑定扫描器、仓储、结果追踪器与候选投递回调。"""
+        """绑定扫描器、仓储、结果追踪器与候选/扫描完成回调。"""
         self._scanner = scanner
         self._repo = signal_repository
         self._outcome = outcome_tracker
         self._symbols_provider = symbols_provider
         self._scope_provider = scope_provider
         self._on_candidate = on_candidate
+        self._on_scan_complete = on_scan_complete
         self._stop_event = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
         self._last_boundary: dict[str, int] = {}
@@ -100,7 +103,8 @@ class BarCloseScheduler:
         setup_cfg = await self._repo.get_setup_config(
             exchange_id=exchange_id, account_id=account_id
         )
-        if str(setup_cfg.get("mode") or "shadow").strip().lower() == "off":
+        mode = str(setup_cfg.get("mode") or "shadow").strip().lower()
+        if mode == "off":
             return []
 
         profiles = {
@@ -152,6 +156,11 @@ class BarCloseScheduler:
                 await self._outcome.run_once(now_ms=ts)
             except Exception as exc:
                 logger.warning("scheduler.outcome_tracker_failed", error=str(exc))
+        if results and self._on_scan_complete is not None:
+            try:
+                await self._on_scan_complete(results, "bar_close", mode)
+            except Exception as exc:
+                logger.warning("scheduler.scan_complete_callback_failed", error=str(exc))
         return results
 
     async def run_manual_scan(
@@ -172,7 +181,8 @@ class BarCloseScheduler:
         setup_cfg = await self._repo.get_setup_config(
             exchange_id=exchange_id, account_id=account_id
         )
-        if str(setup_cfg.get("mode") or "shadow").strip().lower() == "off":
+        mode = str(setup_cfg.get("mode") or "shadow").strip().lower()
+        if mode == "off":
             return []
 
         results: list[ScanSymbolResult] = []
@@ -211,6 +221,11 @@ class BarCloseScheduler:
                 await self._outcome.run_once(now_ms=ts)
             except Exception as exc:
                 logger.warning("scheduler.outcome_tracker_failed", error=str(exc))
+        if results and self._on_scan_complete is not None:
+            try:
+                await self._on_scan_complete(results, "manual", mode)
+            except Exception as exc:
+                logger.warning("scheduler.scan_complete_callback_failed", error=str(exc))
         return results
 
     async def _next_sleep_seconds(self) -> float:

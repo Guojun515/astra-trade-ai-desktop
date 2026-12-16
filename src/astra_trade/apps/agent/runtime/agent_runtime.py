@@ -252,6 +252,7 @@ class AgentRuntime:
             symbols_provider=lambda: list(self.symbols),
             scope_provider=self._resolve_account_scope,
             on_candidate=self.submit_trigger,
+            on_scan_complete=self._on_scan_complete,
         )
         # 无论自动调度是否开启，只要模型可用即构造 service，以支持手动「立即分析」。
         self.service = AgentService(
@@ -291,6 +292,37 @@ class AgentRuntime:
     async def _on_cycle(self, payload: dict[str, Any]) -> None:
         """推送一次 Agent 运行的最终结果或失败原因。"""
         await self._publish_event(payload)
+
+    async def _on_scan_complete(
+        self,
+        results: list[Any],
+        source: str,
+        mode: str,
+    ) -> None:
+        """把本轮机会扫描（定时收盘或手动触发）逐币种摘要推送至实时动态流。"""
+        items = [
+            {
+                "symbol": item.symbol,
+                "regime": item.regime.value,
+                "signals_created": len(item.persisted_signal_ids),
+                "winner": item.winner.setup_type if item.winner is not None else None,
+                "direction": item.winner.direction if item.winner is not None else None,
+                "score": item.winner.score if item.winner is not None else None,
+            }
+            for item in results
+        ]
+        await self._publish_event(
+            {
+                "event": "signal_scan",
+                "source": source,
+                "mode": mode,
+                "scanned": len(results),
+                "signals_created": sum(len(item.persisted_signal_ids) for item in results),
+                "candidates": sum(1 for item in results if item.winner is not None),
+                "items": items,
+                "created_at_ms": utc_now_ms(),
+            }
+        )
 
     async def _publish_event(self, payload: dict[str, Any]) -> None:
         """实时推送失败只影响动态流，不影响模型审计与交易。"""

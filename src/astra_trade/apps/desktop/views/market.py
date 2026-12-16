@@ -707,7 +707,43 @@ class MarketPage(BasePage):
                 self._panel_timer.start()
 
     def _on_agent_event(self, data: dict[str, Any]) -> None:
-        """展示 AI 每次调用的结果与每轮运行摘要；完整入参只看模型日志。"""
+        """展示机会扫盘摘要、AI 每次调用结果与每轮运行摘要；完整入参只看模型日志。"""
+        if data.get("event") == "signal_scan":
+            source = "手动扫描" if data.get("source") == "manual" else "定时扫盘"
+            mode = str(data.get("mode") or "shadow")
+            created = int(data.get("signals_created") or 0)
+            candidates = int(data.get("candidates") or 0)
+            level = "success" if candidates > 0 else ("warning" if created > 0 else "info")
+            regime_map = {
+                "TREND_UP": "上升趋势",
+                "TREND_DOWN": "下降趋势",
+                "RANGE": "区间震荡",
+                "TRANSITION": "过渡观望",
+            }
+            parts: list[str] = []
+            raw_items = data.get("items")
+            if isinstance(raw_items, list):
+                for item in raw_items:
+                    if not isinstance(item, dict):
+                        continue
+                    sym = str(item.get("symbol") or "-")
+                    reg_raw = str(item.get("regime") or "TRANSITION")
+                    reg = f"{regime_map.get(reg_raw, reg_raw)}({reg_raw})"
+                    winner = item.get("winner")
+                    item_created = int(item.get("signals_created") or 0)
+                    if winner:
+                        direction = str(item.get("direction") or "")
+                        score = item.get("score")
+                        score_text = f" {score}分" if score is not None else ""
+                        parts.append(f"{sym}: {reg} · 通过闸门 {winner} {direction}{score_text}")
+                    elif item_created > 0:
+                        parts.append(f"{sym}: {reg} · 闸门拦截({item_created})")
+                    else:
+                        parts.append(f"{sym}: {reg} · 未命中")
+            detail = " | ".join(parts) if parts else f"扫描 {int(data.get('scanned') or 0)} 个币种"
+            message = f"{source}({mode}) · {detail}"
+            self.event_log.push("SIGNAL", level, "扫盘", message, data.get("created_at_ms"))
+            return
         if data.get("event") == "cycle" or "request" not in data:
             status = str(data.get("status") or "ok")
             level = "danger" if status == "failed" else "success"
