@@ -271,6 +271,17 @@ class AgentConfigPage(BasePage):
         setup_grid.add(
             Field("同向并发上限", self.setup_max_same_dir, width=0, parent=self.setup_panel)
         )
+
+        self.setup_min_headroom_r = QDoubleSpinBox(self.setup_panel)
+        self.setup_min_headroom_r.setRange(0.5, 5.0)
+        self.setup_min_headroom_r.setDecimals(2)
+        self.setup_min_headroom_r.setSingleStep(0.1)
+        self.setup_min_headroom_r.setValue(1.5)
+        self.setup_min_headroom_r.setSuffix(" R")
+        self.setup_min_headroom_r.setFixedHeight(36)
+        setup_grid.add(
+            Field("前方结构空间 (G6)", self.setup_min_headroom_r, width=0, parent=self.setup_panel)
+        )
         self.setup_panel.add_widget(setup_grid)
 
         setup_footer = QHBoxLayout()
@@ -785,6 +796,11 @@ class AgentConfigPage(BasePage):
             self.setup_min_rr.setValue(float(self._setup_config["min_rr"]))
         if self._setup_config.get("max_same_direction") is not None:
             self.setup_max_same_dir.setValue(int(self._setup_config["max_same_direction"]))
+        gate_ov = self._setup_config.get("gate_overrides")
+        headroom = gate_ov.get("min_headroom_r") if isinstance(gate_ov, dict) else None
+        self.setup_min_headroom_r.setValue(
+            float(headroom) if headroom not in (None, "") else 1.50
+        )
 
     def save_setup_config(self) -> None:
         """保存机会发现与扫盘预设配置。"""
@@ -795,6 +811,9 @@ class AgentConfigPage(BasePage):
         }
         prof = str(self.setup_profile_combo.currentData() or "swing")
         trend_tf, struct_tf, trig_tf = profile_tfs.get(prof, ("1d", "4h", "1h"))
+        existing_ov = self._setup_config.get("gate_overrides")
+        merged_ov = dict(existing_ov) if isinstance(existing_ov, dict) else {}
+        merged_ov["min_headroom_r"] = round(float(self.setup_min_headroom_r.value()), 2)
         payload = {
             "mode": str(self.setup_mode_combo.currentData() or "shadow"),
             "scan_profile": prof,
@@ -804,6 +823,7 @@ class AgentConfigPage(BasePage):
             "min_score": int(self.setup_min_score.value()),
             "min_rr": f"{self.setup_min_rr.value():.2f}",
             "max_same_direction": int(self.setup_max_same_dir.value()),
+            "gate_overrides": merged_ov,
         }
         self.save_setup_btn.set_loading(True)
 
@@ -812,11 +832,11 @@ class AgentConfigPage(BasePage):
             if isinstance(result, dict):
                 self._setup_config = result
                 self._apply_setup_form()
-            show_toast(self, "扫盘与机会发现配置已保存", "success")
+            show_toast(self, "扫盘与机会发现配置已保存", self.context.theme.tokens, level="success")
 
         def failed(message: str) -> None:
             self.save_setup_btn.set_loading(False)
-            show_toast(self, f"保存失败: {message}", "error")
+            show_toast(self, f"保存失败: {message}", self.context.theme.tokens, level="error")
 
         self.context.fetch_async(lambda client: client.update_setup_config(payload), done, failed)
 
