@@ -197,7 +197,7 @@ class ScanDetailDialog(QDialog):
             else:
                 res_text, tone = "未命中形态", "neutral"
                 detail = "--"
-            rows.append([sym, reg, res_text, detail])
+            rows.append([sym, reg, "", detail])
             badges.append((res_text, tone))
         table.set_rows(rows)
         for idx, (res_text, tone) in enumerate(badges):
@@ -206,7 +206,7 @@ class ScanDetailDialog(QDialog):
             h_layout.setContentsMargins(6, 0, 6, 0)
             h_layout.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
             h_layout.addWidget(StatusBadge(res_text, tone, holder))
-            table.setCellWidget(idx, 2, holder)
+            table.set_cell_widget(idx, 2, holder, text=res_text)
         if not rows:
             table.set_empty_state("暂无币种明细", "本次扫描未返回逐币种记录")
         layout.addWidget(table, 1)
