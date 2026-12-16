@@ -99,10 +99,15 @@ class SignalDetailDialog(QDialog):
             "",
             "================ 12 项硬性入场闸门逐项明细 ================",
         ]
-        for chk in item.get("gate_checks") or []:
+        for chk in item.get("gate") or item.get("gate_checks") or []:
             if isinstance(chk, dict):
                 mark = "✅" if chk.get("passed") else "❌"
-                lines.append(f"{mark} {chk.get('name')}: {chk.get('detail')}")
+                code = chk.get("code") or chk.get("name") or "-"
+                msg = chk.get("message") or chk.get("detail") or ""
+                actual = chk.get("actual")
+                threshold = chk.get("threshold")
+                extra = f"（实测 {actual} / 阈值 {threshold}）" if actual or threshold else ""
+                lines.append(f"{mark} {code}: {msg}{extra}")
 
         viewer = QPlainTextEdit(self)
         viewer.setReadOnly(True)

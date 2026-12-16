@@ -202,7 +202,7 @@ class SignalRowCard(QFrame):
         top = ElidedLabel(f"止损 {stop} · T1 {t1}", box)
         top.setObjectName("StrategyRowBudget")
         sub_text = f"T2 {t2}" if t2 else f"净盈亏比 {self._item.get('rr_t1', '--')}R"
-        checks = self._item.get("gate_checks")
+        checks = self._item.get("gate") or self._item.get("gate_checks")
         if isinstance(checks, list) and checks:
             passed = sum(1 for c in checks if isinstance(c, dict) and c.get("passed"))
             sub_text = f"{sub_text} · 闸门 {passed}/{len(checks)}"
