@@ -21,6 +21,7 @@ from astra_trade.apps.agent.runtime.request_queue import (
     TriggerSubmitResult,
 )
 from astra_trade.apps.agent.runtime.service import AgentRunResult, AgentService
+from astra_trade.apps.agent.scanner import BarCloseScheduler, OutcomeTracker, SetupScanner
 from astra_trade.apps.agent.tools import build_tool_registry
 from astra_trade.apps.agent.tools.remote import RemoteIntelBackend, RemoteToolBackend
 from astra_trade.apps.agent.workflow import LangGraphAgentWorkflow
@@ -47,6 +48,7 @@ from astra_trade.libs.storage.repositories.ai import (
     AIProviderRepository,
     AITaskBindingRepository,
 )
+from astra_trade.libs.storage.repositories.signal import SignalRepository
 
 logger = structlog.get_logger(__name__)
 
@@ -59,6 +61,7 @@ class AgentRuntime:
         session_factory = get_sessionmaker()
         self.settings = settings or get_settings()
         self.repository = AgentRepository(session_factory)
+        self.signal_repository = SignalRepository(session_factory)
         self.agent_config_repository = AgentConfigRepository(session_factory)
         self.provider_repository = AIProviderRepository(session_factory)
         self.model_repository = AIModelRepository(session_factory)
@@ -82,6 +85,8 @@ class AgentRuntime:
         # 当前循环指向的交易所/账户，用于决策与模型调用留档。
         self._account_scope: dict[str, Any] = {}
         self._backend: RemoteToolBackend | None = None
+        self.scanner: SetupScanner | None = None
+        self.bar_scheduler: BarCloseScheduler | None = None
         self.capabilities = CapabilityRegistry()
         self.capabilities.register(TRADING_CAPABILITY)
         self.capabilities.register(
@@ -98,6 +103,8 @@ class AgentRuntime:
         if self.service is None or not self.enabled:
             return
         self._stop_event.clear()
+        if self.bar_scheduler is not None:
+            self.bar_scheduler.start()
         self._task = asyncio.create_task(self._loop())
 
     async def _reconcile_stale_executions(self) -> None:
@@ -112,8 +119,10 @@ class AgentRuntime:
             logger.info("agent.stale_executions_reconciled", count=stale)
 
     async def stop(self) -> None:
-        """停止周期任务。"""
+        """停止周期任务与周期收盘扫描调度器。"""
         self._stop_event.set()
+        if self.bar_scheduler is not None:
+            await self.bar_scheduler.stop()
         if self._task is not None:
             self._task.cancel()
             with suppress(asyncio.CancelledError):
@@ -234,6 +243,16 @@ class AgentRuntime:
         )
         self.enabled = bool(config.enabled)
         self.uses_langgraph = workflow.uses_langgraph
+        self.scanner = SetupScanner(backend, self.signal_repository)
+        outcome_tracker = OutcomeTracker(self.signal_repository, backend)
+        self.bar_scheduler = BarCloseScheduler(
+            scanner=self.scanner,
+            signal_repository=self.signal_repository,
+            outcome_tracker=outcome_tracker,
+            symbols_provider=lambda: list(self.symbols),
+            scope_provider=self._resolve_account_scope,
+            on_candidate=self.submit_trigger,
+        )
         # 无论自动调度是否开启，只要模型可用即构造 service，以支持手动「立即分析」。
         self.service = AgentService(
             self.repository,
@@ -241,6 +260,8 @@ class AgentRuntime:
             workflow,
             on_call=self._on_cycle,
             section_collector=lambda syms: self.capabilities.collect_sections(syms, self.settings),
+            signal_repository=self.signal_repository,
+            scanner=self.scanner,
         )
 
     async def _resolve_account_scope(self) -> dict[str, Any]:
@@ -298,6 +319,8 @@ class AgentRuntime:
         self.enabled = False
         self.uses_langgraph = False
         self._backend = None
+        self.scanner = None
+        self.bar_scheduler = None
         self._account_scope = {}
 
     def submit_trigger(self, request: AnalysisRequest) -> TriggerSubmitResult:
@@ -316,6 +339,7 @@ class AgentRuntime:
             self.symbols,
             trade_mode=self.agent_config.trade_mode,
             account_scope=account_scope,
+            trigger={"reason": "manual"},
         )
         self.last_result = result
         self.last_run_ms = utc_now_ms()

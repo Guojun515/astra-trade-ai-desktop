@@ -1,0 +1,66 @@
+"""波段/多周期结构形态检测、共振打分与 12 项硬性入场闸门包。"""
+
+from collections.abc import Sequence
+
+from astra_trade.libs.market.setups.base import (
+    SETUP_PRIORITY,
+    Direction,
+    SetupCandidate,
+    SetupContext,
+    SetupDetector,
+    SetupType,
+    align_tick,
+    compute_net_rr,
+    to_dec,
+)
+from astra_trade.libs.market.setups.breakout_retest import BreakoutRetestDetector
+from astra_trade.libs.market.setups.gate import (
+    GateCheckItem,
+    GateConfig,
+    GateContext,
+    GateResult,
+    evaluate_gate,
+    resolve_candidate_conflicts,
+)
+from astra_trade.libs.market.setups.range_reversion import RangeReversionDetector
+from astra_trade.libs.market.setups.scorer import RuleScorer, Scorer, ScoreResult
+from astra_trade.libs.market.setups.trend_pullback import TrendPullbackDetector
+
+
+def build_default_detectors(enabled: Sequence[str] | None = None) -> list[SetupDetector]:
+    """按启用名单构造默认形态检测器列表。"""
+    catalog: dict[str, SetupDetector] = {
+        "trend_pullback": TrendPullbackDetector(),
+        "breakout_retest": BreakoutRetestDetector(),
+        "range_reversion": RangeReversionDetector(),
+    }
+    if enabled is None:
+        return list(catalog.values())
+    wanted = [str(item).strip().lower() for item in enabled]
+    return [catalog[name] for name in wanted if name in catalog]
+
+
+__all__ = [
+    "SETUP_PRIORITY",
+    "BreakoutRetestDetector",
+    "Direction",
+    "GateCheckItem",
+    "GateConfig",
+    "GateContext",
+    "GateResult",
+    "RangeReversionDetector",
+    "RuleScorer",
+    "ScoreResult",
+    "Scorer",
+    "SetupCandidate",
+    "SetupContext",
+    "SetupDetector",
+    "SetupType",
+    "TrendPullbackDetector",
+    "align_tick",
+    "build_default_detectors",
+    "compute_net_rr",
+    "evaluate_gate",
+    "resolve_candidate_conflicts",
+    "to_dec",
+]

@@ -10,6 +10,7 @@ from typing import Any
 
 import structlog
 
+from astra_trade.apps.agent.contracts.decision import AgentAction, AgentDecision
 from astra_trade.apps.agent.runtime.limits import (
     _ACTIVE_STRATEGY_STATUSES,
     _agent_monitored,
@@ -39,13 +40,17 @@ class AgentService(ContextBuilderMixin, DecisionExecutorMixin, ReverseProbeMixin
         workflow: WorkflowRunner,
         on_call: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
         section_collector: Callable[[list[str]], Awaitable[dict[str, object]]] | None = None,
+        signal_repository: Any | None = None,
+        scanner: Any | None = None,
     ) -> None:
-        """绑定审计仓储、交易后端与工作流。"""
+        """绑定审计仓储、交易后端、工作流与可选的波段信号仓储/扫描器。"""
         self._repository = repository
         self._backend = backend
         self._workflow = workflow
         self._on_call = on_call
         self._section_collector = section_collector
+        self._signal_repository = signal_repository
+        self._scanner = scanner
         self._run_lock = asyncio.Lock()
         # 本次循环对应的交易所/账户归属，写入决策与工具调用审计。
         self._account_scope: dict[str, Any] = {}
@@ -123,8 +128,74 @@ class AgentService(ContextBuilderMixin, DecisionExecutorMixin, ReverseProbeMixin
         )
         if not configured:
             configured = ["BTC-USDT"]
+
+        setup_mode = await self._setup_engine_mode()
+        reason = str((trigger or {}).get("reason") or "scheduled").strip().lower()
+        if setup_mode in {"shadow", "live"}:
+            if reason == "sentiment_event" and self._scanner is not None:
+                raw_syms = (trigger or {}).get("symbols")
+                news_syms = (
+                    [str(s) for s in raw_syms] if isinstance(raw_syms, (list, tuple)) else []
+                )
+                self._scanner.record_high_impact_news(news_syms)
+
+            if reason in {"scheduled", "sentiment_event"}:
+                mandatory = await self._monitored_symbols(configured)
+                if reason == "sentiment_event":
+                    raw_syms = (trigger or {}).get("symbols")
+                    if isinstance(raw_syms, (list, tuple)) and raw_syms:
+                        wanted = {str(s).strip().upper() for s in raw_syms}
+                        mandatory = [s for s in mandatory if s in wanted]
+                if not mandatory:
+                    return AgentRunResult(
+                        execution_id="",
+                        decision=AgentDecision(
+                            action=AgentAction.HOLD,
+                            reason="当前无持仓或活跃策略，跳过例行巡检（0 Token）",
+                        ),
+                        executed=False,
+                        status="skipped",
+                    )
+                results = []
+                for target_symbol in mandatory:
+                    sub_trigger = dict(trigger or {})
+                    sub_trigger.setdefault("cycle_mode", "monitor")
+                    results.append(
+                        await self._run_single(
+                            target_symbol,
+                            trade_mode=trade_mode,
+                            account_scope=account_scope,
+                            trigger=sub_trigger,
+                            allow_open=False,
+                        )
+                    )
+                return self._aggregate_results(results)
+
+            if reason == "setup_candidate":
+                raw_syms = (trigger or {}).get("symbols")
+                cand_syms = (
+                    [str(s).strip().upper() for s in raw_syms if str(s).strip()]
+                    if isinstance(raw_syms, (list, tuple))
+                    else []
+                )
+                target_list = cand_syms or [configured[0]]
+                results = []
+                for target_symbol in target_list:
+                    sub_trigger = dict(trigger or {})
+                    sub_trigger.setdefault("cycle_mode", "setup_review")
+                    results.append(
+                        await self._run_single(
+                            target_symbol,
+                            trade_mode=trade_mode,
+                            account_scope=account_scope,
+                            trigger=sub_trigger,
+                            allow_open=(setup_mode == "live" and target_symbol in configured),
+                        )
+                    )
+                return self._aggregate_results(results)
+
         targets = await self._plan_targets(configured, trigger)
-        results: list[AgentRunResult] = []
+        results = []
         for target_symbol, mode in targets:
             sub_trigger = dict(trigger or {})
             sub_trigger.setdefault("cycle_mode", mode)
@@ -134,10 +205,44 @@ class AgentService(ContextBuilderMixin, DecisionExecutorMixin, ReverseProbeMixin
                     trade_mode=trade_mode,
                     account_scope=account_scope,
                     trigger=sub_trigger,
-                    allow_open=target_symbol in configured,
+                    allow_open=(setup_mode == "off" and target_symbol in configured),
                 )
             )
         return self._aggregate_results(results)
+
+    async def _setup_engine_mode(self) -> str:
+        """读取当前账户的机会引擎模式；未挂载信号仓储时回退 off 兼容旧流程。"""
+        if self._signal_repository is None:
+            return "off"
+        scope = self._scope_fields()
+        try:
+            cfg = await self._signal_repository.get_setup_config(
+                exchange_id=int(scope["exchange_id"]),
+                account_id=int(scope["account_id"]),
+            )
+            return str(cfg.get("mode") or "shadow").strip().lower()
+        except Exception as exc:
+            logger.warning("agent.setup_config_unavailable", error=str(exc))
+            return "off"
+
+    async def _monitored_symbols(self, configured: list[str]) -> list[str]:
+        """返回当前存在活跃策略或非零持仓的必查币种列表。"""
+        positions = await self._safe_positions()
+        strategies = await self._safe_strategies()
+        active_symbols = {
+            str(item.get("symbol") or "").strip().upper()
+            for item in strategies
+            if str(item.get("status") or "").strip().lower() in _ACTIVE_STRATEGY_STATUSES
+        }
+        position_symbols = {
+            str(item.get("symbol") or "").strip().upper()
+            for item in positions
+            if self._has_nonzero_position(item)
+        }
+        monitored = active_symbols | position_symbols
+        return [symbol for symbol in configured if symbol in monitored] + sorted(
+            symbol for symbol in monitored if symbol and symbol not in configured
+        )
 
     async def _plan_targets(
         self,

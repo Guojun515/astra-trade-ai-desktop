@@ -1,0 +1,176 @@
+"""阶段 B 调度器、OutcomeTracker 悲观仲裁与影子模式隔离（0 Token）单元测试。"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from astra_trade.apps.agent.contracts.context import AgentContext
+from astra_trade.apps.agent.contracts.decision import AgentAction, AgentDecision
+from astra_trade.apps.agent.runtime.service import AgentService
+from astra_trade.apps.agent.scanner import (
+    SetupScanner,
+    due_symbols_at,
+    evaluate_signal_outcome,
+    next_bar_close_ms,
+)
+from astra_trade.apps.agent.workflow import WorkflowResult
+from astra_trade.libs.market.features import BarFrame
+from astra_trade.libs.storage.repositories.agent import AgentRepository
+from astra_trade.libs.storage.repositories.signal import SignalRepository
+
+
+def test_outcome_pessimistic_tie_breaker_and_t1_t2_flow() -> None:
+    """同根 K 线同时触及止损与 T1 时一律按止损优先；先达 T1 则锁半仓并推保本。"""
+    t0 = 1_700_000_000_000
+    sig = {
+        "signal_id": "sig-1",
+        "direction": "long",
+        "suggested_entry": "100",
+        "stop_price": "98",
+        "target1": "106",
+        "target2": "110",
+        "created_at_ms": t0,
+        "valid_until_ms": t0 + 3 * 3_600_000,
+    }
+
+    # 1) 悲观同根仲裁：入场当根既打穿 98 又摸到 107 -> 必须判止损 -1.0R。
+    whipsaw_bars = BarFrame.from_klines(
+        [
+            {
+                "open_time_ms": t0,
+                "open": "100.5",
+                "high": "107.0",
+                "low": "97.5",
+                "close": "106.5",
+                "volume": "1000",
+                "closed": True,
+            }
+        ],
+        timeframe="1h",
+    )
+    out_stop = evaluate_signal_outcome(sig, whipsaw_bars, horizon="24h")
+    assert out_stop["entry_touched"] is True
+    assert out_stop["hit_stop_first"] is True
+    assert out_stop["hit_t1_first"] is False
+    assert float(out_stop["simulated_r"]) == -1.0
+
+    # 2) 先回踩成交，再达 T1 平半仓，再达 T2 全平 -> 正净 R。
+    win_bars = BarFrame.from_klines(
+        [
+            {
+                "open_time_ms": t0,
+                "open": "100.5",
+                "high": "101.0",
+                "low": "99.8",
+                "close": "100.8",
+                "volume": "1000",
+                "closed": True,
+            },
+            {
+                "open_time_ms": t0 + 3_600_000,
+                "open": "100.8",
+                "high": "106.5",
+                "low": "100.5",
+                "close": "106.0",
+                "volume": "1000",
+                "closed": True,
+            },
+            {
+                "open_time_ms": t0 + 2 * 3_600_000,
+                "open": "106.0",
+                "high": "110.5",
+                "low": "105.0",
+                "close": "110.2",
+                "volume": "1000",
+                "closed": True,
+            },
+        ],
+        timeframe="1h",
+    )
+    out_win = evaluate_signal_outcome(sig, win_bars, horizon="24h")
+    assert out_win["entry_touched"] is True
+    assert out_win["hit_t1_first"] is True
+    assert out_win["hit_stop_first"] is False
+    assert float(out_win["simulated_r"]) > 3.5
+
+
+def test_scheduler_mixed_intraday_and_swing_due_symbols() -> None:
+    """支持不同币种配置不同扫盘周期（如 BTC 波段 1h + DOGE 日内 15m）。"""
+    step_15m = 900_000
+    step_1h = 3_600_000
+    assert next_bar_close_ms(step_1h + 5_000, step_1h, 20_000) == 2 * step_1h + 20_000
+
+    profiles = {"BTC-USDT": (step_1h, 20_000), "DOGE-USDT": (step_15m, 20_000)}
+    last_scanned = {"BTC-USDT": step_1h, "DOGE-USDT": step_1h}
+    # 来到 1h + 15m + 25s：仅 DOGE 到达 15m 收盘点，BTC 未到下一小时。
+    due = due_symbols_at(step_1h + step_15m + 25_000, profiles, last_scanned)
+    assert due == ["DOGE-USDT"]
+
+
+async def test_shadow_mode_skips_llm_when_flat_and_blocks_open_when_positioned(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """影子模式下：空仓时常规巡检 0 Token 跳过；有持仓时仅允许管理动作，严禁新开仓。"""
+    agent_repo = AgentRepository(session_factory)
+    signal_repo = SignalRepository(session_factory)
+    # 默认 setup_config 即为 mode="shadow"。
+
+    class _FakeBackend:
+        def __init__(self, positions: list[dict[str, Any]]) -> None:
+            self._positions = positions
+
+        async def get_market_data(self, symbol: str) -> dict[str, Any]:
+            return {"symbol": symbol, "last_price": "50000"}
+
+        async def get_position(self, symbol: str | None = None) -> list[dict[str, Any]]:
+            return self._positions
+
+        async def get_account_info(self) -> dict[str, Any]:
+            return {"available": "1000", "equity": "1000", "currency": "USDT"}
+
+        async def get_strategies(self) -> list[dict[str, Any]]:
+            return []
+
+        async def get_risk_config(self) -> dict[str, Any]:
+            return {}
+
+    captured_contexts: list[AgentContext] = []
+
+    class _SpyWorkflow:
+        async def run(self, context: AgentContext) -> WorkflowResult:
+            captured_contexts.append(context)
+            return WorkflowResult(
+                decision=AgentDecision(action=AgentAction.HOLD, reason="监控观望"),
+                model="test-model",
+            )
+
+    # 1) 空仓时：常规 scheduled 巡检必须跳过，0 次 LLM 调用。
+    flat_backend = _FakeBackend(positions=[])
+    scanner = SetupScanner(flat_backend, signal_repo)
+    service_flat = AgentService(
+        agent_repo,
+        flat_backend,  # type: ignore[arg-type]
+        _SpyWorkflow(),  # type: ignore[arg-type]
+        signal_repository=signal_repo,
+        scanner=scanner,
+    )
+    res_flat = await service_flat.run_cycle(["BTC-USDT"], trigger={"reason": "scheduled"})
+    assert res_flat.status == "skipped"
+    assert len(captured_contexts) == 0
+
+    # 2) 有持仓时：仅监控该币种，且 allowed_actions 严禁包含 open_direct / create_grid。
+    pos_backend = _FakeBackend(positions=[{"symbol": "BTC-USDT", "volume": "1", "notional": "100"}])
+    service_pos = AgentService(
+        agent_repo,
+        pos_backend,  # type: ignore[arg-type]
+        _SpyWorkflow(),  # type: ignore[arg-type]
+        signal_repository=signal_repo,
+        scanner=scanner,
+    )
+    await service_pos.run_cycle(["BTC-USDT", "ETH-USDT"], trigger={"reason": "scheduled"})
+    assert len(captured_contexts) == 1
+    assert captured_contexts[0].symbols == ["BTC-USDT"]
+    assert AgentAction.OPEN_DIRECT.value not in captured_contexts[0].allowed_actions
+    assert AgentAction.CREATE_GRID.value not in captured_contexts[0].allowed_actions
