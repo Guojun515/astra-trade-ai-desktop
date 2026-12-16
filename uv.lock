@@ -1,6 +1,11 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = "==3.11.*"
+resolution-markers = [
+    "sys_platform == 'win32'",
+    "sys_platform == 'emscripten'",
+    "sys_platform != 'emscripten' and sys_platform != 'win32'",
+]
 
 [[package]]
 name = "aiosqlite"
@@ -120,10 +125,12 @@ dependencies = [
     { name = "fastapi" },
     { name = "greenlet" },
     { name = "httpx" },
+    { name = "numpy" },
     { name = "pydantic" },
     { name = "pydantic-settings" },
     { name = "sqlalchemy" },
     { name = "structlog" },
+    { name = "ta-lib" },
     { name = "uvicorn" },
     { name = "websockets" },
 ]
@@ -133,6 +140,9 @@ ai = [
     { name = "langchain-deepseek" },
     { name = "langgraph" },
     { name = "mcp" },
+]
+factors = [
+    { name = "pandas" },
 ]
 ui = [
     { name = "pyqtgraph" },
@@ -159,16 +169,19 @@ requires-dist = [
     { name = "langchain-deepseek", marker = "extra == 'ai'", specifier = ">=1.2.1" },
     { name = "langgraph", marker = "extra == 'ai'", specifier = ">=1.2.25" },
     { name = "mcp", marker = "extra == 'ai'", specifier = ">=2.3.0" },
+    { name = "numpy", specifier = ">=2.0.0" },
+    { name = "pandas", marker = "extra == 'factors'", specifier = ">=2.2.0" },
     { name = "pydantic", specifier = ">=2.14.4" },
     { name = "pydantic-settings", specifier = ">=2.0" },
     { name = "pyqtgraph", marker = "extra == 'ui'", specifier = ">=0.13.7" },
     { name = "pyside6", marker = "extra == 'ui'", specifier = ">=6.12.1" },
     { name = "sqlalchemy", specifier = ">=2.1.10" },
     { name = "structlog", specifier = ">=26.1.0" },
+    { name = "ta-lib", specifier = ">=0.6.0" },
     { name = "uvicorn", specifier = ">=0.55.0" },
     { name = "websockets", specifier = ">=17.4" },
 ]
-provides-extras = ["ui", "ai"]
+provides-extras = ["ui", "ai", "factors"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -919,6 +932,27 @@ wheels = [
 ]
 
 [[package]]
+name = "pandas"
+version = "3.1.2"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "numpy" },
+    { name = "python-dateutil" },
+    { name = "tzdata", marker = "sys_platform == 'emscripten' or sys_platform == 'win32'" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/8e/1c/c72c50f6da0283a55096f004c67ecf8f4523eae4dc97fe2b124332ba58f6/pandas-3.1.2.tar.gz", hash = "sha256:66c6613dbc2b5e47c1e716d8b74e78849e19ec8ef61b60d4752e725bf61e758b", size = 5939817, upload-time = "2026-11-30T17:15:19.293Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/61/ca/d4b9a632144a8162e13f3bb5839519412eeb9503a3ff9c500bbcf7655d05/pandas-3.1.2-cp311-cp311-macosx_10_9_x86_64.whl", hash = "sha256:85cbe4d138db8270bc8dfbe25876aa5a5e2651e61f333e18f87ce1b582cc887b", size = 11604824, upload-time = "2026-11-30T17:12:33.275Z" },
+    { url = "https://files.pythonhosted.org/packages/17/35/b6c67fb514093975a3a03b01b43ba678bca8b49e076cf34f6dca912f4544/pandas-3.1.2-cp311-cp311-macosx_11_0_arm64.whl", hash = "sha256:2f3e8dfbf4d71b4a149fbe0a3a1b9ce36f37b516da96fb48fe10ed519ab64e9d", size = 11168536, upload-time = "2026-11-30T17:12:37.055Z" },
+    { url = "https://files.pythonhosted.org/packages/d2/7c/c0f07ef497e774a4a61c19923cea97881b9c99a43c11db981b67a23711fc/pandas-3.1.2-cp311-cp311-manylinux_2_24_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:70f54e6b3903ee68121387aad456d7a4949f31271e5ea42c23358078e6d4a7fb", size = 11759947, upload-time = "2026-11-30T17:12:39.753Z" },
+    { url = "https://files.pythonhosted.org/packages/de/69/7062050d295addc084c5fe1890b74ae24ff2d84a3ac4b94a86766d54b673/pandas-3.1.2-cp311-cp311-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:430246ff24c68d22e83a00976928095bee4bf82885ce5123ef71baa0f303dbbd", size = 12364446, upload-time = "2026-11-30T17:12:42.284Z" },
+    { url = "https://files.pythonhosted.org/packages/14/e4/377801041797d26498e6e983b276d8a9c6d9edb27a81d5e695f3dc949b1f/pandas-3.1.2-cp311-cp311-musllinux_1_2_aarch64.whl", hash = "sha256:ac3c31358d531d7a25057e88f5eaf1fbe98262e7195da7a521ac5a7b22d67725", size = 12781582, upload-time = "2026-11-30T17:12:44.982Z" },
+    { url = "https://files.pythonhosted.org/packages/d1/e4/edb5d6babe33c9351083391ab7579b5340a4c870c20a26d781d7564b4f1a/pandas-3.1.2-cp311-cp311-musllinux_1_2_x86_64.whl", hash = "sha256:c1b25481af2eb2697c1cabaffd81f369110f617ead19583d7fd6fa354f3e2ec0", size = 13434835, upload-time = "2026-11-30T17:12:47.797Z" },
+    { url = "https://files.pythonhosted.org/packages/a6/57/c2f8f37a0ef8a32ac057a45a0fae3437725677acb7ac433d20bfb56c708d/pandas-3.1.2-cp311-cp311-win_amd64.whl", hash = "sha256:8d05bf79cd3527d60b2d43f64f3463ed959697e5eada0e26dcfb742d49058441", size = 10900220, upload-time = "2026-11-30T17:12:50.381Z" },
+    { url = "https://files.pythonhosted.org/packages/d3/17/adf5d0625a7504f2b9b1f3af4de74956be2cf7f982d438b5bd33842f7b92/pandas-3.1.2-cp311-cp311-win_arm64.whl", hash = "sha256:bf7141faf7e7eb45c63eee54e159d145a655b8cf2996fb08fa0cd6189e713141", size = 10294020, upload-time = "2026-11-30T17:12:53.097Z" },
+]
+
+[[package]]
 name = "pathspec"
 version = "1.1.1"
 source = { registry = "https://pypi.org/simple" }
@@ -1205,6 +1239,18 @@ wheels = [
 ]
 
 [[package]]
+name = "python-dateutil"
+version = "4.0.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "tzdata" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/18/39/b3927f3616f6223832f9b760e4208e8a7c7e1dea2b4d9ad7d32a5d214c3a/python_dateutil-4.0.0.tar.gz", hash = "sha256:d7295ff14fdc0f92f662100bfb6c551d160ca090f2939f1ec5b9794265c03f06", size = 250419, upload-time = "2026-11-01T07:02:42.426Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/2f/a9/52b89563d154433d79b51ed1eb4842bf7334cb2696891a7fe135618853d7/python_dateutil-4.0.0-py3-none-any.whl", hash = "sha256:a5e246f79eb80475e691bf93862cead98decd8a498cf53ba0516fcdc0f50dc1c", size = 92853, upload-time = "2026-11-01T07:02:40.797Z" },
+]
+
+[[package]]
 name = "python-dotenv"
 version = "1.2.4"
 source = { registry = "https://pypi.org/simple" }
@@ -1472,6 +1518,26 @@ wheels = [
 ]
 
 [[package]]
+name = "ta-lib"
+version = "0.8.4"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "numpy" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/6b/7a/4338860b0bc9f8eff7eb280d34d9f678ba40c3fe841f04e8288a1953166b/ta_lib-0.8.4.tar.gz", hash = "sha256:9278b35d1844307e9e89924565a871c618f6269eb2aa8ebf69b29bf33dc5376f", size = 1840089, upload-time = "2026-12-05T04:22:51.139Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/37/ed/4a47273a8b14bc2d887b9cbf67e35e1dc2e8a4303587c42657dbc49532c1/ta_lib-0.8.4-cp311-cp311-macosx_10_9_x86_64.whl", hash = "sha256:258998bd1a5a47ab71ad567d9324d57367609b46301533b3e368f7bc72b34309", size = 4813435, upload-time = "2026-12-05T04:20:38.077Z" },
+    { url = "https://files.pythonhosted.org/packages/5f/dd/b96e9434641410d9a651022d5cc3a198f70c1fe15911edf8b6300c931c8d/ta_lib-0.8.4-cp311-cp311-macosx_11_0_arm64.whl", hash = "sha256:bb8873563b127c9e984c94bc9f77f95a8bff58e561cacb2d5ba99533871aa2da", size = 4566076, upload-time = "2026-12-05T04:20:39.802Z" },
+    { url = "https://files.pythonhosted.org/packages/92/a5/2ad4692a7f50cef14d3ca39f6ad3c7cc062cab0687330a6228cd0868b36c/ta_lib-0.8.4-cp311-cp311-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:4055039164d8cd8f32e643bd0bf56f914a18a805cf259dacfff7ac37865ffc6d", size = 4793565, upload-time = "2026-12-05T04:20:41.702Z" },
+    { url = "https://files.pythonhosted.org/packages/0d/15/d1fe1b654b8b58214c7899f49732a5f730622fed300a136539059db1a470/ta_lib-0.8.4-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:6396fb43ca7c49286d4d291845b509bc1959ef9b6452aafb34b57bd54aa7fbff", size = 5611256, upload-time = "2026-12-05T04:20:43.468Z" },
+    { url = "https://files.pythonhosted.org/packages/dd/4a/5dc69fbac64dde16b8e9e5ce34392328e557e140ace1d47bf28edfc8d9df/ta_lib-0.8.4-cp311-cp311-musllinux_1_2_aarch64.whl", hash = "sha256:748d7674a51e2a827270e51adfdfb5bb9dfaad9f0a56a1f8a71c2b774fec2eb1", size = 4860163, upload-time = "2026-12-05T04:20:45.481Z" },
+    { url = "https://files.pythonhosted.org/packages/2f/32/574d9076e88e719436f7a6bd7ab092368493b8fea7a75e14238aa235e232/ta_lib-0.8.4-cp311-cp311-musllinux_1_2_x86_64.whl", hash = "sha256:52ac935a07498424cf77bb97fc4c9b11420601690a2ca26ede77f2a56261ad75", size = 5202607, upload-time = "2026-12-05T04:20:47.209Z" },
+    { url = "https://files.pythonhosted.org/packages/8d/ca/92c0bd873876df8100c6125bc1434a49267f5505bc015baa79dd5e458371/ta_lib-0.8.4-cp311-cp311-win32.whl", hash = "sha256:64606caed3ca81ac42e969aca2c3c4600eaafe003ec888551328d1e3c5f854ab", size = 3623550, upload-time = "2026-12-05T04:20:52.706Z" },
+    { url = "https://files.pythonhosted.org/packages/78/cc/f49e724e0a976180b8257f1ee52fa5bdffab9a99b2e28b697d7da6926671/ta_lib-0.8.4-cp311-cp311-win_amd64.whl", hash = "sha256:c47623aff07bd3f0fad120b8e23066412b4f27d95c2187595b51148c6b5bddc4", size = 4301291, upload-time = "2026-12-05T04:20:49.08Z" },
+    { url = "https://files.pythonhosted.org/packages/3a/3a/681dc5d1ae8cc5c6faa12d51d45765204552695d0592359eb08e91606f7e/ta_lib-0.8.4-cp311-cp311-win_arm64.whl", hash = "sha256:db4e29a9fc303fbc723ca535b0219145dbb2e3fec15d29dfd5d8332fd342ea6c", size = 3621921, upload-time = "2026-12-05T04:20:50.855Z" },
+]
+
+[[package]]
 name = "tenacity"
 version = "9.2.1"
 source = { registry = "https://pypi.org/simple" }
@@ -1527,6 +1593,15 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/ff/50/0195198eb1d75bab716bb0a813abea4cc394bfa17a92a189f021a34859af/typing_inspection-0.4.5.tar.gz", hash = "sha256:7f16c411e7930dc79596d42ab44672a3fe5f60eb34b781a1647e7872363120c7", size = 81194, upload-time = "2026-11-04T14:13:23.774Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/de/0c/ea2544850a7c135e15033a5c7a8e7211136184b7ae63e2239d557c2b3019/typing_inspection-0.4.5-py3-none-any.whl", hash = "sha256:bc210535442b39e1bf2805e0c7a17dfd6a4ace760c84c7f7d16245d23a6b1c39", size = 14874, upload-time = "2026-11-04T14:13:22.616Z" },
+]
+
+[[package]]
+name = "tzdata"
+version = "2026.6"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/7a/29/6a1391d31cd00ff9e927215a224a880e1e84e826b64ba80a499e51c074d8/tzdata-2026.6.tar.gz", hash = "sha256:85d2cd9c09f81f0bb29db27759fc83af4f1e620efb814f8c5bf8b4cc4feece6d", size = 201017, upload-time = "2026-10-28T09:57:09.137Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/0a/66/9a06c2227fedfd4919f0eaaa8b94377d9730882a7e4f95823c9a331ab5e1/tzdata-2026.6-py2.py3-none-any.whl", hash = "sha256:0a10eec6e13ef16b627fabed9a5f2ba61a62b1c67f327305f4e7e412a70b4aec", size = 348210, upload-time = "2026-10-28T09:57:07.276Z" },
 ]
 
 [[package]]
