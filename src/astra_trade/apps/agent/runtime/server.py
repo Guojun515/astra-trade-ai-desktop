@@ -211,17 +211,35 @@ def create_agent_app(runtime: AgentRuntime, token: str) -> FastAPI:
         outcomes = await runtime.signal_repository.list_outcomes(signal_id)
         return {**item, "outcomes": outcomes}
 
+    async def _current_scope() -> tuple[int, int]:
+        resolver = getattr(runtime, "_resolve_account_scope", None)
+        if not callable(resolver):
+            return 0, 0
+        scope = await resolver()
+        if not isinstance(scope, dict):
+            return 0, 0
+        return int(scope.get("exchange_id") or 0), int(scope.get("account_id") or 0)
+
     @app.get("/api/setup-config", dependencies=[Depends(require_token)])
     async def get_setup_config() -> dict[str, Any]:
-        """读取当前机会引擎模式、扫盘周期预设与闸门参数。"""
-        return await runtime.signal_repository.get_setup_config()
+        """读取当前主账户的机会引擎模式、扫盘周期预设与闸门参数。"""
+        exchange_id, account_id = await _current_scope()
+        return await runtime.signal_repository.get_setup_config(
+            exchange_id=exchange_id,
+            account_id=account_id,
+        )
 
     @app.put("/api/setup-config", dependencies=[Depends(require_token)])
     async def update_setup_config(
-        body: dict[str, Any] = Body(default_factory=dict),
+        body: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """更新机会引擎模式、扫盘周期预设与闸门参数。"""
-        return await runtime.signal_repository.update_setup_config(body)
+        """更新当前主账户的机会引擎模式、扫盘周期预设与闸门参数。"""
+        exchange_id, account_id = await _current_scope()
+        return await runtime.signal_repository.update_setup_config(
+            dict(body or {}),
+            exchange_id=exchange_id,
+            account_id=account_id,
+        )
 
     return app
 
