@@ -10,6 +10,7 @@ from PySide6.QtCore import QSize, Qt
 from PySide6.QtWidgets import (
     QDialog,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QLineEdit,
     QPlainTextEdit,
@@ -24,6 +25,7 @@ from astra_trade.apps.desktop.theme.icons import make_icon
 from astra_trade.apps.desktop.viewmodels.context import DesktopContext
 from astra_trade.apps.desktop.views.base import BasePage
 from astra_trade.apps.desktop.widgets.combo import ComboBox, current_value
+from astra_trade.apps.desktop.widgets.data_table import Column, DataTable
 from astra_trade.apps.desktop.widgets.empty_state import EmptyStateWidget
 from astra_trade.apps.desktop.widgets.loading import LoadingButton
 from astra_trade.apps.desktop.widgets.panel import Panel
@@ -123,6 +125,101 @@ class SignalDetailDialog(QDialog):
         layout.addLayout(footer)
 
 
+class ScanDetailDialog(QDialog):
+    """最近一次机会扫描（定时收盘或手动触发）的逐币种明细弹窗。"""
+
+    def __init__(self, scan: dict[str, Any], parent: QWidget | None = None) -> None:
+        """构建扫盘明细弹窗。"""
+        super().__init__(parent)
+        self.setWindowTitle("最近扫盘详细记录")
+        self.resize(760, 460)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 16, 18, 16)
+        layout.setSpacing(12)
+
+        ts_ms = int(scan.get("created_at_ms") or 0)
+        ts_text = (
+            datetime.fromtimestamp(ts_ms / 1000).strftime("%Y-%m-%d %H:%M:%S")
+            if ts_ms > 0
+            else datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        )
+        src_text = "手动扫描" if scan.get("source") == "manual" else "定时扫盘"
+        mode = str(scan.get("mode") or "shadow")
+        scanned = int(scan.get("scanned") or 0)
+        created = int(scan.get("signals_created") or 0)
+        candidates = int(scan.get("candidates") or 0)
+
+        title = QLabel(f"{src_text}明细 · {ts_text}", self)
+        title.setObjectName("SectionTitle")
+        layout.addWidget(title)
+
+        meta = QLabel(
+            f"模式：{mode}  ·  已扫描 {scanned} 个币种  ·  新增 {created} 条信号  ·  通过闸门 {candidates} 条",
+            self,
+        )
+        meta.setObjectName("Muted")
+        layout.addWidget(meta)
+
+        table = DataTable(
+            [
+                Column("币种", resize=QHeaderView.ResizeMode.Fixed, width=116),
+                Column("市场状态", resize=QHeaderView.ResizeMode.Fixed, width=180),
+                Column("扫描结果", resize=QHeaderView.ResizeMode.Fixed, width=130),
+                Column("命中详情", resize=QHeaderView.ResizeMode.Stretch),
+            ],
+            self,
+            sortable=False,
+            row_height=36,
+        )
+        raw_items = scan.get("items")
+        items = (
+            [it for it in raw_items if isinstance(it, dict)] if isinstance(raw_items, list) else []
+        )
+        rows: list[list[str]] = []
+        badges: list[tuple[str, str]] = []
+        for it in items:
+            sym = str(it.get("symbol") or "--")
+            reg_raw = str(it.get("regime") or "TRANSITION")
+            reg = REGIME_LABELS.get(reg_raw, reg_raw)
+            winner = it.get("winner")
+            item_created = int(it.get("signals_created") or 0)
+            if winner:
+                direction = "做多" if str(it.get("direction") or "").lower() == "long" else "做空"
+                score = it.get("score")
+                score_text = f" · {score}分" if score is not None else ""
+                setup_text = SETUP_LABELS.get(str(winner), str(winner))
+                res_text, tone = "通过闸门", "success"
+                detail = f"{setup_text} ({direction}){score_text}"
+            elif item_created > 0:
+                res_text, tone = "闸门拦截", "warning"
+                detail = f"命中形态但被闸门拦截（新增 {item_created} 条记录）"
+            else:
+                res_text, tone = "未命中形态", "neutral"
+                detail = "--"
+            rows.append([sym, reg, res_text, detail])
+            badges.append((res_text, tone))
+        table.set_rows(rows)
+        for idx, (res_text, tone) in enumerate(badges):
+            holder = QWidget(table)
+            h_layout = QHBoxLayout(holder)
+            h_layout.setContentsMargins(6, 0, 6, 0)
+            h_layout.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+            h_layout.addWidget(StatusBadge(res_text, tone, holder))
+            table.setCellWidget(idx, 2, holder)
+        if not rows:
+            table.set_empty_state("暂无币种明细", "本次扫描未返回逐币种记录")
+        layout.addWidget(table, 1)
+
+        footer = QHBoxLayout()
+        footer.addStretch(1)
+        close_btn = QPushButton("关闭", self)
+        close_btn.setObjectName("Primary")
+        close_btn.clicked.connect(self.accept)
+        footer.addWidget(close_btn)
+        layout.addLayout(footer)
+
+
 class SignalsPage(BasePage):
     """纯记录与复盘视图：对齐策略管理页的汇总卡 + 复合行卡片列表布局。"""
 
@@ -137,6 +234,7 @@ class SignalsPage(BasePage):
         tokens = context.theme.tokens
         self._all_signals: list[dict[str, Any]] = []
         self._row_cards: dict[str, SignalRowCard] = {}
+        self._last_scan: dict[str, Any] | None = None
         self._selected_id = ""
         self._status = ""
         self._query = ""
@@ -210,11 +308,21 @@ class SignalsPage(BasePage):
         self.panel.add_header_action(self.search)
         self.panel.add_header_action(self.status_filter)
 
-        self.scan_summary_label = QLabel("", self.panel)
+        self.scan_bar = QWidget(self.panel)
+        scan_bar_layout = QHBoxLayout(self.scan_bar)
+        scan_bar_layout.setContentsMargins(2, 0, 2, 2)
+        scan_bar_layout.setSpacing(10)
+        self.scan_summary_label = QLabel("", self.scan_bar)
         self.scan_summary_label.setObjectName("Muted")
-        self.scan_summary_label.setWordWrap(True)
-        self.scan_summary_label.hide()
-        self.panel.add_widget(self.scan_summary_label)
+        self.scan_detail_btn = QPushButton("查看详细记录", self.scan_bar)
+        self.scan_detail_btn.setObjectName("LinkButton")
+        self.scan_detail_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.scan_detail_btn.clicked.connect(self._open_last_scan_detail)
+        scan_bar_layout.addWidget(self.scan_summary_label)
+        scan_bar_layout.addWidget(self.scan_detail_btn)
+        scan_bar_layout.addStretch(1)
+        self.scan_bar.hide()
+        self.panel.add_widget(self.scan_bar)
 
         scroll = QScrollArea(self.panel)
         scroll.setWidgetResizable(True)
@@ -289,7 +397,8 @@ class SignalsPage(BasePage):
             if not ok:
                 msg = str(result.get("message") or "扫描未执行")
                 self.scan_summary_label.setText(msg)
-                self.scan_summary_label.show()
+                self.scan_detail_btn.hide()
+                self.scan_bar.show()
                 if hasattr(self.context, "theme"):
                     show_toast(self, msg, self.context.theme.tokens, level="warning")
                 return
@@ -301,21 +410,13 @@ class SignalsPage(BasePage):
                 f"手动扫描完成（{mode}）：已扫描 {scanned} 个币种，"
                 f"新增 {created} 条信号，通过闸门 {candidates} 条"
             )
-            raw_items = result.get("items")
-            items = (
-                [it for it in raw_items if isinstance(it, dict)]
-                if isinstance(raw_items, list)
-                else []
+            self._render_last_scan(
+                {
+                    **result,
+                    "source": "manual",
+                    "created_at_ms": int(datetime.now().timestamp() * 1000),
+                }
             )
-            now_text = datetime.now().strftime("%H:%M:%S")
-            if items:
-                formatted = [_format_scan_item(it) for it in items]
-                self.scan_summary_label.setText(
-                    f"最近扫描 [{now_text}]： " + "  |  ".join(formatted)
-                )
-            else:
-                self.scan_summary_label.setText(f"最近扫描 [{now_text}]：{msg}")
-            self.scan_summary_label.show()
             if hasattr(self.context, "theme"):
                 show_toast(self, msg, self.context.theme.tokens, level="success")
             self.refresh(force=True)
@@ -325,7 +426,8 @@ class SignalsPage(BasePage):
             self.scan_btn.setText("立即扫描")
             err = f"手动扫描失败: {msg}"
             self.scan_summary_label.setText(err)
-            self.scan_summary_label.show()
+            self.scan_detail_btn.hide()
+            self.scan_bar.show()
             if hasattr(self.context, "theme"):
                 show_toast(self, err, self.context.theme.tokens, level="error")
 
@@ -370,24 +472,29 @@ class SignalsPage(BasePage):
             self._render_last_scan(last_scan)
 
     def _render_last_scan(self, scan: dict[str, Any]) -> None:
-        """渲染最近一次扫盘（定时收盘或手动触发）的逐币种状态摘要。"""
+        """单行展示最近一次扫盘时间与计数，详细逐币种记录通过按钮弹窗查看。"""
+        self._last_scan = dict(scan)
         ts_ms = int(scan.get("created_at_ms") or 0)
         ts_text = (
-            datetime.fromtimestamp(ts_ms / 1000).strftime("%H:%M:%S")
+            datetime.fromtimestamp(ts_ms / 1000).strftime("%Y-%m-%d %H:%M:%S")
             if ts_ms > 0
-            else datetime.now().strftime("%H:%M:%S")
+            else datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         )
         src_text = "手动扫描" if scan.get("source") == "manual" else "定时扫盘"
-        raw_items = scan.get("items")
-        items = (
-            [it for it in raw_items if isinstance(it, dict)] if isinstance(raw_items, list) else []
+        scanned = int(scan.get("scanned") or 0)
+        created = int(scan.get("signals_created") or 0)
+        candidates = int(scan.get("candidates") or 0)
+        self.scan_summary_label.setText(
+            f"最近{src_text}：{ts_text}（共 {scanned} 个币种 · 新增 {created} · 通过 {candidates}）"
         )
-        if items:
-            formatted = [_format_scan_item(it) for it in items]
-            self.scan_summary_label.setText(
-                f"最近{src_text} [{ts_text}]： " + "  |  ".join(formatted)
-            )
-            self.scan_summary_label.show()
+        self.scan_detail_btn.show()
+        self.scan_bar.show()
+
+    def _open_last_scan_detail(self) -> None:
+        """打开最近一次扫盘的逐币种详细记录弹窗。"""
+        if self._last_scan is None:
+            return
+        ScanDetailDialog(self._last_scan, self).exec()
 
     def _apply_perf(self, perf: dict[str, Any]) -> None:
         total = int(perf.get("total_evaluated") or 0)
@@ -498,4 +605,4 @@ class SignalsPage(BasePage):
         SignalDetailDialog(item, self).exec()
 
 
-__all__ = ["SignalDetailDialog", "SignalsPage"]
+__all__ = ["ScanDetailDialog", "SignalDetailDialog", "SignalsPage"]
