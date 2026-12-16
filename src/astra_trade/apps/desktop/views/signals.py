@@ -1,18 +1,21 @@
-"""桌面端「机会信号」记录与复盘看板（对齐策略管理页面视觉与表格规范）。"""
+"""桌面端「机会信号」记录与复盘看板（与策略管理页一致的复合行卡片布局）。"""
 
 from __future__ import annotations
 
 from datetime import datetime
 from typing import Any
 
+import shiboken6
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtWidgets import (
+    QDialog,
     QHBoxLayout,
-    QHeaderView,
     QLabel,
     QLineEdit,
     QPlainTextEdit,
     QPushButton,
+    QScrollArea,
+    QVBoxLayout,
     QWidget,
 )
 
@@ -21,19 +24,17 @@ from astra_trade.apps.desktop.theme.icons import make_icon
 from astra_trade.apps.desktop.viewmodels.context import DesktopContext
 from astra_trade.apps.desktop.views.base import BasePage
 from astra_trade.apps.desktop.widgets.combo import ComboBox, current_value
-from astra_trade.apps.desktop.widgets.data_table import Column, DataTable
+from astra_trade.apps.desktop.widgets.empty_state import EmptyStateWidget
 from astra_trade.apps.desktop.widgets.loading import LoadingButton
 from astra_trade.apps.desktop.widgets.panel import Panel
+from astra_trade.apps.desktop.widgets.signal_row_card import (
+    REGIME_LABELS,
+    SETUP_LABELS,
+    SignalRowCard,
+)
 from astra_trade.apps.desktop.widgets.status_badge import StatusBadge
 from astra_trade.apps.desktop.widgets.summary_card import SummaryCard
 from astra_trade.apps.desktop.widgets.toast import show_toast
-
-_REGIME_LABELS: dict[str, str] = {
-    "TREND_UP": "上升趋势(TREND_UP)",
-    "TREND_DOWN": "下降趋势(TREND_DOWN)",
-    "RANGE": "区间震荡(RANGE)",
-    "TRANSITION": "过渡观望(TRANSITION)",
-}
 
 _MODE_LABELS: dict[str, tuple[str, str]] = {
     "live": ("实盘启用 (live)", "success"),
@@ -48,31 +49,12 @@ _PROFILE_LABELS: dict[str, str] = {
     "custom": "自定义",
 }
 
-_SETUP_LABELS: dict[str, str] = {
-    "trend_pullback": "S1 趋势回调",
-    "breakout_retest": "S2 突破回踩",
-    "range_reversion": "S3 区间反转",
-}
-
-_STATUS_LABELS: dict[str, tuple[str, str]] = {
-    "shadow_logged": ("影子记录", "info"),
-    "candidate": ("待复核", "info"),
-    "gate_rejected": ("闸门拦截", "warning"),
-    "vetoed": ("LLM 否决", "warning"),
-    "approved": ("已批准", "success"),
-    "pending_entry": ("限价挂单中", "info"),
-    "filled": ("已成交", "success"),
-    "expired": ("已过期", "neutral"),
-    "invalidated": ("已失效", "neutral"),
-    "closed": ("已平仓", "neutral"),
-}
-
 
 def _format_scan_item(item: dict[str, Any]) -> str:
     """将单币种扫描结果格式化为可读文本。"""
     symbol = str(item.get("symbol") or "-")
     regime_raw = str(item.get("regime") or "TRANSITION")
-    regime = _REGIME_LABELS.get(regime_raw, regime_raw)
+    regime = REGIME_LABELS.get(regime_raw, regime_raw)
     winner = item.get("winner")
     created = int(item.get("signals_created") or 0)
     if winner:
@@ -85,18 +67,59 @@ def _format_scan_item(item: dict[str, Any]) -> str:
     return f"{symbol}: {regime} · 未命中入场形态"
 
 
-def _badge_cell(text: str, tone: str, parent: QWidget) -> QWidget:
-    """构造表格单元格内居左对齐的状态徽章容器。"""
-    holder = QWidget(parent)
-    layout = QHBoxLayout(holder)
-    layout.setContentsMargins(6, 0, 6, 0)
-    layout.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-    layout.addWidget(StatusBadge(text, tone, holder))
-    return holder
+class SignalDetailDialog(QDialog):
+    """单条机会信号的 12 项硬闸门逐项明细与打分拆解弹窗。"""
+
+    def __init__(self, item: dict[str, Any], parent: QWidget | None = None) -> None:
+        """构建信号详情弹窗。"""
+        super().__init__(parent)
+        self.setWindowTitle(f"机会信号明细 · {item.get('symbol') or ''}")
+        self.resize(680, 520)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 16, 18, 16)
+        layout.setSpacing(12)
+
+        setup_raw = str(item.get("setup_type") or "")
+        setup_text = SETUP_LABELS.get(setup_raw, setup_raw)
+        direction = "做多" if str(item.get("direction") or "").lower() == "long" else "做空"
+        title = QLabel(f"{item.get('symbol') or '--'} · {setup_text} ({direction})", self)
+        title.setObjectName("SectionTitle")
+        layout.addWidget(title)
+
+        lines = [
+            f"信号 ID：{item.get('signal_id')}    状态：{item.get('status')}    "
+            f"市场状态：{REGIME_LABELS.get(str(item.get('regime') or ''), str(item.get('regime') or ''))}",
+            f"建议入场：{item.get('suggested_entry')}    回踩区间：[{item.get('entry_low')}, {item.get('entry_high')}]",
+            f"止损价：{item.get('stop_price')}    T1：{item.get('target1')}    "
+            f"T2：{item.get('target2') or '--'}    扣费净RR：{item.get('rr_t1')}R",
+            f"规则评分：{item.get('score')} 分    拒绝码：{item.get('reject_code') or '无'}",
+            f"形态理由：{', '.join(item.get('reasons') or []) or '--'}",
+            f"打分拆解：{item.get('score_breakdown') or {}}",
+            "",
+            "================ 12 项硬性入场闸门逐项明细 ================",
+        ]
+        for chk in item.get("gate_checks") or []:
+            if isinstance(chk, dict):
+                mark = "✅" if chk.get("passed") else "❌"
+                lines.append(f"{mark} {chk.get('name')}: {chk.get('detail')}")
+
+        viewer = QPlainTextEdit(self)
+        viewer.setReadOnly(True)
+        viewer.setPlainText("\n".join(lines))
+        layout.addWidget(viewer, 1)
+
+        footer = QHBoxLayout()
+        footer.addStretch(1)
+        close_btn = QPushButton("关闭", self)
+        close_btn.setObjectName("Primary")
+        close_btn.clicked.connect(self.accept)
+        footer.addWidget(close_btn)
+        layout.addLayout(footer)
 
 
 class SignalsPage(BasePage):
-    """纯记录与复盘视图：对齐策略管理页面的汇总卡、卡片面板与 DataTable 规范。"""
+    """纯记录与复盘视图：对齐策略管理页的汇总卡 + 复合行卡片列表布局。"""
 
     def __init__(self, context: DesktopContext, parent: QWidget | None = None) -> None:
         """构建机会信号记录与复盘看板。"""
@@ -108,7 +131,8 @@ class SignalsPage(BasePage):
         )
         tokens = context.theme.tokens
         self._all_signals: list[dict[str, Any]] = []
-        self._visible_signals: list[dict[str, Any]] = []
+        self._row_cards: dict[str, SignalRowCard] = {}
+        self._selected_id = ""
         self._query = ""
 
         # 页头操作区（与策略管理页面一致）。
@@ -150,18 +174,18 @@ class SignalsPage(BasePage):
             summary_layout.addWidget(card, 1)
         self.content.addLayout(summary_layout)
 
-        # 2. 主表格卡片：信号流水（搜索框 + 状态筛选置于 Panel 标题栏右侧）。
+        # 2. 主列表卡片：与策略管理页一致的 Panel + QScrollArea + 复合行卡片。
         self.panel = Panel(
             "信号流水",
-            "按时间倒序展示结构扫描记录，点击行查看 12 项硬闸门逐项明细",
+            "按时间倒序展示结构扫描记录，双击行或点「闸门详情」查看 12 项硬闸门逐项明细",
             self,
-            spacing=8,
+            spacing=6,
             header_gap=8,
         )
         self.search = QLineEdit(self.panel)
         self.search.setPlaceholderText("搜索币种 / 形态 / 拒绝码")
         self.search.setClearButtonEnabled(True)
-        self.search.setFixedWidth(210)
+        self.search.setFixedWidth(220)
         self.search.setFixedHeight(30)
         self.search.textChanged.connect(self._on_search_changed)
 
@@ -186,48 +210,33 @@ class SignalsPage(BasePage):
         self.scan_summary_label.hide()
         self.panel.add_widget(self.scan_summary_label)
 
-        self.table = DataTable(
-            [
-                Column("时间", resize=QHeaderView.ResizeMode.Fixed, width=106),
-                Column("币种", resize=QHeaderView.ResizeMode.Fixed, width=104),
-                Column("形态", resize=QHeaderView.ResizeMode.Fixed, width=116),
-                Column("方向", resize=QHeaderView.ResizeMode.Fixed, width=76),
-                Column("状态", resize=QHeaderView.ResizeMode.Fixed, width=106),
-                Column("市场状态", resize=QHeaderView.ResizeMode.Fixed, width=112),
-                Column("评分", resize=QHeaderView.ResizeMode.Fixed, width=66),
-                Column("建议入场", resize=QHeaderView.ResizeMode.Stretch),
-                Column("止损 / T1", resize=QHeaderView.ResizeMode.Stretch),
-                Column("净RR / 拒绝码", resize=QHeaderView.ResizeMode.Stretch),
-            ],
-            self.panel,
-            sortable=False,
-            row_height=38,
-        )
-        self.table.set_empty_state(
+        scroll = QScrollArea(self.panel)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        list_content = QWidget(scroll)
+        list_content.setObjectName("StrategyListContent")
+        self._list_layout = QVBoxLayout(list_content)
+        self._list_layout.setContentsMargins(0, 0, 0, 0)
+        self._list_layout.setSpacing(0)
+        self._rows_layout = QVBoxLayout()
+        self._rows_layout.setContentsMargins(0, 0, 0, 0)
+        self._rows_layout.setSpacing(8)
+        self._list_layout.addLayout(self._rows_layout)
+        self._list_layout.addStretch(1)
+        self.empty_state = EmptyStateWidget(
             "暂无机会信号",
             "等待 K 线收盘自动扫盘，或点击「立即扫描」手动检查当前结构",
+            list_content,
             action_text="立即扫描",
-            action=self.trigger_manual_scan,
         )
-        self.table.itemSelectionChanged.connect(self._on_row_selected)
-        self.panel.add_widget(self.table, 1)
-        self.content.addWidget(self.panel, 3)
-
-        # 3. 底部详情卡片：12 项闸门明细与命中理由。
-        self.detail_panel = Panel(
-            "信号明细与 12 项硬闸门",
-            "选中上方信号行查看逐项闸门检查结果、打分拆解与命中理由",
-            self,
-            spacing=6,
-            header_gap=6,
-        )
-        self.detail_box = QPlainTextEdit(self.detail_panel)
-        self.detail_box.setReadOnly(True)
-        self.detail_box.setPlaceholderText(
-            "点击上方信号行查看 12 项硬闸门逐项明细、打分拆解与命中理由；手动扫描后也会在此显示逐币种状态…"
-        )
-        self.detail_panel.add_widget(self.detail_box, 1)
-        self.content.addWidget(self.detail_panel, 2)
+        self.empty_state.action_clicked.connect(self.trigger_manual_scan)
+        self.empty_state.hide()
+        self._list_layout.addWidget(self.empty_state)
+        self._list_layout.addStretch(1)
+        scroll.setWidget(list_content)
+        self.panel.add_widget(scroll, 1)
+        self.content.addWidget(self.panel, 1)
 
     def _refresh_with_loading(self) -> None:
         """手动点击刷新时显示加载态。"""
@@ -247,7 +256,7 @@ class SignalsPage(BasePage):
         }
 
     def apply_data(self, data: Any) -> None:
-        """渲染配置摘要、指标卡与信号表格。"""
+        """渲染配置摘要、指标卡与复合行卡片列表。"""
         if not isinstance(data, dict):
             return
         self._apply_config_summary(data.get("config") or {})
@@ -258,7 +267,7 @@ class SignalsPage(BasePage):
             if isinstance(raw_signals, list)
             else []
         )
-        self._render_table()
+        self._render_cards()
 
     def trigger_manual_scan(self) -> None:
         """手动立即触发一次确定性机会扫描并刷新列表。"""
@@ -299,14 +308,9 @@ class SignalsPage(BasePage):
                 self.scan_summary_label.setText(
                     f"最近扫描 [{now_text}]： " + "  |  ".join(formatted)
                 )
-                self.scan_summary_label.show()
-                if not self.table.selectedItems():
-                    lines = [f"[{now_text}] {msg}", ""]
-                    lines.extend(f"- {line}" for line in formatted)
-                    self.detail_box.setPlainText("\n".join(lines))
             else:
                 self.scan_summary_label.setText(f"最近扫描 [{now_text}]：{msg}")
-                self.scan_summary_label.show()
+            self.scan_summary_label.show()
             if hasattr(self.context, "theme"):
                 show_toast(self, msg, self.context.theme.tokens, level="success")
             self.refresh(force=True)
@@ -324,7 +328,7 @@ class SignalsPage(BasePage):
 
     def _on_search_changed(self, text: str) -> None:
         self._query = text.strip().upper()
-        self._render_table()
+        self._render_cards()
 
     def _on_status_changed(self) -> None:
         self.refresh(force=True)
@@ -356,7 +360,7 @@ class SignalsPage(BasePage):
         setup_parts: list[str] = []
         for name, st in by_setup.items():
             if isinstance(st, dict):
-                short = _SETUP_LABELS.get(name, name)
+                short = SETUP_LABELS.get(name, name)
                 setup_parts.append(
                     f"{short} {float(st.get('win_rate', 0)) * 100:.0f}% / {st.get('avg_simulated_r', 0)}R"
                 )
@@ -373,7 +377,16 @@ class SignalsPage(BasePage):
             "闸门拦截均值 / LLM 否决均值",
         )
 
-    def _render_table(self) -> None:
+    def _clear_rows(self) -> None:
+        while self._rows_layout.count():
+            child = self._rows_layout.takeAt(0)
+            widget = child.widget() if child is not None else None
+            if widget is not None and shiboken6.isValid(widget):
+                widget.setParent(None)
+                widget.deleteLater()
+        self._row_cards.clear()
+
+    def _render_cards(self) -> None:
         query = self._query
         filtered = [
             item
@@ -383,8 +396,8 @@ class SignalsPage(BasePage):
             or query in str(item.get("setup_type") or "").upper()
             or query in str(item.get("reject_code") or "").upper()
             or query in str(item.get("regime") or "").upper()
+            or query in str(item.get("signal_id") or "").upper()
         ]
-        self._visible_signals = filtered
 
         passed = sum(
             1
@@ -400,72 +413,43 @@ class SignalsPage(BasePage):
             f"通过/影子 {passed} · 闸门拦截 {rejected}",
         )
 
-        rows: list[list[str]] = []
+        self._clear_rows()
+        if not filtered:
+            self.empty_state.show()
+            return
+        self.empty_state.hide()
+
+        tokens = self.context.theme.tokens
         for item in filtered:
-            ts_ms = int(item.get("created_at_ms") or 0)
-            ts_text = datetime.fromtimestamp(ts_ms / 1000).strftime("%m-%d %H:%M") if ts_ms else "-"
-            setup_raw = str(item.get("setup_type") or "")
-            setup_text = _SETUP_LABELS.get(setup_raw, setup_raw)
-            direction = str(item.get("direction") or "").lower()
-            dir_text = "做多" if direction == "long" else ("做空" if direction == "short" else "-")
-            status_raw = str(item.get("status") or "")
-            status_text = _STATUS_LABELS.get(status_raw, (status_raw, "neutral"))[0]
-            rr_or_rej = str(item.get("reject_code") or f"{item.get('rr_t1', '')}R")
-            rows.append(
-                [
-                    ts_text,
-                    str(item.get("symbol") or ""),
-                    setup_text,
-                    dir_text,
-                    status_text,
-                    str(item.get("regime") or ""),
-                    str(item.get("score") or ""),
-                    str(item.get("suggested_entry") or ""),
-                    f"{item.get('stop_price', '')} / {item.get('target1', '')}",
-                    rr_or_rej,
-                ]
+            sid = str(item.get("signal_id") or "")
+            card = SignalRowCard(item, tokens, self.panel)
+            card.set_selected(sid == self._selected_id)
+            card.selected.connect(self._on_select_card)
+            card.detail_requested.connect(self._open_detail_for)
+            card.copied.connect(
+                lambda code: show_toast(
+                    self, f"已复制信号 ID: {code}", self.context.theme.tokens, level="info"
+                )
             )
-        self.table.set_rows(rows)
+            self._rows_layout.addWidget(card)
+            if sid:
+                self._row_cards[sid] = card
 
-        for idx, item in enumerate(filtered):
-            direction = str(item.get("direction") or "").lower()
-            dir_label = "做多" if direction == "long" else ("做空" if direction == "short" else "-")
-            dir_tone = (
-                "success" if direction == "long" else ("danger" if direction == "short" else "neutral")
-            )
-            self.table.set_cell_widget(
-                idx, 3, _badge_cell(dir_label, dir_tone, self.table), text=dir_label
-            )
+    def _on_select_card(self, signal_id: str) -> None:
+        self._selected_id = signal_id
+        for sid, card in self._row_cards.items():
+            if shiboken6.isValid(card):
+                card.set_selected(sid == signal_id)
 
-            status_raw = str(item.get("status") or "")
-            st_label, st_tone = _STATUS_LABELS.get(status_raw, (status_raw, "neutral"))
-            self.table.set_cell_widget(
-                idx, 4, _badge_cell(st_label, st_tone, self.table), text=st_label
-            )
-
-    def _on_row_selected(self) -> None:
-        rows = self.table.selectionModel().selectedRows()
-        if not rows:
+    def _open_detail_for(self, signal_id: str) -> None:
+        self._on_select_card(signal_id)
+        item = next(
+            (row for row in self._all_signals if str(row.get("signal_id") or "") == signal_id),
+            None,
+        )
+        if item is None:
             return
-        idx = rows[0].row()
-        if idx < 0 or idx >= len(self._visible_signals):
-            return
-        item = self._visible_signals[idx]
-        lines = [
-            f"信号 ID: {item.get('signal_id')}  |  {item.get('symbol')}  "
-            f"{item.get('setup_type')} ({item.get('direction')})  状态={item.get('status')}",
-            f"入场区间: [{item.get('entry_low')}, {item.get('entry_high')}]  "
-            f"建议入场: {item.get('suggested_entry')}  止损: {item.get('stop_price')}  "
-            f"T1: {item.get('target1')}  T2: {item.get('target2')}  净RR: {item.get('rr_t1')}",
-            f"形态理由: {', '.join(item.get('reasons') or [])}",
-            f"打分拆解: {item.get('score_breakdown')}",
-            "",
-            "--- 12 项硬闸门逐项明细 ---",
-        ]
-        for chk in item.get("gate_checks") or []:
-            mark = "✅" if chk.get("passed") else "❌"
-            lines.append(f"{mark} {chk.get('name')}: {chk.get('detail')}")
-        self.detail_box.setPlainText("\n".join(lines))
+        SignalDetailDialog(item, self).exec()
 
 
-__all__ = ["SignalsPage"]
+__all__ = ["SignalDetailDialog", "SignalsPage"]
