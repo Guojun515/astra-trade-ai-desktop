@@ -173,19 +173,19 @@ def evaluate_gate(
     elif candidate.setup_type == "range_reversion":
         if is_long:
             g1_ok = s_pos <= config.max_range_edge_pct
-            g1_thr = f"<={config.max_range_edge_pct}"
+            g1_thr = f"<={config.max_range_edge_pct:.1f}%"
         else:
             g1_ok = s_pos >= (100.0 - config.max_range_edge_pct)
-            g1_thr = f">={100.0 - config.max_range_edge_pct:.1f}"
+            g1_thr = f">={100.0 - config.max_range_edge_pct:.1f}%"
         g1_act = f"{s_pos:.1f}%"
         g1_msg = "震荡边缘位置合规" if g1_ok else f"S3 区间位置 {g1_act} 未达边缘阈值 {g1_thr}"
     else:
         if is_long:
             g1_ok = s_pos <= config.max_position_pct
-            g1_thr = f"<={config.max_position_pct}"
+            g1_thr = f"<={config.max_position_pct:.1f}%"
         else:
             g1_ok = s_pos >= (100.0 - config.max_position_pct)
-            g1_thr = f">={100.0 - config.max_position_pct:.1f}"
+            g1_thr = f">={100.0 - config.max_position_pct:.1f}%"
         g1_act = f"{s_pos:.1f}%"
         g1_msg = "区间位置健康" if g1_ok else f"区间位置 {g1_act} 触及追单禁区 ({g1_thr})"
     checks.append(GateCheckItem("G1_POSITION", g1_ok, g1_act, g1_thr, g1_msg))
