@@ -27,7 +27,7 @@ class GateConfig:
     """12 项硬闸门的可调阈值配置。"""
 
     min_score: int = 60
-    max_position_pct: float = 72.0
+    max_position_pct: float = 80.0
     max_range_edge_pct: float = 18.0
     max_ema20_dev_atr: float = 1.20
     max_trigger_rsi_long: float = 68.0
@@ -60,7 +60,7 @@ class GateConfig:
         ov = overrides if isinstance(overrides, Mapping) else {}
         return cls(
             min_score=int(cfg.get("min_score") or 60),
-            max_position_pct=float(ov.get("max_position_pct", 72.0)),
+            max_position_pct=float(ov.get("max_position_pct", 80.0)),
             max_range_edge_pct=float(ov.get("max_range_edge_pct", 18.0)),
             max_ema20_dev_atr=float(ov.get("max_ema20_dev_atr", 1.20)),
             max_trigger_rsi_long=float(ov.get("max_trigger_rsi_long", 68.0)),

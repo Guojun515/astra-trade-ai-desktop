@@ -134,7 +134,9 @@ class TrendPullbackDetector:
 
             t_swing_low = f.get_float(f"{t_tf}.structure.last_swing_low")
             base_stop_ref = min(pb_low, t_swing_low) if t_swing_low is not None else pb_low
-            stop_price = align_tick(to_dec(base_stop_ref - 0.30 * s_atr), ctx.price_tick, up=False)
+            # 保证止损距离至少 0.75 × structure_ATR，避免过贴毛刺扫损并与 G5_STOP_WIDTH(>=0.70) 自冲突。
+            raw_stop = min(base_stop_ref - 0.30 * s_atr, float(suggested) - 0.75 * s_atr)
+            stop_price = align_tick(to_dec(max(raw_stop, 0.000001)), ctx.price_tick, up=False)
             if stop_price >= suggested:
                 return None
 
@@ -212,7 +214,9 @@ class TrendPullbackDetector:
 
             t_swing_high = f.get_float(f"{t_tf}.structure.last_swing_high")
             base_stop_ref = max(pb_high, t_swing_high) if t_swing_high is not None else pb_high
-            stop_price = align_tick(to_dec(base_stop_ref + 0.30 * s_atr), ctx.price_tick, up=True)
+            # 保证止损距离至少 0.75 × structure_ATR，避免过贴毛刺扫损并与 G5_STOP_WIDTH(>=0.70) 自冲突。
+            raw_stop = max(base_stop_ref + 0.30 * s_atr, float(suggested) + 0.75 * s_atr)
+            stop_price = align_tick(to_dec(raw_stop), ctx.price_tick, up=True)
             if stop_price <= suggested:
                 return None
 
