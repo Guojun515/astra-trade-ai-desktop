@@ -777,6 +777,26 @@ QTableWidget::item:focus, QTableView::item:focus {{
     border: none;
     outline: 0;
 }}
+QListWidget {{
+    background-color: {tokens.surface_alt};
+    color: {tokens.text};
+    border: 1px solid {tokens.border};
+    border-radius: 8px;
+    padding: 4px;
+    outline: 0;
+}}
+QListWidget::item {{
+    padding: 4px 8px;
+    border-radius: 6px;
+    color: {tokens.text};
+}}
+QListWidget::item:hover {{
+    background-color: {tokens.elevated};
+}}
+QListWidget::item:selected {{
+    background-color: {tokens.accent_soft};
+    color: {tokens.text};
+}}
 QHeaderView {{ background: transparent; }}
 QHeaderView::section {{
     background-color: transparent;
