@@ -1082,7 +1082,7 @@ QPushButton#UnderlineTab {{
     border: none;
     border-bottom: 2px solid transparent;
     border-radius: 0px;
-    padding: 8px 4px 10px 4px;
+    padding: 8px 8px 10px 8px;
     color: {tokens.muted};
     font-size: 13px;
     font-weight: 500;

@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
@@ -74,12 +75,13 @@ class MarketSentimentPanel(Panel):
         brief_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._brief_box = QWidget(brief_scroll)
         brief_layout = QVBoxLayout(self._brief_box)
-        brief_layout.setContentsMargins(0, 0, 0, 0)
+        brief_layout.setContentsMargins(0, 0, 8, 0)
         brief_layout.setSpacing(8)
         top = QHBoxLayout()
         self.score_badge = StatusBadge("中性 · 0.00", "neutral", self._brief_box)
         self.fng_label = QLabel("F&G: -- (Data: Alternative.me)", self._brief_box)
         self.fng_label.setObjectName("Muted")
+        self.fng_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         top.addWidget(self.score_badge)
         top.addWidget(self.fng_label, 1)
         brief_layout.addLayout(top)
@@ -88,10 +90,13 @@ class MarketSentimentPanel(Panel):
             "暂无舆情态势简报，开启舆情引擎后将自动生成。", self._brief_box
         )
         self.narrative_label.setWordWrap(True)
+        self.narrative_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         brief_layout.addWidget(self.narrative_label)
 
         self.freshness_label = QLabel("", self._brief_box)
         self.freshness_label.setObjectName("Muted")
+        self.freshness_label.setWordWrap(True)
+        self.freshness_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         brief_layout.addWidget(self.freshness_label)
 
         self.empty_intel = EmptyStateWidget(

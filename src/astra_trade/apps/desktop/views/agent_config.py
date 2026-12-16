@@ -129,6 +129,7 @@ class AgentConfigPage(BasePage):
         self._build_skill_tab()
         self._build_mcp_tab()
         self._build_sentiment_tab()
+        self._sync_stack_size_policies(0)
 
     def _build_runtime_tab(self) -> None:
         """构建页签 1：运行与绑定（调度参数 + 任务模型绑定）。"""
@@ -358,6 +359,7 @@ class AgentConfigPage(BasePage):
 
         left = Panel("系统提示词", "当前 Agent 实际生效的内置提示词", tab)
         left.setFixedWidth(330)
+        left.setMaximumHeight(640)
         prompt_scroll = QScrollArea(left)
         prompt_scroll.setWidgetResizable(True)
         prompt_scroll.setFrameShape(QFrame.Shape.NoFrame)
@@ -383,6 +385,7 @@ class AgentConfigPage(BasePage):
         row.addWidget(left)
 
         self.prompt_panel = Panel("提示词内容", "", tab)
+        self.prompt_panel.setMaximumHeight(640)
         self.prompt_panel.subtitle_label.setWordWrap(True)
         self._prompt_records: dict[str, dict[str, Any]] = {
             key: {
@@ -581,10 +584,27 @@ class AgentConfigPage(BasePage):
         """程序化切换到指定页签。"""
         self.tabs.set_current(name, emit=True)
 
+    def _sync_stack_size_policies(self, active_index: int) -> None:
+        """只按当前页签计算高度，避免高页签把提示词页拉出视口底部导致内容被隐藏。"""
+        for idx in range(self.stack.count()):
+            widget = self.stack.widget(idx)
+            if widget is None:
+                continue
+            policy = (
+                QSizePolicy.Policy.Expanding
+                if idx == active_index
+                else QSizePolicy.Policy.Ignored
+            )
+            widget.setSizePolicy(policy, policy)
+            widget.adjustSize()
+        self.stack.adjustSize()
+
     def _switch_tab(self, name: str) -> None:
         """按页签名称切换。"""
         if name in _TAB_NAMES:
-            self.stack.setCurrentIndex(_TAB_NAMES.index(name))
+            idx = _TAB_NAMES.index(name)
+            self.stack.setCurrentIndex(idx)
+            self._sync_stack_size_policies(idx)
 
     def _mark_agent_dirty(self, *_args: Any) -> None:
         """标记调度表单未保存。"""
