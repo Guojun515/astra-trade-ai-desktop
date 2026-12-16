@@ -224,13 +224,14 @@ def evaluate_gate(
         entry=entry, stop=stop, target=t1, direction=candidate.direction, fee_rate=config.fee_rate
     )
     g3_ok = net_rr >= config.min_rr
+    rr_display = f"{net_rr:.3f}R" if (not g3_ok and f"{net_rr:.2f}" == f"{config.min_rr:.2f}") else f"{net_rr:.2f}R"
     checks.append(
         GateCheckItem(
             "G3_NET_RR",
             g3_ok,
-            f"{net_rr:.2f}R",
+            rr_display,
             f">={config.min_rr}R",
-            "扣费净盈亏比达标" if g3_ok else f"扣费净盈亏比 {net_rr:.2f}R 低于 {config.min_rr}R",
+            "扣费净盈亏比达标" if g3_ok else f"扣费净盈亏比 {rr_display} 低于 {config.min_rr}R",
         )
     )
 
