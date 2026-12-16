@@ -105,7 +105,7 @@ def build_worker_tool_registry(
         return {
             "symbol": symbol,
             "timeframe": timeframe,
-            "indicators": summarize_klines(items),
+            "indicators": summarize_klines(items, timeframe=timeframe),
             "items": items,
         }
 
@@ -196,7 +196,7 @@ def build_worker_tool_registry(
                 "type": "object",
                 "properties": {
                     "symbol": {"type": "string"},
-                    "timeframe": {"type": "string", "enum": ["15m", "1h", "4h", "1d"]},
+                    "timeframe": {"type": "string", "enum": ["15m", "1h", "4h", "1d", "1w"]},
                     "limit": {"type": "integer", "minimum": 1, "maximum": 500},
                 },
                 "required": ["symbol"],
@@ -263,7 +263,7 @@ def build_worker_tool_registry(
                 "type": "object",
                 "properties": {
                     "symbol": {"type": "string"},
-                    "timeframe": {"type": "string", "enum": ["15m", "1h", "4h", "1d"]},
+                    "timeframe": {"type": "string", "enum": ["15m", "1h", "4h", "1d", "1w"]},
                     "period": {"type": "integer", "minimum": 2, "maximum": 200},
                 },
             },

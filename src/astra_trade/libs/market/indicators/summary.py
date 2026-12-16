@@ -1,118 +1,58 @@
-"""基于已完成 K 线序列的轻量技术指标摘要（供 Agent 决策直接读取）。"""
+"""基于已完成 K 线序列的轻量技术指标摘要（供 Agent 决策与工具直接读取）。
+
+底层统一委托 ``BarFrame``（严格剔除 ``closed=False`` 未收盘 K 线）
+以及 ``TaLibFeatureProvider`` / ``StructureFeatureProvider`` 计算，
+避免盘中形成中 K 线污染量比、RSI 与均线乖离率。
+"""
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from decimal import Decimal, InvalidOperation
 from typing import Any
 
+from astra_trade.libs.market.features.bundle import BarFrame, DataBundle, normalize_timeframe
+from astra_trade.libs.market.features.providers.structure import StructureFeatureProvider
+from astra_trade.libs.market.features.providers.talib_provider import (
+    RANGE_LOOKBACK_BY_TF,
+    TaLibFeatureProvider,
+)
 
-def _to_float(value: Any) -> float | None:
-    if value is None:
-        return None
-    try:
-        return float(Decimal(str(value)))
-    except (InvalidOperation, TypeError, ValueError):
-        return None
-
-
-def _ema(values: Sequence[float], period: int) -> float | None:
-    if len(values) < period or period <= 0:
-        return None
-    k = 2.0 / (period + 1)
-    ema_val = sum(values[:period]) / period
-    for v in values[period:]:
-        ema_val = v * k + ema_val * (1.0 - k)
-    return ema_val
+_TALIB_PROVIDER = TaLibFeatureProvider()
+_STRUCTURE_PROVIDER = StructureFeatureProvider()
 
 
-def _rsi(closes: Sequence[float], period: int = 14) -> float | None:
-    if len(closes) <= period:
-        return None
-    gains = 0.0
-    losses = 0.0
-    for i in range(1, period + 1):
-        delta = closes[i] - closes[i - 1]
-        if delta >= 0:
-            gains += delta
-        else:
-            losses -= delta
-    avg_gain = gains / period
-    avg_loss = losses / period
-    for i in range(period + 1, len(closes)):
-        delta = closes[i] - closes[i - 1]
-        gain = delta if delta > 0 else 0.0
-        loss = -delta if delta < 0 else 0.0
-        avg_gain = (avg_gain * (period - 1) + gain) / period
-        avg_loss = (avg_loss * (period - 1) + loss) / period
-    if avg_loss == 0.0:
-        return 100.0 if avg_gain > 0 else 50.0
-    rs = avg_gain / avg_loss
-    return 100.0 - (100.0 / (1.0 + rs))
-
-
-def _atr(
-    highs: Sequence[float],
-    lows: Sequence[float],
-    closes: Sequence[float],
-    period: int = 14,
-) -> float | None:
-    if len(closes) <= period:
-        return None
-    trs: list[float] = []
-    for i in range(1, len(closes)):
-        tr = max(
-            highs[i] - lows[i],
-            abs(highs[i] - closes[i - 1]),
-            abs(lows[i] - closes[i - 1]),
-        )
-        trs.append(tr)
-    if len(trs) < period:
-        return None
-    atr_val = sum(trs[:period]) / period
-    for tr in trs[period:]:
-        atr_val = (atr_val * (period - 1) + tr) / period
-    return atr_val
-
-
-def summarize_klines(items: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-    """从 K 线列表计算 EMA、RSI、ATR 乖离率、区间位置百分比与量比。"""
+def summarize_klines(
+    items: Sequence[Mapping[str, Any]],
+    *,
+    timeframe: str = "1h",
+    now_ms: int | None = None,
+) -> dict[str, Any]:
+    """从已完成 K 线列表计算 EMA、RSI、ADX、ATR 乖离率、结构与区间位置摘要。"""
     if not items:
         return {}
-    ordered = sorted(items, key=lambda x: int(x.get("open_time_ms") or 0))
-    highs: list[float] = []
-    lows: list[float] = []
-    closes: list[float] = []
-    volumes: list[float] = []
-    for row in ordered:
-        h = _to_float(row.get("high"))
-        lo = _to_float(row.get("low"))
-        c = _to_float(row.get("close"))
-        v = _to_float(row.get("volume"))
-        if h is None or lo is None or c is None:
-            continue
-        highs.append(h)
-        lows.append(lo)
-        closes.append(c)
-        volumes.append(v if v is not None else 0.0)
-
-    if not closes:
+    tf = normalize_timeframe(timeframe)
+    frame = BarFrame.from_klines(items, timeframe=tf, now_ms=now_ms)
+    if frame.is_empty:
         return {}
 
-    latest_close = closes[-1]
-    ema20 = _ema(closes, 20)
-    ema50 = _ema(closes, 50)
-    rsi14 = _rsi(closes, 14)
-    atr14 = _atr(highs, lows, closes, 14)
+    bundle = DataBundle(symbol="", as_of_ms=frame.last_open_time_ms, bars={tf: frame})
+    ta_vals = _TALIB_PROVIDER.compute(bundle)
+    st_vals = _STRUCTURE_PROVIDER.compute(bundle)
 
-    lookback = min(len(closes), 50)
-    range_high = max(highs[-lookback:])
-    range_low = min(lows[-lookback:])
-    span = range_high - range_low
-    range_pos_pct = ((latest_close - range_low) / span * 100.0) if span > 0 else 50.0
+    def _ta(name: str) -> Any:
+        return ta_vals.get(f"{tf}.talib.{name}")
+
+    def _st(name: str) -> Any:
+        return st_vals.get(f"{tf}.structure.{name}")
+
+    lookback = min(len(frame), RANGE_LOOKBACK_BY_TF.get(tf, 90))
+    latest_close = float(_ta("close"))
+    range_high = float(_ta("range_high"))
+    range_low = float(_ta("range_low"))
+    range_pos_pct = float(_ta("range_position_pct"))
 
     summary: dict[str, Any] = {
-        "bars": len(closes),
+        "bars": len(frame),
         "latest_close": round(latest_close, 8),
         "range_lookback": lookback,
         "range_high": round(range_high, 8),
@@ -120,32 +60,38 @@ def summarize_klines(items: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         "range_position_pct": round(range_pos_pct, 1),
     }
 
-    if ema20 is not None:
-        summary["ema20"] = round(ema20, 8)
-    if ema50 is not None:
-        summary["ema50"] = round(ema50, 8)
-    if ema20 is not None and ema50 is not None:
-        if ema20 > ema50 and latest_close > ema20:
-            summary["trend"] = "bullish"
-        elif ema20 < ema50 and latest_close < ema20:
-            summary["trend"] = "bearish"
-        else:
-            summary["trend"] = "mixed"
-    elif ema20 is not None:
-        summary["trend"] = "bullish" if latest_close > ema20 else "bearish"
+    for field_name, digits in (
+        ("ema20", 8),
+        ("ema50", 8),
+        ("ema200", 8),
+        ("ema20_slope", 4),
+        ("ema50_slope", 4),
+        ("atr14", 8),
+        ("ema20_deviation_atr", 2),
+        ("rsi14", 1),
+        ("adx14", 1),
+        ("volume_ratio", 2),
+        ("close_location", 2),
+    ):
+        val = _ta(field_name)
+        if val is not None:
+            summary[field_name] = round(float(val), digits)
 
-    if atr14 is not None and atr14 > 0:
-        summary["atr14"] = round(atr14, 8)
-        if ema20 is not None:
-            summary["ema20_deviation_atr"] = round((latest_close - ema20) / atr14, 2)
+    trend = _ta("trend")
+    if trend is not None:
+        summary["trend"] = str(trend)
 
-    if rsi14 is not None:
-        summary["rsi14"] = round(rsi14, 1)
-
-    vol_window = min(len(volumes), 20)
-    avg_vol = sum(volumes[-vol_window:]) / vol_window if vol_window > 0 else 0.0
-    if avg_vol > 0:
-        summary["volume_ratio"] = round(volumes[-1] / avg_vol, 2)
+    struct_state = _st("state")
+    if struct_state is not None:
+        summary["structure"] = str(struct_state)
+    for field_name in ("dist_to_support_atr", "dist_to_resistance_atr"):
+        val = _st(field_name)
+        if val is not None:
+            summary[field_name] = round(float(val), 2)
+    for field_name in ("rsi_bull_div", "rsi_bear_div"):
+        val = _st(field_name)
+        if val is not None:
+            summary[field_name] = bool(val)
 
     return summary
 

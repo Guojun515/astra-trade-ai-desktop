@@ -52,6 +52,15 @@ class StrategyDirectConfig(Base):
     take_profit_distance: Mapped[Decimal | None] = mapped_column(DECIMAL_TYPE, nullable=True)
     price_tick: Mapped[Decimal] = mapped_column(DECIMAL_TYPE, default=Decimal("0.01"))
     min_volume: Mapped[Decimal] = mapped_column(DECIMAL_TYPE, default=Decimal("1"))
+    entry_type: Mapped[str] = mapped_column(String(16), default="market")
+    entry_price: Mapped[Decimal | None] = mapped_column(DECIMAL_TYPE, nullable=True)
+    stop_loss_price: Mapped[Decimal | None] = mapped_column(DECIMAL_TYPE, nullable=True)
+    target1_price: Mapped[Decimal | None] = mapped_column(DECIMAL_TYPE, nullable=True)
+    target2_price: Mapped[Decimal | None] = mapped_column(DECIMAL_TYPE, nullable=True)
+    expire_at_ms: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    entry_drift_ceiling: Mapped[Decimal | None] = mapped_column(DECIMAL_TYPE, nullable=True)
+    signal_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    pending_order_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
 
 class StrategyGridConfig(Base):

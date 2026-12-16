@@ -44,6 +44,9 @@ class RiskConfigRow(Base):
     take_profit_atr_multiplier: Mapped[Decimal | None] = mapped_column(
         DECIMAL_TYPE, nullable=True, default=Decimal("4.0")
     )
+    risk_per_trade_pct: Mapped[Decimal] = mapped_column(
+        Numeric(10, 6), default=Decimal("0.01")
+    )
     updated_by: Mapped[str] = mapped_column(String(64), default="system")
     created_at_ms: Mapped[int] = mapped_column(BigInteger, default=utc_now_ms)
     updated_at_ms: Mapped[int] = mapped_column(BigInteger, default=utc_now_ms, onupdate=utc_now_ms)

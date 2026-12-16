@@ -27,7 +27,7 @@ datas = [
     (str(ASSETS), "src/astra_trade/apps/desktop/assets"),
 ]
 
-hiddenimports = collect_submodules("astra_trade") + [
+hiddenimports = collect_submodules("astra_trade") + collect_submodules("talib") + [
     "uvicorn.logging",
     "uvicorn.loops.auto",
     "uvicorn.protocols.http.auto",
