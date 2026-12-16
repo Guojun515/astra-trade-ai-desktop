@@ -345,6 +345,52 @@ class AgentRuntime:
         self.last_run_ms = utc_now_ms()
         return result
 
+    async def scan_signals_once(
+        self,
+        symbols: list[str] | tuple[str, ...] | None = None,
+    ) -> dict[str, Any]:
+        """立即手动触发一次全币种（或指定币种）确定性机会扫描。"""
+        if self.bar_scheduler is None or self.scanner is None:
+            reason = self.configuration_error or "机会扫描器尚未初始化，请先确认 Agent 配置可用"
+            raise RuntimeError(reason)
+        scope = await self._resolve_account_scope()
+        exchange_id = int(scope.get("exchange_id") or 0)
+        account_id = int(scope.get("account_id") or 0)
+        setup_cfg = await self.signal_repository.get_setup_config(
+            exchange_id=exchange_id, account_id=account_id
+        )
+        mode = str(setup_cfg.get("mode") or "shadow").strip().lower()
+        if mode == "off":
+            return {
+                "ok": False,
+                "mode": "off",
+                "scanned": 0,
+                "signals_created": 0,
+                "candidates": 0,
+                "items": [],
+                "message": "机会引擎当前为关闭模式（off），请先在「Agent 配置」中切换为 shadow 或 live",
+            }
+        results = await self.bar_scheduler.run_manual_scan(symbols=symbols)
+        items = [
+            {
+                "symbol": item.symbol,
+                "regime": item.regime.value,
+                "signals_created": len(item.persisted_signal_ids),
+                "winner": item.winner.setup_type if item.winner is not None else None,
+                "direction": item.winner.direction if item.winner is not None else None,
+                "score": item.winner.score if item.winner is not None else None,
+            }
+            for item in results
+        ]
+        return {
+            "ok": True,
+            "mode": mode,
+            "scanned": len(results),
+            "signals_created": sum(len(item.persisted_signal_ids) for item in results),
+            "candidates": sum(1 for item in results if item.winner is not None),
+            "items": items,
+        }
+
     async def _loop(self) -> None:
         """按配置间隔运行。
 

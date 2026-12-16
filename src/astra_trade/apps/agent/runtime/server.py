@@ -186,6 +186,22 @@ def create_agent_app(runtime: AgentRuntime, token: str) -> FastAPI:
         """按形态聚合事后期望 R、胜率与 LLM 否决/闸门拦截归因统计。"""
         return await runtime.signal_repository.summarize_performance(horizon=horizon)
 
+    @app.post("/api/signals/scan", dependencies=[Depends(require_token)])
+    async def scan_signals_now(
+        body: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """手动立即触发一次确定性机会扫描。"""
+        raw_symbols = body.get("symbols") if isinstance(body, dict) else None
+        symbols = (
+            [str(s).strip() for s in raw_symbols if str(s).strip()]
+            if isinstance(raw_symbols, list)
+            else None
+        )
+        try:
+            return await runtime.scan_signals_once(symbols=symbols)
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+
     @app.get("/api/signals/{signal_id}", dependencies=[Depends(require_token)])
     async def signal_detail(signal_id: str) -> dict[str, Any]:
         """查询单条信号完整详情（含 12 项闸门明细与多窗口结果追踪）。"""

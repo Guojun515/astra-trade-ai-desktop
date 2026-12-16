@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 )
 
 from astra_trade.apps.desktop.views.base import BasePage
+from astra_trade.apps.desktop.widgets.toast import show_toast
 
 
 class SignalsPage(BasePage):
@@ -61,6 +62,11 @@ class SignalsPage(BasePage):
         self.status_filter.addItem("已过期/失效 (expired)", "expired")
         self.status_filter.currentIndexChanged.connect(self.refresh_data)
         bar_layout.addWidget(self.status_filter)
+
+        self.scan_btn = QPushButton("立即扫描", bar)
+        self.scan_btn.setObjectName("Primary")
+        self.scan_btn.clicked.connect(self.trigger_manual_scan)
+        bar_layout.addWidget(self.scan_btn)
 
         self.refresh_btn = QPushButton("刷新", bar)
         self.refresh_btn.clicked.connect(self.refresh_data)
@@ -117,6 +123,46 @@ class SignalsPage(BasePage):
         self.context.fetch_async(
             fetch, done, lambda msg: self.stats_label.setText(f"加载失败: {msg}")
         )
+
+    def trigger_manual_scan(self) -> None:
+        """手动立即触发一次确定性机会扫描并刷新列表。"""
+        self.scan_btn.setEnabled(False)
+        self.scan_btn.setText("扫描中…")
+
+        def run(client: Any) -> dict[str, Any]:
+            return dict(client.scan_signals())
+
+        def done(result: dict[str, Any]) -> None:
+            self.scan_btn.setEnabled(True)
+            self.scan_btn.setText("立即扫描")
+            ok = bool(result.get("ok", True))
+            if not ok:
+                msg = str(result.get("message") or "扫描未执行")
+                self.stats_label.setText(msg)
+                if hasattr(self.context, "theme"):
+                    show_toast(self, msg, self.context.theme.tokens, level="warning")
+                return
+            scanned = int(result.get("scanned") or 0)
+            created = int(result.get("signals_created") or 0)
+            candidates = int(result.get("candidates") or 0)
+            mode = str(result.get("mode") or "shadow")
+            msg = (
+                f"手动扫描完成（{mode}）：已扫描 {scanned} 个币种，"
+                f"新增 {created} 条信号，通过闸门 {candidates} 条"
+            )
+            if hasattr(self.context, "theme"):
+                show_toast(self, msg, self.context.theme.tokens, level="success")
+            self.refresh_data()
+
+        def fail(msg: str) -> None:
+            self.scan_btn.setEnabled(True)
+            self.scan_btn.setText("立即扫描")
+            err = f"手动扫描失败: {msg}"
+            self.stats_label.setText(err)
+            if hasattr(self.context, "theme"):
+                show_toast(self, err, self.context.theme.tokens, level="error")
+
+        self.context.fetch_async(run, done, fail)
 
     def _apply_status_badge(self, cfg: dict[str, Any]) -> None:
         mode = str(cfg.get("mode") or "shadow")

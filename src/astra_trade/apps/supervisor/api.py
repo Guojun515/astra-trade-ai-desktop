@@ -1024,6 +1024,11 @@ def create_app(
         """按形态聚合信号事后期望 R、胜率与 LLM 否决归因。"""
         return await _forward(agent, "GET", "/api/signals/performance", params={"horizon": horizon})
 
+    @app.post("/api/agent/signals/scan", dependencies=[Depends(require_token)])
+    async def agent_signals_scan(body: dict[str, Any] = Body(default_factory=dict)) -> Any:
+        """手动触发一次全币种（或指定币种）确定性机会扫描。"""
+        return await _forward(agent, "POST", "/api/signals/scan", json=body, timeout=120.0)
+
     @app.get("/api/agent/signals/{signal_id}", dependencies=[Depends(require_token)])
     async def agent_signal_detail(signal_id: str) -> Any:
         """单条信号详情（含 12 项闸门明细与多窗口结果）。"""

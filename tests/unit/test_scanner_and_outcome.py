@@ -10,13 +10,15 @@ from astra_trade.apps.agent.contracts.context import AgentContext
 from astra_trade.apps.agent.contracts.decision import AgentAction, AgentDecision
 from astra_trade.apps.agent.runtime.service import AgentService
 from astra_trade.apps.agent.scanner import (
+    BarCloseScheduler,
+    ScanSymbolResult,
     SetupScanner,
     due_symbols_at,
     evaluate_signal_outcome,
     next_bar_close_ms,
 )
 from astra_trade.apps.agent.workflow import WorkflowResult
-from astra_trade.libs.market.features import BarFrame
+from astra_trade.libs.market.features import DEFAULT_SCAN_PROFILE, BarFrame, MarketRegime
 from astra_trade.libs.storage.repositories.agent import AgentRepository
 from astra_trade.libs.storage.repositories.signal import SignalRepository
 
@@ -174,3 +176,45 @@ async def test_shadow_mode_skips_llm_when_flat_and_blocks_open_when_positioned(
     assert captured_contexts[0].symbols == ["BTC-USDT"]
     assert AgentAction.OPEN_DIRECT.value not in captured_contexts[0].allowed_actions
     assert AgentAction.CREATE_GRID.value not in captured_contexts[0].allowed_actions
+
+
+async def test_manual_scan_bypasses_bar_close_wait(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """手动触发扫描应立即扫描全部目标币种，不受 K 线收盘边界限制。"""
+    signal_repo = SignalRepository(session_factory)
+    await signal_repo.update_setup_config({"mode": "shadow", "scan_profile": "swing"})
+
+    scanned: list[str] = []
+
+    class _FakeScanner:
+        async def scan_symbol(
+            self,
+            symbol: str,
+            *,
+            now_ms: int | None = None,
+            exchange_id: int = 0,
+            account_id: int = 0,
+        ) -> ScanSymbolResult:
+            scanned.append(symbol)
+            return ScanSymbolResult(
+                symbol=symbol,
+                profile=DEFAULT_SCAN_PROFILE,
+                regime=MarketRegime.TREND_UP,
+                mode="shadow",
+                persisted_signal_ids=["sig-1"],
+            )
+
+    async def _scope() -> dict[str, Any]:
+        return {"exchange_id": 0, "account_id": 0}
+
+    scheduler = BarCloseScheduler(
+        scanner=_FakeScanner(),  # type: ignore[arg-type]
+        signal_repository=signal_repo,
+        symbols_provider=lambda: ["BTC-USDT", "ETH-USDT"],
+        scope_provider=_scope,
+    )
+    results = await scheduler.run_manual_scan(now_ms=1_700_000_123_456)
+    assert scanned == ["BTC-USDT", "ETH-USDT"]
+    assert len(results) == 2
+    assert results[0].persisted_signal_ids == ["sig-1"]

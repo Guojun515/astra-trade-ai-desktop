@@ -154,6 +154,65 @@ class BarCloseScheduler:
                 logger.warning("scheduler.outcome_tracker_failed", error=str(exc))
         return results
 
+    async def run_manual_scan(
+        self,
+        *,
+        symbols: Sequence[str] | None = None,
+        now_ms: int | None = None,
+    ) -> list[ScanSymbolResult]:
+        """立即手动扫描指定（或全部关注）币种，不等待下一个 K 线收盘边界。"""
+        ts = now_ms if now_ms is not None else utc_now_ms()
+        raw_symbols = symbols if symbols is not None else self._symbols_provider()
+        targets = [str(s).strip().upper() for s in raw_symbols if str(s).strip()]
+        if not targets:
+            return []
+        scope = await self._scope_provider()
+        exchange_id = int(scope.get("exchange_id") or 0)
+        account_id = int(scope.get("account_id") or 0)
+        setup_cfg = await self._repo.get_setup_config(
+            exchange_id=exchange_id, account_id=account_id
+        )
+        if str(setup_cfg.get("mode") or "shadow").strip().lower() == "off":
+            return []
+
+        results: list[ScanSymbolResult] = []
+        for sym in targets:
+            try:
+                res = await self._scanner.scan_symbol(
+                    sym, now_ms=ts, exchange_id=exchange_id, account_id=account_id
+                )
+            except Exception as exc:
+                logger.warning("scheduler.manual_scan_symbol_failed", symbol=sym, error=str(exc))
+                continue
+            results.append(res)
+            if (
+                res.mode == "live"
+                and res.winner is not None
+                and self._on_candidate is not None
+            ):
+                cand = res.winner
+                self._on_candidate(
+                    AnalysisRequest(
+                        reason="setup_candidate",
+                        symbols=(sym,),
+                        priority=1,
+                        payload={
+                            "signal_id": cand.signal_id,
+                            "setup_type": cand.setup_type,
+                            "direction": cand.direction,
+                            "regime": cand.regime.value,
+                            "score": cand.score,
+                        },
+                    )
+                )
+
+        if self._outcome is not None:
+            try:
+                await self._outcome.run_once(now_ms=ts)
+            except Exception as exc:
+                logger.warning("scheduler.outcome_tracker_failed", error=str(exc))
+        return results
+
     async def _next_sleep_seconds(self) -> float:
         ts = utc_now_ms()
         symbols = [str(s).strip().upper() for s in self._symbols_provider() if str(s).strip()]

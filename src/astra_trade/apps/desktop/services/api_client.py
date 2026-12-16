@@ -640,6 +640,16 @@ class SupervisorApiClient:
         payload = self._get_json("/api/agent/signals/performance", params={"horizon": horizon})
         return payload if isinstance(payload, dict) else {}
 
+    def scan_signals(self, symbols: Sequence[str] | None = None) -> dict[str, Any]:
+        """手动立即触发一次确定性机会扫描。"""
+        body: dict[str, Any] = {}
+        if symbols is not None:
+            cleaned = [str(item).strip() for item in symbols if str(item).strip()]
+            if cleaned:
+                body["symbols"] = cleaned
+        result = self._post_json("/api/agent/signals/scan", body, timeout=120.0)
+        return result if isinstance(result, dict) else {}
+
     def setup_config(self) -> dict[str, Any]:
         """读取机会引擎模式与扫盘周期预设配置。"""
         payload = self._get_json("/api/agent/setup-config")
