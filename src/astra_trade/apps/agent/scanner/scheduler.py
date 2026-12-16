@@ -28,8 +28,11 @@ logger = structlog.get_logger(__name__)
 
 def next_bar_close_ms(now_ms: int, step_ms: int, delay_ms: int = 20_000) -> int:
     """计算 ``now_ms`` 之后最近的下一个周期闭合触发时刻（含闭合落定延迟）。"""
-    boundary = ((now_ms // step_ms) + 1) * step_ms
-    return boundary + max(0, delay_ms)
+    delay = max(0, delay_ms)
+    current_trigger = (now_ms // step_ms) * step_ms + delay
+    if now_ms < current_trigger:
+        return current_trigger
+    return ((now_ms // step_ms) + 1) * step_ms + delay
 
 
 def due_symbols_at(
@@ -157,6 +160,14 @@ class BarCloseScheduler:
             except Exception as exc:
                 logger.warning("scheduler.outcome_tracker_failed", error=str(exc))
         if results and self._on_scan_complete is not None:
+            logger.info(
+                "scheduler.scan_completed",
+                source="bar_close",
+                mode=mode,
+                scanned=len(results),
+                signals_created=sum(len(r.persisted_signal_ids) for r in results),
+                candidates=sum(1 for r in results if r.winner is not None),
+            )
             try:
                 await self._on_scan_complete(results, "bar_close", mode)
             except Exception as exc:
@@ -228,11 +239,12 @@ class BarCloseScheduler:
                 logger.warning("scheduler.scan_complete_callback_failed", error=str(exc))
         return results
 
-    async def _next_sleep_seconds(self) -> float:
+    async def next_scan_ms(self) -> int | None:
+        """返回下一次计划自动扫盘的 UTC 毫秒时间戳。"""
         ts = utc_now_ms()
         symbols = [str(s).strip().upper() for s in self._symbols_provider() if str(s).strip()]
         if not symbols:
-            return 60.0
+            return None
         try:
             scope = await self._scope_provider()
             setup_cfg = await self._repo.get_setup_config(
@@ -240,7 +252,9 @@ class BarCloseScheduler:
                 account_id=int(scope.get("account_id") or 0),
             )
         except Exception:
-            return 60.0
+            return None
+        if str(setup_cfg.get("mode") or "shadow").strip().lower() == "off":
+            return None
         next_times = [
             next_bar_close_ms(
                 ts,
@@ -249,8 +263,15 @@ class BarCloseScheduler:
             )
             for sym in symbols
         ]
-        earliest = min(next_times) if next_times else ts + 60_000
-        return max(1.0, (earliest - ts) / 1000.0)
+        return min(next_times) if next_times else None
+
+    async def _next_sleep_seconds(self) -> float:
+        ts = utc_now_ms()
+        earliest = await self.next_scan_ms()
+        if earliest is None:
+            return 60.0
+        # 额外加 250ms 缓冲，避免 Windows 定时器提前几毫秒唤醒导致错过边界。
+        return max(0.25, (earliest - ts) / 1000.0 + 0.25)
 
     async def _loop(self) -> None:
         while not self._stop_event.is_set():

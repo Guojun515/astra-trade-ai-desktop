@@ -102,7 +102,8 @@ def test_scheduler_mixed_intraday_and_swing_due_symbols() -> None:
     """支持不同币种配置不同扫盘周期（如 BTC 波段 1h + DOGE 日内 15m）。"""
     step_15m = 900_000
     step_1h = 3_600_000
-    assert next_bar_close_ms(step_1h + 5_000, step_1h, 20_000) == 2 * step_1h + 20_000
+    assert next_bar_close_ms(step_1h + 5_000, step_1h, 20_000) == step_1h + 20_000
+    assert next_bar_close_ms(step_1h + 25_000, step_1h, 20_000) == 2 * step_1h + 20_000
 
     profiles = {"BTC-USDT": (step_1h, 20_000), "DOGE-USDT": (step_15m, 20_000)}
     last_scanned = {"BTC-USDT": step_1h, "DOGE-USDT": step_1h}
@@ -218,3 +219,16 @@ async def test_manual_scan_bypasses_bar_close_wait(
     assert scanned == ["BTC-USDT", "ETH-USDT"]
     assert len(results) == 2
     assert results[0].persisted_signal_ids == ["sig-1"]
+
+
+def test_next_bar_close_ms_does_not_skip_on_early_wakeup() -> None:
+    """定时唤醒若比 boundary+delay 早几毫秒，不得跳过本轮直接跳到下一周期。"""
+    step = 900_000  # 15m
+    delay = 20_000  # 20s
+    boundary = 1_700_000_100_000 // step * step
+    # 距离本轮触发时刻仅差 5ms：必须仍返回本轮触发点，不能跳去 boundary + step + delay。
+    early_ts = boundary + delay - 5
+    assert next_bar_close_ms(early_ts, step, delay) == boundary + delay
+    # 过了触发点后，才返回下一周期的触发点。
+    after_ts = boundary + delay + 10
+    assert next_bar_close_ms(after_ts, step, delay) == boundary + step + delay

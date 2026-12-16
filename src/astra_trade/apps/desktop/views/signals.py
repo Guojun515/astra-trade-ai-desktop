@@ -354,11 +354,40 @@ class SignalsPage(BasePage):
         )
         min_score = cfg.get("min_score", 60)
         min_rr = cfg.get("min_rr", 2.0)
+        next_ms = cfg.get("next_scan_ms")
+        next_text = (
+            f" · 下次 {datetime.fromtimestamp(int(next_ms) / 1000).strftime('%H:%M:%S')}"
+            if next_ms
+            else ""
+        )
         self.mode_badge.set_status(f"{mode_text} · {prof_label} ({tfs})", tone)
         self.summary["engine"].set_value(
             f"{prof_label} ({tfs})",
-            f"{mode_text} · 评分≥{min_score} · 净RR≥{min_rr}",
+            f"{mode_text} · 分≥{min_score} · RR≥{min_rr}{next_text}",
         )
+        last_scan = cfg.get("last_scan")
+        if isinstance(last_scan, dict):
+            self._render_last_scan(last_scan)
+
+    def _render_last_scan(self, scan: dict[str, Any]) -> None:
+        """渲染最近一次扫盘（定时收盘或手动触发）的逐币种状态摘要。"""
+        ts_ms = int(scan.get("created_at_ms") or 0)
+        ts_text = (
+            datetime.fromtimestamp(ts_ms / 1000).strftime("%H:%M:%S")
+            if ts_ms > 0
+            else datetime.now().strftime("%H:%M:%S")
+        )
+        src_text = "手动扫描" if scan.get("source") == "manual" else "定时扫盘"
+        raw_items = scan.get("items")
+        items = (
+            [it for it in raw_items if isinstance(it, dict)] if isinstance(raw_items, list) else []
+        )
+        if items:
+            formatted = [_format_scan_item(it) for it in items]
+            self.scan_summary_label.setText(
+                f"最近{src_text} [{ts_text}]： " + "  |  ".join(formatted)
+            )
+            self.scan_summary_label.show()
 
     def _apply_perf(self, perf: dict[str, Any]) -> None:
         total = int(perf.get("total_evaluated") or 0)

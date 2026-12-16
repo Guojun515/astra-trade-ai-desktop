@@ -87,6 +87,7 @@ class AgentRuntime:
         self._backend: RemoteToolBackend | None = None
         self.scanner: SetupScanner | None = None
         self.bar_scheduler: BarCloseScheduler | None = None
+        self.last_scan: dict[str, Any] | None = None
         self.capabilities = CapabilityRegistry()
         self.capabilities.register(TRADING_CAPABILITY)
         self.capabilities.register(
@@ -311,18 +312,18 @@ class AgentRuntime:
             }
             for item in results
         ]
-        await self._publish_event(
-            {
-                "event": "signal_scan",
-                "source": source,
-                "mode": mode,
-                "scanned": len(results),
-                "signals_created": sum(len(item.persisted_signal_ids) for item in results),
-                "candidates": sum(1 for item in results if item.winner is not None),
-                "items": items,
-                "created_at_ms": utc_now_ms(),
-            }
-        )
+        summary = {
+            "event": "signal_scan",
+            "source": source,
+            "mode": mode,
+            "scanned": len(results),
+            "signals_created": sum(len(item.persisted_signal_ids) for item in results),
+            "candidates": sum(1 for item in results if item.winner is not None),
+            "items": items,
+            "created_at_ms": utc_now_ms(),
+        }
+        self.last_scan = summary
+        await self._publish_event(summary)
 
     async def _publish_event(self, payload: dict[str, Any]) -> None:
         """实时推送失败只影响动态流，不影响模型审计与交易。"""

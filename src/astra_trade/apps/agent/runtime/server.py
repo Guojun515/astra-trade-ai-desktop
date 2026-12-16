@@ -222,12 +222,19 @@ def create_agent_app(runtime: AgentRuntime, token: str) -> FastAPI:
 
     @app.get("/api/setup-config", dependencies=[Depends(require_token)])
     async def get_setup_config() -> dict[str, Any]:
-        """读取当前主账户的机会引擎模式、扫盘周期预设与闸门参数。"""
+        """读取当前主账户的机会引擎模式、扫盘周期预设、最近扫盘摘要与下次扫盘时间。"""
         exchange_id, account_id = await _current_scope()
-        return await runtime.signal_repository.get_setup_config(
+        cfg = await runtime.signal_repository.get_setup_config(
             exchange_id=exchange_id,
             account_id=account_id,
         )
+        last_scan = getattr(runtime, "last_scan", None)
+        if last_scan is not None:
+            cfg["last_scan"] = last_scan
+        scheduler = getattr(runtime, "bar_scheduler", None)
+        if scheduler is not None and hasattr(scheduler, "next_scan_ms"):
+            cfg["next_scan_ms"] = await scheduler.next_scan_ms()
+        return cfg
 
     @app.put("/api/setup-config", dependencies=[Depends(require_token)])
     async def update_setup_config(
