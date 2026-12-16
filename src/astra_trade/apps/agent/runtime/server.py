@@ -167,6 +167,46 @@ def create_agent_app(runtime: AgentRuntime, token: str) -> FastAPI:
             execution_ids=id_list,
         )
 
+    @app.get("/api/signals", dependencies=[Depends(require_token)])
+    async def list_signals(
+        symbol: str | None = Query(default=None),
+        status: str | None = Query(default=None),
+        setup_type: str | None = Query(default=None),
+        limit: int = Query(default=100, ge=1, le=500),
+    ) -> list[dict[str, Any]]:
+        """查询波段/多周期候选与被拦截信号流水。"""
+        return await runtime.signal_repository.list_signals(
+            symbol=symbol, status=status, setup_type=setup_type, limit=limit
+        )
+
+    @app.get("/api/signals/performance", dependencies=[Depends(require_token)])
+    async def signals_performance(
+        horizon: str = Query(default="24h"),
+    ) -> dict[str, Any]:
+        """按形态聚合事后期望 R、胜率与 LLM 否决/闸门拦截归因统计。"""
+        return await runtime.signal_repository.summarize_performance(horizon=horizon)
+
+    @app.get("/api/signals/{signal_id}", dependencies=[Depends(require_token)])
+    async def signal_detail(signal_id: str) -> dict[str, Any]:
+        """查询单条信号完整详情（含 12 项闸门明细与多窗口结果追踪）。"""
+        item = await runtime.signal_repository.get_signal(signal_id)
+        if item is None:
+            raise HTTPException(status_code=404, detail=f"信号不存在: {signal_id}")
+        outcomes = await runtime.signal_repository.list_outcomes(signal_id)
+        return {**item, "outcomes": outcomes}
+
+    @app.get("/api/setup-config", dependencies=[Depends(require_token)])
+    async def get_setup_config() -> dict[str, Any]:
+        """读取当前机会引擎模式、扫盘周期预设与闸门参数。"""
+        return await runtime.signal_repository.get_setup_config()
+
+    @app.put("/api/setup-config", dependencies=[Depends(require_token)])
+    async def update_setup_config(
+        body: dict[str, Any] = Body(default_factory=dict),
+    ) -> dict[str, Any]:
+        """更新机会引擎模式、扫盘周期预设与闸门参数。"""
+        return await runtime.signal_repository.update_setup_config(body)
+
     return app
 
 

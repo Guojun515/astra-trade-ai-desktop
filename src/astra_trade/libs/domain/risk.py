@@ -314,6 +314,10 @@ class StopProtection:
     atr_multiplier: Decimal
     stop_loss_price: Decimal
     take_profit_price: Decimal | None = None
+    target2_price: Decimal | None = None
+    t1_triggered: bool = False
+    partial_ratio: Decimal = Decimal("0.5")
+    min_volume: Decimal = Decimal("1")
     status: ProtectionStatus = ProtectionStatus.PENDING
     source: ProtectionSource = ProtectionSource.LOCAL
     note: str = ""

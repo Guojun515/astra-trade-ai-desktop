@@ -41,6 +41,7 @@ def create_main_window(context: DesktopContext | None = None) -> Any:
     from astra_trade.apps.desktop.views.market import MarketPage
     from astra_trade.apps.desktop.views.risk import RiskPage
     from astra_trade.apps.desktop.views.settings import SettingsPage
+    from astra_trade.apps.desktop.views.signals import SignalsPage
     from astra_trade.apps.desktop.views.strategy import StrategyPage
     from astra_trade.apps.desktop.views.trade_logs import TradeLogsPage
     from astra_trade.apps.desktop.views.trading import TradingPage
@@ -94,6 +95,7 @@ def create_main_window(context: DesktopContext | None = None) -> Any:
         ("dashboard", "仪表盘", DashboardPage),
         ("market", "行情中心", MarketPage),
         ("ai_agent", "AI Agent", AiAgentPage),
+        ("signals", "机会信号", SignalsPage),
         ("strategy", "策略管理", StrategyPage),
         ("trading", "交易管理", TradingPage),
         ("trade_logs", "交易与风控日志", TradeLogsPage),

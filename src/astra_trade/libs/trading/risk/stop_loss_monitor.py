@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from decimal import Decimal
+from decimal import ROUND_DOWN, Decimal
 from typing import TYPE_CHECKING, Any
 
 import structlog
@@ -56,8 +56,15 @@ class StopLossMonitor:
                 await self._trigger(protection, price, "stop_loss")
                 triggered.append(protection.protection_id)
             elif protection.should_take_profit(price):
-                await self._trigger(protection, price, "take_profit")
-                triggered.append(protection.protection_id)
+                if not protection.t1_triggered and protection.target2_price is not None:
+                    await self._trigger_partial_t1(protection, price)
+                else:
+                    await self._trigger(
+                        protection,
+                        price,
+                        "take_profit_t2" if protection.t1_triggered else "take_profit",
+                    )
+                    triggered.append(protection.protection_id)
             else:
                 await self._maybe_tighten_trailing(protection, price)
         return triggered
@@ -87,6 +94,79 @@ class StopLossMonitor:
             price=str(price),
             old_stop=str(protection.stop_loss_price),
             new_stop=str(candidate),
+        )
+
+    async def _trigger_partial_t1(self, protection: StopProtection, price: Decimal) -> None:
+        """T1 分批止盈：平仓 50% 并将剩余仓位止损推至保本 + 手续费缓冲；仅 1 张不可拆时直接推保本博 T2。"""
+        positions = await self._engine.positions()
+        position = next(
+            (
+                item
+                for item in positions
+                if item.symbol == protection.symbol
+                and item.position_side.value == protection.position_side
+            ),
+            None,
+        )
+        if position is None or position.volume <= 0:
+            await self._risk.mark_protection(
+                protection.protection_id,
+                ProtectionStatus.CLOSED,
+                reason="持仓已不存在",
+            )
+            self._protections.pop(protection.protection_id, None)
+            return
+
+        config = await self._risk.config_for(protection.symbol)
+        fee_buf = max(config.breakeven_fee_buffer, Decimal("0.0015"))
+        be_stop = (
+            protection.entry_price * (Decimal("1") + fee_buf)
+            if protection.position_side == "long"
+            else protection.entry_price * (Decimal("1") - fee_buf)
+        )
+        effective_stop = (
+            max(protection.stop_loss_price, be_stop)
+            if protection.position_side == "long"
+            else min(protection.stop_loss_price, be_stop)
+        )
+
+        avail_vol = position.available or position.volume
+        step = protection.min_volume if protection.min_volume > 0 else Decimal("1")
+        close_units = ((avail_vol * protection.partial_ratio) / step).to_integral_value(
+            rounding=ROUND_DOWN
+        )
+        close_vol = close_units * step
+        rem_vol = avail_vol - close_vol
+
+        if close_vol >= step and rem_vol >= step:
+            await self._engine.close_position(
+                symbol=protection.symbol,
+                position_side=PositionSide(protection.position_side),
+                volume=close_vol,
+                strategy_id=protection.strategy_id,
+                idempotency_key=f"tp1_{protection.protection_id}",
+                reason="take_profit_t1",
+            )
+
+        await self._risk.mark_t1_triggered(
+            protection.protection_id,
+            new_stop_price=effective_stop,
+            new_take_profit_price=protection.target2_price,
+        )
+        self._protections[protection.protection_id] = replace(
+            protection,
+            t1_triggered=True,
+            stop_loss_price=effective_stop,
+            take_profit_price=protection.target2_price,
+        )
+        logger.info(
+            "risk.partial_t1_completed",
+            protection_id=protection.protection_id,
+            symbol=protection.symbol,
+            price=str(price),
+            closed_volume=str(close_vol if (close_vol >= step and rem_vol >= step) else 0),
+            breakeven_stop=str(effective_stop),
+            next_target=str(protection.target2_price),
         )
 
     async def _trigger(

@@ -241,6 +241,8 @@ class DirectStrategyEngine:
                     atr_multiplier=risk_config.atr_multiplier,
                     stop_loss_price_value=plan.stop_loss_price,
                     take_profit_price_value=plan.take_profit_price,
+                    target2_price_value=config.target2_price,
+                    min_volume=config.min_volume,
                     note="direct partial fill protection",
                 )
                 protection_id = protection.protection_id
@@ -278,6 +280,8 @@ class DirectStrategyEngine:
                 atr_multiplier=risk_config.atr_multiplier,
                 stop_loss_price_value=plan.stop_loss_price if config.stop_loss_price is not None else None,
                 take_profit_price_value=plan.take_profit_price,
+                target2_price_value=config.target2_price,
+                min_volume=config.min_volume,
                 note="direct initial protection",
             )
             protection_id = protection.protection_id
@@ -557,6 +561,8 @@ class DirectStrategyEngine:
             atr_multiplier=risk_config.atr_multiplier,
             stop_loss_price_value=cfg.stop_loss_price,
             take_profit_price_value=cfg.target1_price,
+            target2_price_value=cfg.target2_price,
+            min_volume=cfg.min_volume,
             note="direct limit fill protection",
         )
         await self._risk.confirm_protection(protection.protection_id, note="限价成交自动挂载保护")

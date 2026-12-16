@@ -99,6 +99,13 @@ def _to_protection(row: RiskRecord) -> StopProtection | None:
     """把保护记录转换为领域对象。"""
     if row.record_type != RiskRecordType.PROTECTION.value:
         return None
+    try:
+        payload = json.loads(row.payload_json or "{}")
+    except json.JSONDecodeError:
+        payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+    raw_t2 = payload.get("target2_price")
     return StopProtection(
         protection_id=row.record_id,
         strategy_id=row.strategy_id or "",
@@ -111,6 +118,18 @@ def _to_protection(row: RiskRecord) -> StopProtection | None:
         atr_multiplier=row.atr_multiplier,
         stop_loss_price=row.stop_loss_price,
         take_profit_price=row.take_profit_price,
+        target2_price=to_decimal(raw_t2) if raw_t2 is not None else None,
+        t1_triggered=bool(payload.get("t1_triggered", False)),
+        partial_ratio=(
+            to_decimal(payload["partial_ratio"])
+            if payload.get("partial_ratio") is not None
+            else Decimal("0.5")
+        ),
+        min_volume=(
+            to_decimal(payload["min_volume"])
+            if payload.get("min_volume") is not None
+            else Decimal("1")
+        ),
         status=ProtectionStatus(row.status),
         source=ProtectionSource(row.source),
         note=row.reason,
@@ -340,7 +359,14 @@ class RiskRepository:
         return resolved_id
 
     async def add_protection(self, protection: StopProtection) -> StopProtection:
-        """持久化止损保护。"""
+        """持久化止损保护（含 T1/T2 分批止盈元数据）。"""
+        payload: dict[str, Any] = {
+            "t1_triggered": protection.t1_triggered,
+            "partial_ratio": str(protection.partial_ratio),
+            "min_volume": str(protection.min_volume),
+        }
+        if protection.target2_price is not None:
+            payload["target2_price"] = str(protection.target2_price)
         await self.add_record(
             RiskRecordType.PROTECTION,
             record_id=protection.protection_id,
@@ -357,6 +383,7 @@ class RiskRepository:
             stop_loss_price=protection.stop_loss_price,
             take_profit_price=protection.take_profit_price,
             source=protection.source,
+            payload=payload,
         )
         return protection
 
@@ -367,8 +394,11 @@ class RiskRepository:
         *,
         reason: str | None = None,
         stop_loss_price: Decimal | None = None,
+        take_profit_price: Decimal | None = None,
+        update_take_profit: bool = False,
+        payload_updates: Mapping[str, Any] | None = None,
     ) -> None:
-        """更新风控记录状态。"""
+        """更新风控记录状态、止损/止盈价与扩展元数据。"""
         async with self._session_factory() as session:
             row = await session.scalar(select(RiskRecord).where(RiskRecord.record_id == record_id))
             if row is None:
@@ -378,6 +408,17 @@ class RiskRepository:
                 row.reason = reason
             if stop_loss_price is not None:
                 row.stop_loss_price = stop_loss_price
+            if update_take_profit:
+                row.take_profit_price = take_profit_price
+            if payload_updates:
+                try:
+                    existing = json.loads(row.payload_json or "{}")
+                except json.JSONDecodeError:
+                    existing = {}
+                if not isinstance(existing, dict):
+                    existing = {}
+                existing.update(dict(payload_updates))
+                row.payload_json = json.dumps(existing, ensure_ascii=False, default=str)
             row.updated_at_ms = utc_now_ms()
             await session.commit()
 

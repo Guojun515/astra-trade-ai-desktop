@@ -388,6 +388,8 @@ class RiskManager:
         atr_multiplier: Decimal | None = None,
         stop_loss_price_value: Decimal | None = None,
         take_profit_price_value: Decimal | None = None,
+        target2_price_value: Decimal | None = None,
+        min_volume: Decimal = Decimal("1"),
         source: ProtectionSource = ProtectionSource.LOCAL,
         note: str = "",
     ) -> StopProtection:
@@ -433,6 +435,8 @@ class RiskManager:
             atr_multiplier=multiplier,
             stop_loss_price=stop_price,
             take_profit_price=target,
+            target2_price=target2_price_value,
+            min_volume=min_volume,
             status=ProtectionStatus.PENDING,
             source=source,
             note=note,
@@ -491,6 +495,32 @@ class RiskManager:
             str(record["status"]),
             reason="tightened",
             stop_loss_price=new_stop_price,
+        )
+
+    async def mark_t1_triggered(
+        self,
+        protection_id: str,
+        *,
+        new_stop_price: Decimal,
+        new_take_profit_price: Decimal | None,
+    ) -> None:
+        """记录 T1 分批止盈已完成，同步推保本止损并将目标切换至 T2。"""
+        record = await self._repository.get_record(protection_id)
+        if record is None:
+            raise RiskRejectedError(f"止损保护不存在: {protection_id}")
+        current = Decimal(str(record["stop_loss_price"]))
+        side = str(record["position_side"])
+        effective_stop = (
+            max(current, new_stop_price) if side == "long" else min(current, new_stop_price)
+        )
+        await self._repository.update_record_status(
+            protection_id,
+            str(record["status"]),
+            reason="t1_partial_breakeven",
+            stop_loss_price=effective_stop,
+            take_profit_price=new_take_profit_price,
+            update_take_profit=True,
+            payload_updates={"t1_triggered": True},
         )
 
     async def active_protections(self) -> list[StopProtection]:

@@ -615,6 +615,41 @@ class SupervisorApiClient:
         result = self._put_json("/api/ai/config", payload)
         return result if isinstance(result, dict) else {}
 
+    def signals(
+        self,
+        *,
+        symbol: str | None = None,
+        status: str | None = None,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        """列出波段/多周期机会信号流水。"""
+        params: dict[str, Any] = {"limit": limit}
+        if symbol:
+            params["symbol"] = symbol
+        if status:
+            params["status"] = status
+        return _as_list(self._get_json("/api/agent/signals", params=params))
+
+    def signal_detail(self, signal_id: str) -> dict[str, Any]:
+        """读取单条信号详情（含 12 项闸门与结果追踪）。"""
+        payload = self._get_json(f"/api/agent/signals/{signal_id}")
+        return payload if isinstance(payload, dict) else {}
+
+    def signals_performance(self, *, horizon: str = "24h") -> dict[str, Any]:
+        """读取信号按形态与否决归因的统计汇总。"""
+        payload = self._get_json("/api/agent/signals/performance", params={"horizon": horizon})
+        return payload if isinstance(payload, dict) else {}
+
+    def setup_config(self) -> dict[str, Any]:
+        """读取机会引擎模式与扫盘周期预设配置。"""
+        payload = self._get_json("/api/agent/setup-config")
+        return payload if isinstance(payload, dict) else {}
+
+    def update_setup_config(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """更新机会引擎模式与扫盘周期预设配置。"""
+        result = self._put_json("/api/agent/setup-config", payload)
+        return result if isinstance(result, dict) else {}
+
     def exchanges(self) -> list[dict[str, Any]]:
         """列出交易所对接。"""
         return _as_list(self._get_json("/api/exchanges"))

@@ -1002,6 +1002,43 @@ def create_app(
             params["execution_ids"] = execution_ids
         return await _forward(agent, "GET", "/api/tool-calls", params=params)
 
+    @app.get("/api/agent/signals", dependencies=[Depends(require_token)])
+    async def agent_signals(
+        symbol: str | None = Query(default=None),
+        status: str | None = Query(default=None),
+        setup_type: str | None = Query(default=None),
+        limit: int = Query(default=100, ge=1, le=500),
+    ) -> Any:
+        """波段/多周期候选与被拦截信号流水。"""
+        params: dict[str, Any] = {"limit": limit}
+        if symbol:
+            params["symbol"] = symbol
+        if status:
+            params["status"] = status
+        if setup_type:
+            params["setup_type"] = setup_type
+        return await _forward(agent, "GET", "/api/signals", params=params)
+
+    @app.get("/api/agent/signals/performance", dependencies=[Depends(require_token)])
+    async def agent_signals_performance(horizon: str = Query(default="24h")) -> Any:
+        """按形态聚合信号事后期望 R、胜率与 LLM 否决归因。"""
+        return await _forward(agent, "GET", "/api/signals/performance", params={"horizon": horizon})
+
+    @app.get("/api/agent/signals/{signal_id}", dependencies=[Depends(require_token)])
+    async def agent_signal_detail(signal_id: str) -> Any:
+        """单条信号详情（含 12 项闸门明细与多窗口结果）。"""
+        return await _forward(agent, "GET", f"/api/signals/{signal_id}")
+
+    @app.get("/api/agent/setup-config", dependencies=[Depends(require_token)])
+    async def get_setup_config() -> Any:
+        """读取机会引擎模式、扫盘周期预设与闸门配置。"""
+        return await _forward(agent, "GET", "/api/setup-config")
+
+    @app.put("/api/agent/setup-config", dependencies=[Depends(require_token)])
+    async def update_setup_config(body: dict[str, Any] = Body(...)) -> Any:
+        """更新机会引擎模式、扫盘周期预设与闸门配置。"""
+        return await _forward(agent, "PUT", "/api/setup-config", json=body)
+
     @app.post("/api/agent/run", dependencies=[Depends(require_token)])
     async def agent_run() -> Any:
         """手动触发一次 Agent 分析。
