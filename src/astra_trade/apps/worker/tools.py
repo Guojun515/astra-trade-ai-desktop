@@ -12,6 +12,7 @@ from typing import Any, Protocol
 
 from astra_trade.libs.common.tools import ToolDefinition, ToolError, ToolRegistry
 from astra_trade.libs.domain.agent import AgentTradeMode
+from astra_trade.libs.market.indicators.summary import summarize_klines
 
 
 class WorkerToolHostBackend(Protocol):
@@ -100,10 +101,12 @@ def build_worker_tool_registry(
         symbol = str(args.get("symbol") or "BTC-USDT")
         timeframe = str(args.get("timeframe") or "1h")
         limit = int(args.get("limit") or 100)
+        items = await backend.get_kline(symbol, timeframe, limit)
         return {
             "symbol": symbol,
             "timeframe": timeframe,
-            "items": await backend.get_kline(symbol, timeframe, limit),
+            "indicators": summarize_klines(items),
+            "items": items,
         }
 
     async def get_account_info(_: Mapping[str, Any]) -> dict[str, Any]:
@@ -193,7 +196,7 @@ def build_worker_tool_registry(
                 "type": "object",
                 "properties": {
                     "symbol": {"type": "string"},
-                    "timeframe": {"type": "string", "enum": ["15m", "1h", "4h"]},
+                    "timeframe": {"type": "string", "enum": ["15m", "1h", "4h", "1d"]},
                     "limit": {"type": "integer", "minimum": 1, "maximum": 500},
                 },
                 "required": ["symbol"],
@@ -260,7 +263,7 @@ def build_worker_tool_registry(
                 "type": "object",
                 "properties": {
                     "symbol": {"type": "string"},
-                    "timeframe": {"type": "string", "enum": ["15m", "1h", "4h"]},
+                    "timeframe": {"type": "string", "enum": ["15m", "1h", "4h", "1d"]},
                     "period": {"type": "integer", "minimum": 2, "maximum": 200},
                 },
             },
