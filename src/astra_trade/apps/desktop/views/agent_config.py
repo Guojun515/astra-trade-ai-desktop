@@ -7,6 +7,7 @@ from typing import Any
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtWidgets import (
     QApplication,
+    QDoubleSpinBox,
     QHBoxLayout,
     QLabel,
     QPlainTextEdit,
@@ -94,6 +95,7 @@ class AgentConfigPage(BasePage):
         )
         tokens = context.theme.tokens
         self._agent_config: dict[str, Any] = {}
+        self._setup_config: dict[str, Any] = {}
         self._tasks: list[dict[str, Any]] = []
         self._models: list[dict[str, Any]] = []
         self._task_combos: dict[str, ComboBox] = {}
@@ -227,6 +229,64 @@ class AgentConfigPage(BasePage):
         sched_footer.addWidget(self.save_sched_btn)
         self.schedule_panel.add_layout(sched_footer)
         layout.addWidget(self.schedule_panel)
+
+        # 中卡：机会发现与扫盘配置（控制规则扫描模式、日内/波段/中长线周期与硬闸门门槛）
+        self.setup_panel = Panel(
+            "机会发现与扫盘配置",
+            "控制确定性形态扫描模式与扫盘周期预设；记录与 12 项闸门明细在「交易 → 机会信号」查看",
+            tab,
+        )
+        setup_grid = FieldGrid(columns=3, parent=self.setup_panel)
+        self.setup_mode_combo = ComboBox(self.setup_panel)
+        self.setup_mode_combo.setFixedHeight(36)
+        self.setup_mode_combo.addItem("影子观察 (shadow)", "shadow")
+        self.setup_mode_combo.addItem("实盘复核 (live)", "live")
+        self.setup_mode_combo.addItem("关闭 (off)", "off")
+        setup_grid.add(Field("机会引擎模式", self.setup_mode_combo, width=0, parent=self.setup_panel))
+
+        self.setup_profile_combo = ComboBox(self.setup_panel)
+        self.setup_profile_combo.setFixedHeight(36)
+        self.setup_profile_combo.addItem("波段 (1d/4h/1h)", "swing")
+        self.setup_profile_combo.addItem("日内 (4h/1h/15m)", "intraday")
+        self.setup_profile_combo.addItem("中长线 (1w/1d/4h)", "position")
+        setup_grid.add(Field("扫盘周期预设", self.setup_profile_combo, width=0, parent=self.setup_panel))
+
+        self.setup_min_score = QSpinBox(self.setup_panel)
+        self.setup_min_score.setRange(0, 100)
+        self.setup_min_score.setValue(60)
+        self.setup_min_score.setFixedHeight(36)
+        setup_grid.add(Field("最低准入评分", self.setup_min_score, width=0, parent=self.setup_panel))
+
+        self.setup_min_rr = QDoubleSpinBox(self.setup_panel)
+        self.setup_min_rr.setRange(1.0, 10.0)
+        self.setup_min_rr.setSingleStep(0.1)
+        self.setup_min_rr.setValue(2.0)
+        self.setup_min_rr.setFixedHeight(36)
+        setup_grid.add(Field("最低扣费净 RR", self.setup_min_rr, width=0, parent=self.setup_panel))
+
+        self.setup_max_same_dir = QSpinBox(self.setup_panel)
+        self.setup_max_same_dir.setRange(1, 10)
+        self.setup_max_same_dir.setValue(2)
+        self.setup_max_same_dir.setFixedHeight(36)
+        setup_grid.add(
+            Field("同向并发上限", self.setup_max_same_dir, width=0, parent=self.setup_panel)
+        )
+        self.setup_panel.add_widget(setup_grid)
+
+        setup_footer = QHBoxLayout()
+        setup_footer.setContentsMargins(0, 0, 0, 0)
+        self.setup_hint = QLabel("默认波段影子模式（仅记录信号，禁止旧链路追单开仓）", self.setup_panel)
+        self.setup_hint.setObjectName("Muted")
+        setup_footer.addWidget(self.setup_hint, 1)
+        self.save_setup_btn = LoadingButton(
+            "保存扫盘配置", self.setup_panel, color=self.context.theme.tokens.on_accent
+        )
+        self.save_setup_btn.setObjectName("Primary")
+        self.save_setup_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.save_setup_btn.clicked.connect(self.save_setup_config)
+        setup_footer.addWidget(self.save_setup_btn)
+        self.setup_panel.add_layout(setup_footer)
+        layout.addWidget(self.setup_panel)
 
         # 下卡：任务模型绑定
         self.tasks_panel = Panel(
@@ -524,8 +584,13 @@ class AgentConfigPage(BasePage):
             prompts = client.agent_prompts()
         except Exception:
             prompts = []
+        try:
+            setup_cfg = client.setup_config()
+        except Exception:
+            setup_cfg = {}
         return {
             "agent_config": client.agent_config(),
+            "setup_config": setup_cfg,
             "tasks": client.ai_tasks(),
             "models": client.ai_models(),
             "exchanges": client.exchanges(),
@@ -539,6 +604,10 @@ class AgentConfigPage(BasePage):
             return
         cfg = data.get("agent_config")
         self._agent_config = cfg if isinstance(cfg, dict) else {}
+        scfg = data.get("setup_config")
+        if isinstance(scfg, dict) and scfg:
+            self._setup_config = scfg
+            self._apply_setup_form()
         self._tasks = [item for item in (data.get("tasks") or []) if isinstance(item, dict)]
         self._models = [item for item in (data.get("models") or []) if isinstance(item, dict)]
         exchanges = [item for item in (data.get("exchanges") or []) if isinstance(item, dict)]
@@ -699,6 +768,57 @@ class AgentConfigPage(BasePage):
             self._task_combos[task_key] = combo
         self.tasks_hint.setText("绑定变更保存后对下次 Agent 运行生效")
         self._applying = False
+
+    def _apply_setup_form(self) -> None:
+        """回填机会发现与扫盘配置表单。"""
+        mode = str(self._setup_config.get("mode") or "shadow")
+        m_idx = self.setup_mode_combo.findData(mode)
+        if m_idx >= 0:
+            self.setup_mode_combo.setCurrentIndex(m_idx)
+        prof = str(self._setup_config.get("scan_profile") or "swing")
+        p_idx = self.setup_profile_combo.findData(prof)
+        if p_idx >= 0:
+            self.setup_profile_combo.setCurrentIndex(p_idx)
+        if self._setup_config.get("min_score") is not None:
+            self.setup_min_score.setValue(int(self._setup_config["min_score"]))
+        if self._setup_config.get("min_rr") is not None:
+            self.setup_min_rr.setValue(float(self._setup_config["min_rr"]))
+        if self._setup_config.get("max_same_direction") is not None:
+            self.setup_max_same_dir.setValue(int(self._setup_config["max_same_direction"]))
+
+    def save_setup_config(self) -> None:
+        """保存机会发现与扫盘预设配置。"""
+        profile_tfs = {
+            "intraday": ("4h", "1h", "15m"),
+            "swing": ("1d", "4h", "1h"),
+            "position": ("1w", "1d", "4h"),
+        }
+        prof = str(self.setup_profile_combo.currentData() or "swing")
+        trend_tf, struct_tf, trig_tf = profile_tfs.get(prof, ("1d", "4h", "1h"))
+        payload = {
+            "mode": str(self.setup_mode_combo.currentData() or "shadow"),
+            "scan_profile": prof,
+            "trend_timeframe": trend_tf,
+            "structure_timeframe": struct_tf,
+            "trigger_timeframe": trig_tf,
+            "min_score": int(self.setup_min_score.value()),
+            "min_rr": f"{self.setup_min_rr.value():.2f}",
+            "max_same_direction": int(self.setup_max_same_dir.value()),
+        }
+        self.save_setup_btn.set_loading(True)
+
+        def done(result: Any) -> None:
+            self.save_setup_btn.set_loading(False)
+            if isinstance(result, dict):
+                self._setup_config = result
+                self._apply_setup_form()
+            show_toast(self, "扫盘与机会发现配置已保存", "success")
+
+        def failed(message: str) -> None:
+            self.save_setup_btn.set_loading(False)
+            show_toast(self, f"保存失败: {message}", "error")
+
+        self.context.fetch_async(lambda client: client.update_setup_config(payload), done, failed)
 
     def save_agent_config(self) -> None:
         """保存 Agent 调度配置。"""

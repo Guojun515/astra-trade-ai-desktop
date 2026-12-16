@@ -1,4 +1,4 @@
-"""桌面端「机会信号」与扫盘风格配置视图。"""
+"""桌面端「机会信号」记录与复盘看板（配置项统一归口至「Agent 配置」）。"""
 
 from __future__ import annotations
 
@@ -7,12 +7,10 @@ from typing import Any
 
 from PySide6.QtWidgets import (
     QComboBox,
-    QDoubleSpinBox,
     QHBoxLayout,
     QLabel,
     QPlainTextEdit,
     QPushButton,
-    QSpinBox,
     QTableWidget,
     QTableWidgetItem,
     QWidget,
@@ -20,72 +18,57 @@ from PySide6.QtWidgets import (
 
 from astra_trade.apps.desktop.views.base import BasePage
 
-_PROFILE_TIMEFRAMES: dict[str, tuple[str, str, str]] = {
-    "intraday": ("4h", "1h", "15m"),
-    "swing": ("1d", "4h", "1h"),
-    "position": ("1w", "1d", "4h"),
-}
-
 
 class SignalsPage(BasePage):
-    """展示候选与被拦截信号流水、12 项闸门明细、形态归因统计与扫盘配置。"""
+    """纯记录与复盘视图：展示信号流水、12 项硬闸门明细与 24h 形态归因统计。"""
 
     def __init__(self, context: Any, parent: QWidget | None = None) -> None:
-        """构建机会信号与扫盘配置界面。"""
+        """构建机会信号记录与复盘看板。"""
         super().__init__(
             "机会信号",
-            "确定性波段/多周期形态扫描、12 项闸门明细与复盘统计",
+            "查看确定性结构扫描记录、12 项硬闸门逐项明细与 24h 复盘归因统计",
             context,
             parent,
         )
         self._signals: list[dict[str, Any]] = []
         root = self.content
 
-        # 1. 顶部扫盘模式与周期预设配置栏。
-        cfg_row = QWidget(self)
-        cfg_layout = QHBoxLayout(cfg_row)
-        cfg_layout.setContentsMargins(0, 0, 0, 0)
-        cfg_layout.setSpacing(8)
+        # 1. 顶部只读状态条 + 筛选 + 跳转「Agent 配置」按钮。
+        bar = QWidget(self)
+        bar_layout = QHBoxLayout(bar)
+        bar_layout.setContentsMargins(0, 0, 0, 0)
+        bar_layout.setSpacing(8)
 
-        cfg_layout.addWidget(QLabel("引擎模式:"))
-        self.mode_combo = QComboBox()
-        self.mode_combo.addItem("影子观察 (shadow)", "shadow")
-        self.mode_combo.addItem("实盘复核 (live)", "live")
-        self.mode_combo.addItem("关闭 (off)", "off")
-        cfg_layout.addWidget(self.mode_combo)
+        self.mode_badge = QLabel("引擎状态: 加载中…", bar)
+        bar_layout.addWidget(self.mode_badge)
 
-        cfg_layout.addWidget(QLabel("扫盘预设:"))
-        self.profile_combo = QComboBox()
-        self.profile_combo.addItem("波段 (1d/4h/1h)", "swing")
-        self.profile_combo.addItem("日内 (4h/1h/15m)", "intraday")
-        self.profile_combo.addItem("中长线 (1w/1d/4h)", "position")
-        cfg_layout.addWidget(self.profile_combo)
+        self.goto_config_btn = QPushButton("去配置", bar)
+        self.goto_config_btn.setObjectName("Ghost")
+        self.goto_config_btn.clicked.connect(lambda: self.navigation_requested.emit("agent_config"))
+        bar_layout.addWidget(self.goto_config_btn)
 
-        cfg_layout.addWidget(QLabel("最低分:"))
-        self.min_score_spin = QSpinBox()
-        self.min_score_spin.setRange(0, 100)
-        self.min_score_spin.setValue(60)
-        cfg_layout.addWidget(self.min_score_spin)
+        bar_layout.addStretch(1)
 
-        cfg_layout.addWidget(QLabel("最低净RR:"))
-        self.min_rr_spin = QDoubleSpinBox()
-        self.min_rr_spin.setRange(1.0, 10.0)
-        self.min_rr_spin.setSingleStep(0.1)
-        self.min_rr_spin.setValue(2.0)
-        cfg_layout.addWidget(self.min_rr_spin)
+        bar_layout.addWidget(QLabel("状态筛选:", bar))
+        self.status_filter = QComboBox(bar)
+        self.status_filter.addItem("全部状态", "")
+        self.status_filter.addItem("影子记录 (shadow_logged)", "shadow_logged")
+        self.status_filter.addItem("待复核 (candidate)", "candidate")
+        self.status_filter.addItem("闸门拦截 (gate_rejected)", "gate_rejected")
+        self.status_filter.addItem("LLM 否决 (vetoed)", "vetoed")
+        self.status_filter.addItem("限价挂单中 (pending_entry)", "pending_entry")
+        self.status_filter.addItem("已成交 (filled)", "filled")
+        self.status_filter.addItem("已过期/失效 (expired)", "expired")
+        self.status_filter.currentIndexChanged.connect(self.refresh_data)
+        bar_layout.addWidget(self.status_filter)
 
-        self.save_cfg_btn = QPushButton("保存配置")
-        self.save_cfg_btn.clicked.connect(self.save_setup_config)
-        cfg_layout.addWidget(self.save_cfg_btn)
-
-        self.refresh_btn = QPushButton("刷新")
+        self.refresh_btn = QPushButton("刷新", bar)
         self.refresh_btn.clicked.connect(self.refresh_data)
-        cfg_layout.addWidget(self.refresh_btn)
-        cfg_layout.addStretch(1)
-        root.addWidget(cfg_row)
+        bar_layout.addWidget(self.refresh_btn)
+        root.addWidget(bar)
 
         # 2. 形态与复核归因统计摘要。
-        self.stats_label = QLabel("统计加载中…")
+        self.stats_label = QLabel("统计加载中…", self)
         self.stats_label.setWordWrap(True)
         root.addWidget(self.stats_label)
 
@@ -116,54 +99,37 @@ class SignalsPage(BasePage):
         root.addWidget(self.detail_box, stretch=2)
 
     def refresh_data(self) -> None:
-        """拉取配置、信号流水与 24h 归因统计。"""
+        """拉取只读配置摘要、信号流水与 24h 归因统计。"""
+        selected_status = str(self.status_filter.currentData() or "") or None
 
         def fetch(client: Any) -> dict[str, Any]:
             return {
                 "config": client.setup_config(),
-                "signals": client.signals(limit=100),
+                "signals": client.signals(status=selected_status, limit=100),
                 "perf": client.signals_performance(horizon="24h"),
             }
 
         def done(data: dict[str, Any]) -> None:
-            self._apply_config(data.get("config") or {})
+            self._apply_status_badge(data.get("config") or {})
             self._apply_perf(data.get("perf") or {})
             self._apply_signals(data.get("signals") or [])
 
-        self.context.fetch_async(fetch, done, lambda msg: self.stats_label.setText(f"加载失败: {msg}"))
-
-    def save_setup_config(self) -> None:
-        """保存机会引擎模式与扫盘预设。"""
-        profile = str(self.profile_combo.currentData() or "swing")
-        trend_tf, struct_tf, trig_tf = _PROFILE_TIMEFRAMES.get(profile, ("1d", "4h", "1h"))
-        payload = {
-            "mode": str(self.mode_combo.currentData() or "shadow"),
-            "scan_profile": profile,
-            "trend_timeframe": trend_tf,
-            "structure_timeframe": struct_tf,
-            "trigger_timeframe": trig_tf,
-            "min_score": int(self.min_score_spin.value()),
-            "min_rr": f"{self.min_rr_spin.value():.2f}",
-        }
         self.context.fetch_async(
-            lambda client: client.update_setup_config(payload),
-            lambda res: self._apply_config(res),
-            lambda msg: self.stats_label.setText(f"保存失败: {msg}"),
+            fetch, done, lambda msg: self.stats_label.setText(f"加载失败: {msg}")
         )
 
-    def _apply_config(self, cfg: dict[str, Any]) -> None:
+    def _apply_status_badge(self, cfg: dict[str, Any]) -> None:
         mode = str(cfg.get("mode") or "shadow")
-        idx = self.mode_combo.findData(mode)
-        if idx >= 0:
-            self.mode_combo.setCurrentIndex(idx)
         prof = str(cfg.get("scan_profile") or "swing")
-        p_idx = self.profile_combo.findData(prof)
-        if p_idx >= 0:
-            self.profile_combo.setCurrentIndex(p_idx)
-        if cfg.get("min_score") is not None:
-            self.min_score_spin.setValue(int(cfg["min_score"]))
-        if cfg.get("min_rr") is not None:
-            self.min_rr_spin.setValue(float(cfg["min_rr"]))
+        tfs = "/".join(
+            str(cfg.get(k) or d)
+            for k, d in (
+                ("trend_timeframe", "1d"),
+                ("structure_timeframe", "4h"),
+                ("trigger_timeframe", "1h"),
+            )
+        )
+        self.mode_badge.setText(f"当前模式: {mode}  |  扫盘预设: {prof} ({tfs})")
 
     def _apply_perf(self, perf: dict[str, Any]) -> None:
         total = int(perf.get("total_evaluated") or 0)
