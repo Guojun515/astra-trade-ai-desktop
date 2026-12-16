@@ -10,6 +10,7 @@ from typing import Any
 import structlog
 
 from astra_trade.libs.common.money import money_text
+from astra_trade.libs.common.time import utc_now_ms
 from astra_trade.libs.domain.risk import ProtectionStatus
 from astra_trade.libs.domain.strategy import (
     StrategyDefinition,
@@ -25,6 +26,7 @@ from astra_trade.libs.domain.trading import (
     OrderStatus,
     OrderType,
     PositionSide,
+    TimeInForce,
 )
 from astra_trade.libs.storage.repositories.agent import AgentRepository
 from astra_trade.libs.storage.repositories.leverage import LeverageRepository
@@ -59,6 +61,7 @@ class DirectStrategyEngine:
         market: MarketData,
         agent_repository: AgentRepository | None = None,
         leverage: LeverageRepository | None = None,
+        signal_repository: Any | None = None,
     ) -> None:
         """绑定仓储、交易引擎、风控、行情、AI 决策审计与账户杠杆配置。"""
         self._repository = repository
@@ -67,6 +70,7 @@ class DirectStrategyEngine:
         self._market = market
         self._agent_repository = agent_repository
         self._leverage = leverage
+        self._signal_repository = signal_repository
 
     async def start(self, strategy: StrategyDefinition) -> DirectRunResult:
         """启动 DIRECT 策略并完成首次开仓。
@@ -165,11 +169,14 @@ class DirectStrategyEngine:
             },
         )
 
+        is_limit = config.entry_type == "limit" and config.entry_price is not None
         request = OrderRequest(
             symbol=strategy.symbol,
             side=OrderSide.BUY if plan.side == "buy" else OrderSide.SELL,
             volume=plan.volume,
-            order_type=OrderType.MARKET,
+            order_type=OrderType.LIMIT if is_limit else OrderType.MARKET,
+            price=plan.price if is_limit else None,
+            time_in_force=TimeInForce.GTC,
             position_side=(
                 PositionSide.LONG if plan.position_side == "long" else PositionSide.SHORT
             ),
@@ -217,8 +224,48 @@ class DirectStrategyEngine:
             )
             return DirectRunResult(updated, plan, order, None, "开仓被拒绝")
 
+        if is_limit and order.status not in {OrderStatus.FILLED, OrderStatus.UNKNOWN}:
+            updated_cfg = replace(config, pending_order_id=order.local_order_id)
+            await self._repository.update_config(strategy.strategy_id, direct=updated_cfg)
+            protection_id = None
+            if order.filled_volume > 0:
+                entry = order.avg_price if order.avg_price > 0 else plan.price
+                protection = await self._risk.create_protection(
+                    strategy_id=strategy.strategy_id,
+                    symbol=strategy.symbol,
+                    position_side=plan.position_side,
+                    entry_price=entry,
+                    atr=atr,
+                    atr_timeframe=risk_config.atr_timeframe,
+                    atr_period=risk_config.atr_period,
+                    atr_multiplier=risk_config.atr_multiplier,
+                    stop_loss_price_value=plan.stop_loss_price,
+                    take_profit_price_value=plan.take_profit_price,
+                    note="direct partial fill protection",
+                )
+                protection_id = protection.protection_id
+                await self._risk.confirm_protection(
+                    protection.protection_id, note="限价部分成交即时保护"
+                )
+            updated = await self._repository.update_status(
+                strategy.strategy_id, StrategyStatus.PENDING_ENTRY
+            )
+            await self._repository.append_execution(
+                strategy.strategy_id,
+                StrategyEventType.ORDER_PLACED,
+                status="pending_entry",
+                message=f"限价挂单 {plan.side} {money_text(plan.volume)} @ {money_text(plan.price)}",
+                payload={
+                    "local_order_id": order.local_order_id,
+                    "entry_price": str(plan.price),
+                    "stop_loss_price": str(plan.stop_loss_price),
+                    "signal_id": config.signal_id,
+                },
+            )
+            return DirectRunResult(updated, plan, order, protection_id, "限价挂单等待入场")
+
         entry = order.avg_price if order.avg_price > 0 else price
-        protection_id: str | None = None
+        protection_id = None
         try:
             protection = await self._risk.create_protection(
                 strategy_id=strategy.strategy_id,
@@ -229,6 +276,7 @@ class DirectStrategyEngine:
                 atr_timeframe=risk_config.atr_timeframe,
                 atr_period=risk_config.atr_period,
                 atr_multiplier=risk_config.atr_multiplier,
+                stop_loss_price_value=plan.stop_loss_price if config.stop_loss_price is not None else None,
                 take_profit_price_value=plan.take_profit_price,
                 note="direct initial protection",
             )
@@ -391,6 +439,135 @@ class DirectStrategyEngine:
             message=reason,
         )
         return await self._repository.update_status(strategy.strategy_id, StrategyStatus.STOPPED)
+
+    async def check_pending_entries(self, *, now_ms: int | None = None) -> int:
+        """入场看守（DirectEntryWatcher）：巡检全部 PENDING_ENTRY 限价单的成交、部分成交、超时与失效撤单。"""
+        ts = now_ms if now_ms is not None else utc_now_ms()
+        pending_list = await self._repository.list_pending_entry()
+        handled = 0
+        for strategy in pending_list:
+            if strategy.direct is None or not strategy.direct.pending_order_id:
+                continue
+            cfg = strategy.direct
+            order_id = cfg.pending_order_id
+            assert order_id is not None
+            order = await self._trading.get_order(order_id)
+            if order is None:
+                continue
+            price = await self._market.price(strategy.symbol)
+            is_long = cfg.direction == "long"
+
+            # 1) 已全部成交 -> 建立结构止损保护并转 RUNNING。
+            if order.status is OrderStatus.FILLED:
+                await self._ensure_entry_protection(strategy, cfg, order)
+                await self._repository.update_status(strategy.strategy_id, StrategyStatus.RUNNING)
+                await self._repository.append_execution(
+                    strategy.strategy_id,
+                    StrategyEventType.POSITION_OPENED,
+                    status="running",
+                    message=f"限价入场成交 @ {money_text(order.avg_price or cfg.entry_price or price)}",
+                    payload={"local_order_id": order.local_order_id},
+                )
+                await self._sync_signal_status(cfg.signal_id, "filled")
+                handled += 1
+                continue
+
+            # 2) 已被交易所撤销或拒绝且未成交 -> 置 EXPIRED。
+            if order.status in {OrderStatus.CANCELED, OrderStatus.REJECTED} and order.filled_volume <= 0:
+                await self._repository.update_status(strategy.strategy_id, StrategyStatus.EXPIRED)
+                await self._sync_signal_status(cfg.signal_id, "expired")
+                handled += 1
+                continue
+
+            # 3) 部分成交时立即确保保护存在，绝不裸奔。
+            if order.filled_volume > 0:
+                await self._ensure_entry_protection(strategy, cfg, order)
+
+            # 4) 检查超时 / 结构失效 / 未成交拉飞漂移撤单条件。
+            expired = cfg.expire_at_ms is not None and ts >= cfg.expire_at_ms
+            stop_hit = cfg.stop_loss_price is not None and (
+                price <= cfg.stop_loss_price if is_long else price >= cfg.stop_loss_price
+            )
+            drifted = (
+                order.filled_volume <= 0
+                and cfg.entry_drift_ceiling is not None
+                and (price >= cfg.entry_drift_ceiling if is_long else price <= cfg.entry_drift_ceiling)
+            )
+            if not (expired or stop_hit or drifted):
+                continue
+
+            cancel_reason = (
+                "entry_invalidated_stop"
+                if stop_hit
+                else "entry_invalidated_drift"
+                if drifted
+                else "entry_expired"
+            )
+            final_order = await self._trading.cancel(order_id)
+            if final_order.filled_volume >= cfg.min_volume:
+                await self._ensure_entry_protection(strategy, cfg, final_order)
+                if stop_hit:
+                    await self.close(strategy, reason=cancel_reason)
+                    await self._sync_signal_status(cfg.signal_id, "closed")
+                else:
+                    await self._repository.update_status(
+                        strategy.strategy_id, StrategyStatus.RUNNING
+                    )
+                    await self._sync_signal_status(cfg.signal_id, "filled")
+            else:
+                await self._repository.update_status(strategy.strategy_id, StrategyStatus.EXPIRED)
+                await self._repository.append_execution(
+                    strategy.strategy_id,
+                    StrategyEventType.STOPPED,
+                    status="expired",
+                    message=cancel_reason,
+                    payload={"local_order_id": order_id, "price": str(price)},
+                )
+                await self._sync_signal_status(
+                    cfg.signal_id, "expired" if expired else "invalidated"
+                )
+            handled += 1
+        return handled
+
+    async def _ensure_entry_protection(
+        self,
+        strategy: StrategyDefinition,
+        cfg: Any,
+        order: OrderSnapshot,
+    ) -> None:
+        existing = await self._risk.latest_protection(strategy.strategy_id)
+        if existing is not None and existing.status in {
+            ProtectionStatus.ACTIVE,
+            ProtectionStatus.PENDING,
+        }:
+            return
+        risk_config = await self._risk.config_for(strategy.symbol)
+        atr = await self._market.atr(
+            strategy.symbol, risk_config.atr_timeframe, risk_config.atr_period
+        )
+        entry = order.avg_price if order.avg_price > 0 else (cfg.entry_price or await self._market.price(strategy.symbol))
+        protection = await self._risk.create_protection(
+            strategy_id=strategy.strategy_id,
+            symbol=strategy.symbol,
+            position_side=cfg.direction,
+            entry_price=entry,
+            atr=atr,
+            atr_timeframe=risk_config.atr_timeframe,
+            atr_period=risk_config.atr_period,
+            atr_multiplier=risk_config.atr_multiplier,
+            stop_loss_price_value=cfg.stop_loss_price,
+            take_profit_price_value=cfg.target1_price,
+            note="direct limit fill protection",
+        )
+        await self._risk.confirm_protection(protection.protection_id, note="限价成交自动挂载保护")
+
+    async def _sync_signal_status(self, signal_id: str | None, new_status: str) -> None:
+        if not signal_id or self._signal_repository is None:
+            return
+        try:
+            await self._signal_repository.transition_status(signal_id, new_status=new_status)
+        except Exception as exc:
+            logger.warning("direct.signal_sync_failed", signal_id=signal_id, error=str(exc))
 
 
 __all__ = ["DirectRunResult", "DirectStrategyEngine"]

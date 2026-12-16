@@ -27,10 +27,10 @@ hold / close_position / stop_strategy / early_exit：
 {"action": "early_exit", "symbol": "BTC-USDT", "strategy_id": "str_xxx",
  "analysis": "简要分析", "reason": "决策理由", "confidence": 0.6}
 
-open_direct（direction、amount、leverage 缺一不可；尖括号需替换为实际数值）：
+open_direct（候选复核轮次优先带 signal_id 与 size_factor，由执行层以损定仓；无 signal_id 时需带 direction、amount、leverage）：
 {"action": "open_direct", "symbol": "BTC-USDT", "direction": "long|short",
- "amount": <保证金>, "leverage": <max_margin_by_leverage 中的档位>,
- "analysis": "简要分析", "reason": "决策理由", "confidence": 0.6}
+ "signal_id": "sig_xxx", "size_factor": 1.0,
+ "analysis": "简要分析", "reason": "复核理由", "confidence": 0.75}
 
 create_grid（网格参数缺一不可，价格与每格数量 > 0，网格数 ≥ 2，下限 < 上限；
 quantity_per_grid 填你按 suggested_quantity_per_grid 反算出的张数，不得固定写 1）：

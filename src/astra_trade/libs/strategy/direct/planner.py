@@ -60,29 +60,37 @@ def build_direct_plan(
         raise StrategyValidationError("ATR 必须大于 0")
 
     position_side = config.direction
+    planned_entry = (
+        _round_price(config.entry_price, config.price_tick, up=position_side == "short")
+        if config.entry_type == "limit" and config.entry_price is not None
+        else entry_price
+    )
     notional = config.amount * Decimal(config.leverage)
-    raw_volume = notional / (entry_price * config.contract_size)
+    raw_volume = notional / (planned_entry * config.contract_size)
     volume = raw_volume.to_integral_value(rounding=ROUND_DOWN)
     if volume < config.min_volume:
         raise StrategyValidationError(
             f"按金额计算的持仓量 {money_text(volume)} 低于最小下单量 "
             f"{money_text(config.min_volume)}"
         )
-    actual_notional = volume * entry_price * config.contract_size
+    actual_notional = volume * planned_entry * config.contract_size
 
-    try:
-        raw_stop = stop_loss_price(
-            entry_price=entry_price,
-            atr=atr,
-            multiplier=atr_multiplier,
-            position_side=position_side,
-        )
-    except ValueError as exc:
-        raise StrategyValidationError(f"止损价计算失败: {exc}") from exc
+    if config.stop_loss_price is not None:
+        raw_stop = config.stop_loss_price
+    else:
+        try:
+            raw_stop = stop_loss_price(
+                entry_price=planned_entry,
+                atr=atr,
+                multiplier=atr_multiplier,
+                position_side=position_side,
+            )
+        except ValueError as exc:
+            raise StrategyValidationError(f"止损价计算失败: {exc}") from exc
     stop = _round_price(raw_stop, config.price_tick, up=position_side == "short")
-    if position_side == "long" and stop >= entry_price:
+    if position_side == "long" and stop >= planned_entry:
         raise StrategyValidationError("多单止损价必须低于开仓价")
-    if position_side == "short" and stop <= entry_price:
+    if position_side == "short" and stop <= planned_entry:
         raise StrategyValidationError("空单止损价必须高于开仓价")
 
     tp_distance: Decimal | None = None
@@ -96,10 +104,14 @@ def build_direct_plan(
         tp_distance = atr * take_profit_atr_multiplier
 
     take_profit: Decimal | None = None
-    if tp_distance is not None:
+    if config.target1_price is not None:
+        take_profit = _round_price(
+            config.target1_price, config.price_tick, up=position_side == "long"
+        )
+    elif tp_distance is not None:
         take_profit = _round_price(
             take_profit_price(
-                entry_price=entry_price,
+                entry_price=planned_entry,
                 distance=tp_distance,
                 position_side=position_side,
             ),
@@ -112,13 +124,13 @@ def build_direct_plan(
         symbol=symbol,
         side="buy" if position_side == "long" else "sell",
         position_side=position_side,
-        price=entry_price,
+        price=planned_entry,
         volume=volume,
         leverage=config.leverage,
         stop_loss_price=stop,
         take_profit_price=take_profit,
         notional=actual_notional,
-        reason="direct_atr",
+        reason="direct_structure" if config.stop_loss_price is not None else "direct_atr",
         metadata={
             "atr": str(atr),
             "atr_timeframe": atr_timeframe,
@@ -126,6 +138,18 @@ def build_direct_plan(
             "atr_multiplier": str(atr_multiplier),
             "contract_size": str(config.contract_size),
             "min_volume": str(config.min_volume),
+            "entry_type": config.entry_type,
+            **(
+                {"target1_price": str(config.target1_price)}
+                if config.target1_price is not None
+                else {}
+            ),
+            **(
+                {"target2_price": str(config.target2_price)}
+                if config.target2_price is not None
+                else {}
+            ),
+            **({"signal_id": config.signal_id} if config.signal_id else {}),
         },
     )
 

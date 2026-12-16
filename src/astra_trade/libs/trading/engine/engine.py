@@ -77,6 +77,10 @@ class TradingEngine:
         """读取最近账户快照。"""
         return await self._accounts.latest()
 
+    async def get_order(self, local_order_id: str) -> OrderSnapshot | None:
+        """按本地订单 ID 读取最新订单快照。"""
+        return await self._repository.get_order(local_order_id)
+
     async def refresh_account(
         self,
         *,

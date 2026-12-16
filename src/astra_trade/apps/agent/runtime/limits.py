@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 from collections.abc import Mapping
+from dataclasses import dataclass
 from decimal import ROUND_DOWN, Decimal, InvalidOperation
 from typing import Any
 
@@ -29,7 +30,7 @@ _MONEY_CHECKS = frozenset(
     {"max_position_amount", "max_total_position_amount", "available_margin"}
 )
 # 反向研判前必须确认原策略已真正结束；这些状态视为仍在占用该交易对。
-_ACTIVE_STRATEGY_STATUSES = frozenset({"running", "starting", "stopping", "paused"})
+_ACTIVE_STRATEGY_STATUSES = frozenset({"running", "starting", "pending_entry", "stopping", "paused"})
 # 仅用于让 calculate_grid 预估完整计划，不参与风控；真实预算由预检校验。
 _GRID_PLAN_BUDGET = Decimal("1000000000")
 _GRID_DEFAULT_LEVERAGE = Decimal("3")
@@ -344,6 +345,98 @@ def _config_with_override(base: RiskConfig, override: object) -> RiskConfig:
         return RiskConfig.from_mapping(data)
     except Exception:
         return base
+
+
+@dataclass(frozen=True, slots=True)
+class RiskSizingResult:
+    """以损定仓计算结果。"""
+
+    approved: bool
+    volume: Decimal = Decimal("0")
+    amount: Decimal = Decimal("0")
+    notional: Decimal = Decimal("0")
+    leverage: int = 3
+    min_lot_clamped: bool = False
+    reject_code: str = ""
+    reason: str = ""
+
+
+def compute_risk_position_size(
+    *,
+    equity: Decimal,
+    available: Decimal,
+    entry_price: Decimal,
+    stop_price: Decimal,
+    contract_size: Decimal,
+    min_volume: Decimal,
+    leverage: int,
+    max_position_amount: Decimal,
+    remaining_total_notional: Decimal,
+    risk_per_trade_pct: Decimal = Decimal("0.01"),
+    size_factor: Decimal = Decimal("1.0"),
+    fee_rate: Decimal = Decimal("0.0006"),
+    min_lot_risk_cap_multiple: Decimal = Decimal("1.5"),
+) -> RiskSizingResult:
+    """按单笔固定风险预算反算合约张数与保证金，并受最小张数风险上限与风控名义额度收敛。"""
+    if equity <= 0 or entry_price <= 0 or stop_price <= 0 or contract_size <= 0 or min_volume <= 0:
+        return RiskSizingResult(approved=False, reject_code="INVALID_PARAMS", reason="账户净值或合约规格非法")
+    stop_dist = abs(entry_price - stop_price)
+    if stop_dist <= 0:
+        return RiskSizingResult(approved=False, reject_code="INVALID_STOP", reason="止损距离必须大于 0")
+
+    factor = max(Decimal("0.25"), min(Decimal("1.0"), size_factor))
+    base_risk_budget = equity * risk_per_trade_pct
+    risk_budget = base_risk_budget * factor
+    round_trip_cost = fee_rate * Decimal("2")
+    loss_per_contract = (stop_dist + entry_price * round_trip_cost) * contract_size
+    if loss_per_contract <= 0:
+        return RiskSizingResult(approved=False, reject_code="INVALID_STOP", reason="单张止损额非法")
+
+    step = min_volume
+    raw_units = (risk_budget / (loss_per_contract * step)).to_integral_value(rounding=ROUND_DOWN)
+    v_risk = raw_units * step
+    min_lot_clamped = False
+
+    if v_risk < min_volume:
+        min_lot_loss = min_volume * loss_per_contract
+        cap = base_risk_budget * min_lot_risk_cap_multiple
+        if min_lot_loss <= cap:
+            v_risk = min_volume
+            min_lot_clamped = True
+        else:
+            return RiskSizingResult(
+                approved=False,
+                reject_code="G12_MIN_LOT_RISK",
+                reason=f"最小张数止损额 {min_lot_loss:.4f} USDT 超过风险上限 {cap:.4f} USDT",
+            )
+
+    notional_cap = min(max_position_amount, max(Decimal("0"), remaining_total_notional))
+    lev = max(1, int(leverage))
+    avail_notional_cap = max(Decimal("0"), available) * Decimal("0.90") * Decimal(lev)
+    effective_notional_cap = min(notional_cap, avail_notional_cap)
+    per_lot_notional = entry_price * contract_size
+    cap_units = (effective_notional_cap / (per_lot_notional * step)).to_integral_value(
+        rounding=ROUND_DOWN
+    )
+    v_cap = cap_units * step
+    final_vol = min(v_risk, v_cap)
+    if final_vol < min_volume:
+        return RiskSizingResult(
+            approved=False,
+            reject_code="INSUFFICIENT_MARGIN",
+            reason="剩余风控额度或可用保证金不足以开立最小张数",
+        )
+
+    final_notional = final_vol * per_lot_notional
+    margin_amount = (final_notional / Decimal(lev)).quantize(Decimal("0.0001"), rounding=ROUND_DOWN)
+    return RiskSizingResult(
+        approved=True,
+        volume=final_vol,
+        amount=max(margin_amount, Decimal("0.0001")),
+        notional=final_notional,
+        leverage=lev,
+        min_lot_clamped=min_lot_clamped,
+    )
 
 
 def _agent_monitored(item: Mapping[str, object]) -> bool:

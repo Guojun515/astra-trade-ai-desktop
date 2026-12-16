@@ -451,12 +451,18 @@ class AgentService(ContextBuilderMixin, DecisionExecutorMixin, ReverseProbeMixin
             strategy_id = None
             stage = "symbol_rejected"
         else:
+            cand_sig_id = (
+                str(context.candidate.get("signal_id") or "")
+                if isinstance(context.candidate, Mapping)
+                else str((trigger or {}).get("signal_id") or "")
+            ) or None
             executed, error, strategy_id, stage = await self._execute_decision(
                 result.decision,
                 [target_symbol] if allow_open else [],
                 trade_mode=trade_mode,
                 execution_id=execution_id,
                 decision_id=decision_id,
+                candidate_signal_id=cand_sig_id,
             )
         monitoring = await self._monitoring_snapshot()
         if strategy_id:

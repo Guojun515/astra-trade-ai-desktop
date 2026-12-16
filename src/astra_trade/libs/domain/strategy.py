@@ -32,10 +32,12 @@ class StrategyStatus(StrEnum):
 
     DRAFT = "draft"
     STARTING = "starting"
+    PENDING_ENTRY = "pending_entry"
     RUNNING = "running"
     PAUSED = "paused"
     STOPPING = "stopping"
     STOPPED = "stopped"
+    EXPIRED = "expired"
     ERROR = "error"
 
     @property
@@ -98,6 +100,15 @@ class DirectConfig:
     take_profit_distance: Decimal | None = None
     price_tick: Decimal = Decimal("0.01")
     min_volume: Decimal = Decimal("1")
+    entry_type: str = "market"
+    entry_price: Decimal | None = None
+    stop_loss_price: Decimal | None = None
+    target1_price: Decimal | None = None
+    target2_price: Decimal | None = None
+    expire_at_ms: int | None = None
+    entry_drift_ceiling: Decimal | None = None
+    signal_id: str | None = None
+    pending_order_id: str | None = None
 
     def __post_init__(self) -> None:
         """校验参数。"""
@@ -106,10 +117,28 @@ class DirectConfig:
         object.__setattr__(self, "contract_size", clean_decimal(self.contract_size))
         object.__setattr__(self, "price_tick", clean_decimal(self.price_tick))
         object.__setattr__(self, "min_volume", clean_decimal(self.min_volume))
+        object.__setattr__(self, "entry_type", str(self.entry_type or "market").strip().lower())
         if self.take_profit_distance is not None:
             object.__setattr__(
                 self, "take_profit_distance", clean_decimal(self.take_profit_distance)
             )
+        for opt_field in (
+            "entry_price",
+            "stop_loss_price",
+            "target1_price",
+            "target2_price",
+            "entry_drift_ceiling",
+        ):
+            val = getattr(self, opt_field)
+            if val is not None:
+                cleaned = clean_decimal(val)
+                if cleaned <= 0:
+                    raise StrategyValidationError(f"{opt_field} 必须大于 0")
+                object.__setattr__(self, opt_field, cleaned)
+        if self.entry_type not in {"market", "limit"}:
+            raise StrategyValidationError("entry_type 必须是 market 或 limit")
+        if self.entry_type == "limit" and self.entry_price is None:
+            raise StrategyValidationError("限价开仓（limit）必须提供 entry_price")
         if self.direction not in {"long", "short", "ai"}:
             raise StrategyValidationError("交易方向必须是 long、short 或 ai")
         if self.amount <= 0:

@@ -148,8 +148,36 @@ class ReverseProbeMixin:
             )
             return
         expected = "short" if closed_side == "long" else "long"
+        scanner = getattr(self, "_scanner", None)
+        mode_loader = getattr(self, "_setup_engine_mode", None)
+        setup_mode = await mode_loader() if mode_loader is not None else "off"
+        candidate_signal_id: str | None = None
+        if scanner is not None and setup_mode in {"shadow", "live"}:
+            scope = self._scope_fields()
+            scan_res = await scanner.scan_symbol(
+                symbol,
+                required_direction=expected,
+                exchange_id=int(scope["exchange_id"]),
+                account_id=int(scope["account_id"]),
+            )
+            if scan_res.winner is None or scan_res.mode != "live":
+                await self._emit_reverse_event(
+                    execution_id,
+                    symbol,
+                    "skipped",
+                    "无通过 12 项闸门的反方向结构候选，跳过反手（0 Token）",
+                )
+                return
+            candidate_signal_id = scan_res.winner.signal_id
         try:
-            context = await self.build_context([symbol], AgentTradeMode.DIRECT, target=symbol)
+            trigger_meta = (
+                {"reason": "setup_candidate", "signal_id": candidate_signal_id}
+                if candidate_signal_id
+                else None
+            )
+            context = await self.build_context(
+                [symbol], AgentTradeMode.DIRECT, trigger=trigger_meta, target=symbol
+            )
             probe_context = context.model_copy(
                 update={
                     "allowed_actions": [AgentAction.HOLD.value, AgentAction.OPEN_DIRECT.value],
@@ -222,6 +250,7 @@ class ReverseProbeMixin:
             execution_id=execution_id,
             decision_id=reverse_decision_id,
             idempotency_prefix="agent_reverse",
+            candidate_signal_id=candidate_signal_id,
         )
         await self._repository.annotate_decision(
             reverse_decision_id, {"reverse_executed": bool(executed)}

@@ -82,6 +82,17 @@ class ContextBuilderMixin:
             if wanted
             else all_positions
         )
+        candidate: dict[str, object] | None = None
+        signal_repo = getattr(self, "_signal_repository", None)
+        raw_signal_id = str((trigger or {}).get("signal_id") or "").strip()
+        if raw_signal_id and signal_repo is not None:
+            try:
+                loaded = await signal_repo.get_signal(raw_signal_id)
+                if loaded is not None:
+                    candidate = dict(loaded)
+            except Exception:
+                candidate = None
+
         allowed_actions = [
             AgentAction.HOLD.value,
             AgentAction.UPDATE_STRATEGY.value,
@@ -91,7 +102,8 @@ class ContextBuilderMixin:
         ]
         if allow_open and trade_mode in {AgentTradeMode.DIRECT, AgentTradeMode.AUTO}:
             allowed_actions.append(AgentAction.OPEN_DIRECT.value)
-        if allow_open and trade_mode in {AgentTradeMode.GRID, AgentTradeMode.AUTO}:
+        grid_regime_ok = candidate is None or str(candidate.get("regime") or "").upper() == "RANGE"
+        if allow_open and grid_regime_ok and trade_mode in {AgentTradeMode.GRID, AgentTradeMode.AUTO}:
             allowed_actions.append(AgentAction.CREATE_GRID.value)
         collector = getattr(self, "_section_collector", None)
         sections = await collector(context_symbols) if collector is not None else {}
@@ -105,4 +117,5 @@ class ContextBuilderMixin:
             risk={"account": account, "config": risk_config, "limits": risk_limits},
             sections=dict(sections),
             trigger=dict(trigger or {}),
+            candidate=candidate,
         )

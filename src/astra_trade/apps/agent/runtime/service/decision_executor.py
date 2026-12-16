@@ -26,7 +26,9 @@ from astra_trade.apps.agent.runtime.limits import (
     _decimal_or_none,
     _margin_hint,
     _occupied_by_symbol,
+    compute_risk_position_size,
 )
+from astra_trade.libs.common.time import utc_now_ms
 from astra_trade.libs.domain.agent import AgentTradeMode
 
 logger = structlog.get_logger(__name__)
@@ -64,10 +66,22 @@ class DecisionExecutorMixin:
         execution_id: str = "",
         decision_id: str = "",
         idempotency_prefix: str = "agent_create",
+        candidate_signal_id: str | None = None,
     ) -> tuple[bool, str, str | None, str]:
-        """按交易模式执行决策；创建策略前先完成 Worker 风控预检。"""
+        """按交易模式执行决策；创建策略前先完成信号复检、以损定仓与 Worker 风控预检。"""
         try:
+            signal_repo = getattr(self, "_signal_repository", None)
             if decision.action is AgentAction.HOLD:
+                if candidate_signal_id and signal_repo is not None:
+                    await signal_repo.transition_status(
+                        candidate_signal_id,
+                        new_status="vetoed",
+                        expected_statuses=["candidate"],
+                        reject_code="LLM_VETO",
+                        execution_id=execution_id or None,
+                        decision_id=decision_id or None,
+                        llm_confidence=decision.confidence,
+                    )
                 return False, "", None, "observed"
             if decision.action in {AgentAction.OPEN_DIRECT, AgentAction.CREATE_GRID}:
                 allowed = {str(symbol).strip().upper() for symbol in symbols}
@@ -92,6 +106,18 @@ class DecisionExecutorMixin:
                     )
             if decision.action in {AgentAction.OPEN_DIRECT, AgentAction.CREATE_GRID}:
                 params = self._strategy_params(decision)
+                active_signal_id = decision.signal_id or candidate_signal_id
+                if decision.action is AgentAction.OPEN_DIRECT and active_signal_id:
+                    sig_err = await self._prepare_candidate_direct_params(
+                        params,
+                        decision,
+                        signal_id=active_signal_id,
+                        expected_signal_id=candidate_signal_id,
+                        execution_id=execution_id,
+                        decision_id=decision_id,
+                    )
+                    if sig_err is not None:
+                        return False, sig_err[0], None, sig_err[1]
                 amount_audit = await self._limit_direct_amount(params, decision)
                 if amount_audit is not None:
                     requested, effective = amount_audit
@@ -161,12 +187,23 @@ class DecisionExecutorMixin:
                 created = await self._backend.create_strategy(params)
                 strategy_id = str(created.get("strategy_id") or "") or None
                 status = str(created.get("status") or "")
-                if not strategy_id or status != "running":
+                if not strategy_id or status not in {"running", "pending_entry"}:
                     return (
                         False,
                         str(created.get("error") or "Worker 未返回有效的运行中策略"),
                         strategy_id,
                         "start_failed",
+                    )
+                if active_signal_id and signal_repo is not None:
+                    await signal_repo.transition_status(
+                        active_signal_id,
+                        new_status="pending_entry" if status == "pending_entry" else "filled",
+                        expected_statuses=["candidate", "approved"],
+                        execution_id=execution_id or None,
+                        decision_id=decision_id or None,
+                        strategy_id=strategy_id,
+                        llm_confidence=decision.confidence,
+                        size_factor=decision.size_factor if decision.size_factor is not None else 1.0,
                     )
                 return True, "", strategy_id, "monitoring"
             if decision.action is AgentAction.UPDATE_STRATEGY:
@@ -443,6 +480,151 @@ class DecisionExecutorMixin:
             [dict(item) for item in strategies if isinstance(item, Mapping)],
         )
         return pos_by_symbol.get(symbol, Decimal("0")), grand_total
+
+    async def _prepare_candidate_direct_params(
+        self,
+        params: dict[str, object],
+        decision: AgentDecision,
+        *,
+        signal_id: str,
+        expected_signal_id: str | None,
+        execution_id: str,
+        decision_id: str,
+    ) -> tuple[str, str] | None:
+        """校验候选信号一致性、执行下单前二次漂移闸门（G10）并以损定仓（G12）。"""
+        signal_repo = getattr(self, "_signal_repository", None)
+        if signal_repo is None:
+            return ("信号仓储未配置，无法校验候选信号", "signal_mismatch")
+        if expected_signal_id and decision.signal_id and decision.signal_id != expected_signal_id:
+            return (
+                f"决策 signal_id({decision.signal_id}) 与候选({expected_signal_id})不一致",
+                "signal_mismatch",
+            )
+        signal = await signal_repo.get_signal(signal_id)
+        if signal is None:
+            return (f"候选信号不存在: {signal_id}", "signal_mismatch")
+        if str(signal.get("symbol") or "").upper() != decision.symbol:
+            return ("决策币种与候选信号不一致", "signal_mismatch")
+        if str(signal.get("direction") or "").lower() != str(decision.direction or "").lower():
+            return ("决策方向与候选信号不一致，禁止篡改方向", "signal_mismatch")
+
+        now_ms = utc_now_ms()
+        valid_until = int(signal.get("valid_until_ms") or 0)
+        if valid_until > 0 and now_ms >= valid_until:
+            await signal_repo.transition_status(
+                signal_id, new_status="expired", expected_statuses=["candidate"]
+            )
+            return ("候选信号已过期，放弃追单", "gate_rejected")
+
+        entry = Decimal(str(signal["suggested_entry"]))
+        entry_low = Decimal(str(signal["entry_low"]))
+        entry_high = Decimal(str(signal["entry_high"]))
+        stop = Decimal(str(signal["stop_price"]))
+        t1 = Decimal(str(signal["target1"]))
+        t2 = Decimal(str(signal["target2"])) if signal.get("target2") is not None else None
+        is_long = decision.direction == "long"
+
+        # 二次闸门 G10_PRICE_DRIFT：读取最新价防止复核期间拉飞追单或已跌穿止损。
+        feats = signal.get("features") if isinstance(signal.get("features"), Mapping) else {}
+        s_atr_val = None
+        for tf_key in ("4h", "1h", "1d"):
+            bucket = feats.get(tf_key)
+            if isinstance(bucket, Mapping) and bucket.get("atr14") is not None:
+                s_atr_val = _decimal_or_none(bucket.get("atr14"))
+                break
+        drift_buf = (s_atr_val * Decimal("0.25")) if s_atr_val and s_atr_val > 0 else abs(entry - stop) * Decimal("0.25")
+        drift_ceiling = (entry_high + drift_buf) if is_long else (entry_low - drift_buf)
+        try:
+            ticker = await self._backend.get_market_data(decision.symbol)
+            live_price = _decimal_or_none(ticker.get("last_price") if isinstance(ticker, Mapping) else None)
+        except Exception:
+            live_price = None
+        if live_price is not None and live_price > 0:
+            drifted = (live_price <= stop or live_price > drift_ceiling) if is_long else (
+                live_price >= stop or live_price < drift_ceiling
+            )
+            if drifted:
+                await signal_repo.transition_status(
+                    signal_id,
+                    new_status="gate_rejected",
+                    expected_statuses=["candidate"],
+                    reject_code="G10_PRICE_DRIFT",
+                    execution_id=execution_id or None,
+                    decision_id=decision_id or None,
+                )
+                return (f"二次闸门拒绝(G10_PRICE_DRIFT): 现价 {live_price} 已偏离入场区", "gate_rejected")
+
+        # 以损定仓（含 G12_MIN_LOT_RISK）。
+        account = await self._backend.get_account_info()
+        risk_loader = getattr(self._backend, "get_risk_config", None)
+        risk_cfg = await risk_loader() if risk_loader is not None else {}
+        equity = _decimal_or_none(account.get("equity")) or _decimal_or_none(account.get("available")) or Decimal("0")
+        available = _decimal_or_none(account.get("available")) or equity
+        risk_pct = _decimal_or_none(risk_cfg.get("risk_per_trade_pct")) or Decimal("0.01")
+        max_pos = _decimal_or_none(risk_cfg.get("max_position_amount")) or Decimal("1000")
+        max_total = _decimal_or_none(risk_cfg.get("max_total_position_amount")) or max_pos
+        _, grand_total = await self._position_notionals(decision.symbol)
+        remaining_total = max(Decimal("0"), max_total - grand_total)
+
+        contract_size = Decimal("1")
+        min_volume = Decimal("1")
+        calc_grid = getattr(self._backend, "calculate_grid", None)
+        if calc_grid is not None:
+            try:
+                meta = await calc_grid(decision.symbol, quantity_per_grid=1)
+                if isinstance(meta, Mapping):
+                    contract_size = _decimal_or_none(meta.get("contract_size")) or contract_size
+                    min_volume = _decimal_or_none(meta.get("min_volume")) or min_volume
+            except Exception:
+                pass
+
+        lev = int(decision.leverage or 3)
+        size_factor = Decimal(str(decision.size_factor if decision.size_factor is not None else 1.0))
+        sizing = compute_risk_position_size(
+            equity=equity,
+            available=available,
+            entry_price=entry,
+            stop_price=stop,
+            contract_size=contract_size,
+            min_volume=min_volume,
+            leverage=lev,
+            max_position_amount=max_pos,
+            remaining_total_notional=remaining_total,
+            risk_per_trade_pct=risk_pct,
+            size_factor=size_factor,
+        )
+        if not sizing.approved:
+            await signal_repo.transition_status(
+                signal_id,
+                new_status="gate_rejected",
+                expected_statuses=["candidate"],
+                reject_code=sizing.reject_code,
+                execution_id=execution_id or None,
+                decision_id=decision_id or None,
+            )
+            return (f"二次闸门/定仓拒绝({sizing.reject_code}): {sizing.reason}", "gate_rejected")
+
+        final_amount = sizing.amount
+        if decision.amount is not None:
+            model_amt = Decimal(str(decision.amount))
+            if model_amt > 0:
+                final_amount = min(final_amount, model_amt)
+
+        params.update(
+            {
+                "amount": str(final_amount),
+                "leverage": sizing.leverage,
+                "entry_type": "limit",
+                "entry_price": str(entry),
+                "stop_loss_price": str(stop),
+                "target1_price": str(t1),
+                "target2_price": str(t2) if t2 is not None else None,
+                "expire_at_ms": valid_until if valid_until > 0 else None,
+                "entry_drift_ceiling": str(drift_ceiling),
+                "signal_id": signal_id,
+            }
+        )
+        return None
 
     def _strategy_params(self, decision: AgentDecision) -> dict[str, object]:
         """把开仓决策转换为 Worker 创建策略参数。"""

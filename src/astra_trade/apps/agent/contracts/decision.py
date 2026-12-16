@@ -87,6 +87,9 @@ class AgentDecision(BaseModel):
     direction: Literal["long", "short"] | None = None
     amount: float | None = Field(default=None, gt=0, le=1_000_000)
     leverage: int | None = Field(default=None, ge=1, le=125)
+    # 候选信号复核参数（setup_candidate 轮次由执行层按风险预算反算张数，模型只需给 size_factor）
+    signal_id: str | None = Field(default=None, max_length=64)
+    size_factor: float | None = Field(default=None, ge=0.25, le=1.0)
 
     # GRID 参数
     grid_mode: Literal["NEUTRAL", "LONG", "SHORT"] | None = None
@@ -142,13 +145,18 @@ class AgentDecision(BaseModel):
         if not self.symbol:
             raise ValueError("交易类动作必须提供 symbol")
         if self.action is AgentAction.OPEN_DIRECT:
-            missing = _missing_names(
-                ("direction", self.direction),
-                ("amount", self.amount),
-                ("leverage", self.leverage),
-            )
-            if missing:
-                raise ValueError(f"open_direct 需要有效的 {missing}（数值必须大于 0）")
+            if self.signal_id:
+                missing = _missing_names(("direction", self.direction))
+                if missing:
+                    raise ValueError(f"候选复核 open_direct 需要有效的 {missing}")
+            else:
+                missing = _missing_names(
+                    ("direction", self.direction),
+                    ("amount", self.amount),
+                    ("leverage", self.leverage),
+                )
+                if missing:
+                    raise ValueError(f"open_direct 需要有效的 {missing}（数值必须大于 0）")
         if self.action is AgentAction.CREATE_GRID:
             missing = _missing_names(
                 ("grid_mode", self.grid_mode),

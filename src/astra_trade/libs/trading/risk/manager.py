@@ -386,6 +386,7 @@ class RiskManager:
         atr_timeframe: str | None = None,
         atr_period: int | None = None,
         atr_multiplier: Decimal | None = None,
+        stop_loss_price_value: Decimal | None = None,
         take_profit_price_value: Decimal | None = None,
         source: ProtectionSource = ProtectionSource.LOCAL,
         note: str = "",
@@ -399,15 +400,22 @@ class RiskManager:
         timeframe = atr_timeframe or config.atr_timeframe
         period = atr_period or config.atr_period
         multiplier = atr_multiplier or config.atr_multiplier
-        try:
-            stop_price = stop_loss_price(
-                entry_price=entry_price,
-                atr=atr,
-                multiplier=multiplier,
-                position_side=position_side,
-            )
-        except ValueError as exc:
-            raise RiskRejectedError(f"止损价计算失败: {exc}") from exc
+        if stop_loss_price_value is not None:
+            if position_side == "long" and stop_loss_price_value >= entry_price:
+                raise RiskRejectedError("多单结构止损价必须低于开仓价")
+            if position_side == "short" and stop_loss_price_value <= entry_price:
+                raise RiskRejectedError("空单结构止损价必须高于开仓价")
+            stop_price = stop_loss_price_value
+        else:
+            try:
+                stop_price = stop_loss_price(
+                    entry_price=entry_price,
+                    atr=atr,
+                    multiplier=multiplier,
+                    position_side=position_side,
+                )
+            except ValueError as exc:
+                raise RiskRejectedError(f"止损价计算失败: {exc}") from exc
 
         # 止盈由策略自身的止盈模式决定；风控管理中的模式只用于 Agent 策略继承，
         # 不能在人工策略显式不启用止盈时补出全局固定止盈。

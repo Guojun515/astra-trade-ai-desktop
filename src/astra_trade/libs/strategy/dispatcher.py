@@ -210,7 +210,8 @@ class StrategyEngine:
         await self._risk.set_global_stop(enabled, reason=reason)
 
     async def tick(self) -> None:
-        """运行检查：网格整体止损；DIRECT 由 StopLossMonitor 独立检查。"""
+        """运行检查：DIRECT 限价入场看守 + 网格整体止损；运行中 DIRECT 由 StopLossMonitor 检查。"""
+        await self._direct.check_pending_entries()
         for strategy in await self._repository.list_running():
             if strategy.mode is not StrategyMode.GRID or strategy.grid is None:
                 continue

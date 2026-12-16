@@ -1072,6 +1072,36 @@ def _strategy_configs(
                 take_profit_distance=take_profit_distance,
                 price_tick=price_tick,
                 min_volume=min_volume,
+                entry_type=str(params.get("entry_type") or "market"),
+                entry_price=(
+                    _decimal(params["entry_price"])
+                    if params.get("entry_price") is not None
+                    else None
+                ),
+                stop_loss_price=(
+                    _decimal(params["stop_loss_price"])
+                    if params.get("stop_loss_price") is not None
+                    else None
+                ),
+                target1_price=(
+                    _decimal(params["target1_price"])
+                    if params.get("target1_price") is not None
+                    else None
+                ),
+                target2_price=(
+                    _decimal(params["target2_price"])
+                    if params.get("target2_price") is not None
+                    else None
+                ),
+                expire_at_ms=(
+                    int(params["expire_at_ms"]) if params.get("expire_at_ms") is not None else None
+                ),
+                entry_drift_ceiling=(
+                    _decimal(params["entry_drift_ceiling"])
+                    if params.get("entry_drift_ceiling") is not None
+                    else None
+                ),
+                signal_id=str(params["signal_id"]) if params.get("signal_id") else None,
             ),
             None,
         )
