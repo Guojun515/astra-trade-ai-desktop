@@ -133,6 +133,7 @@ class SignalsPage(BasePage):
         self._all_signals: list[dict[str, Any]] = []
         self._row_cards: dict[str, SignalRowCard] = {}
         self._selected_id = ""
+        self._status = ""
         self._query = ""
 
         # 页头操作区（与策略管理页面一致）。
@@ -247,11 +248,10 @@ class SignalsPage(BasePage):
         self.refresh(force=True)
 
     def fetch_data(self, client: SupervisorApiClient) -> dict[str, Any]:
-        """后台并发拉取扫盘配置摘要、信号流水与 24h 归因统计。"""
-        selected_status = str(current_value(self.status_filter) or "") or None
+        """后台并发拉取扫盘配置摘要、最近信号流水与 24h 归因统计。"""
         return {
             "config": client.setup_config(),
-            "signals": client.signals(status=selected_status, limit=100),
+            "signals": client.signals(limit=200),
             "perf": client.signals_performance(horizon="24h"),
         }
 
@@ -331,7 +331,8 @@ class SignalsPage(BasePage):
         self._render_cards()
 
     def _on_status_changed(self) -> None:
-        self.refresh(force=True)
+        self._status = str(current_value(self.status_filter) or "")
+        self._render_cards()
 
     def _apply_config_summary(self, cfg: dict[str, Any]) -> None:
         mode = str(cfg.get("mode") or "shadow").lower()
@@ -388,15 +389,26 @@ class SignalsPage(BasePage):
 
     def _render_cards(self) -> None:
         query = self._query
+        status = self._status
         filtered = [
             item
             for item in self._all_signals
-            if not query
-            or query in str(item.get("symbol") or "").upper()
-            or query in str(item.get("setup_type") or "").upper()
-            or query in str(item.get("reject_code") or "").upper()
-            or query in str(item.get("regime") or "").upper()
-            or query in str(item.get("signal_id") or "").upper()
+            if (
+                not status
+                or (
+                    str(item.get("status") or "") in {"expired", "invalidated"}
+                    if status == "expired"
+                    else str(item.get("status") or "") == status
+                )
+            )
+            and (
+                not query
+                or query in str(item.get("symbol") or "").upper()
+                or query in str(item.get("setup_type") or "").upper()
+                or query in str(item.get("reject_code") or "").upper()
+                or query in str(item.get("regime") or "").upper()
+                or query in str(item.get("signal_id") or "").upper()
+            )
         ]
 
         passed = sum(

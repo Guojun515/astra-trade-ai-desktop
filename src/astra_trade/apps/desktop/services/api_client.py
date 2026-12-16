@@ -628,7 +628,7 @@ class SupervisorApiClient:
             params["symbol"] = symbol
         if status:
             params["status"] = status
-        return _as_list(self._get_json("/api/agent/signals", params=params))
+        return _as_list(self._get_json("/api/agent/signals", **params))
 
     def signal_detail(self, signal_id: str) -> dict[str, Any]:
         """读取单条信号详情（含 12 项闸门与结果追踪）。"""
@@ -637,7 +637,7 @@ class SupervisorApiClient:
 
     def signals_performance(self, *, horizon: str = "24h") -> dict[str, Any]:
         """读取信号按形态与否决归因的统计汇总。"""
-        payload = self._get_json("/api/agent/signals/performance", params={"horizon": horizon})
+        payload = self._get_json("/api/agent/signals/performance", horizon=horizon)
         return payload if isinstance(payload, dict) else {}
 
     def scan_signals(self, symbols: Sequence[str] | None = None) -> dict[str, Any]:
