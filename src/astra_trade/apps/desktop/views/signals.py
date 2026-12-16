@@ -19,6 +19,30 @@ from PySide6.QtWidgets import (
 from astra_trade.apps.desktop.views.base import BasePage
 from astra_trade.apps.desktop.widgets.toast import show_toast
 
+_REGIME_LABELS: dict[str, str] = {
+    "TREND_UP": "上升趋势(TREND_UP)",
+    "TREND_DOWN": "下降趋势(TREND_DOWN)",
+    "RANGE": "区间震荡(RANGE)",
+    "TRANSITION": "过渡观望(TRANSITION)",
+}
+
+
+def _format_scan_item(item: dict[str, Any]) -> str:
+    """将单币种扫描结果格式化为可读文本。"""
+    symbol = str(item.get("symbol") or "-")
+    regime_raw = str(item.get("regime") or "TRANSITION")
+    regime = _REGIME_LABELS.get(regime_raw, regime_raw)
+    winner = item.get("winner")
+    created = int(item.get("signals_created") or 0)
+    if winner:
+        direction = str(item.get("direction") or "")
+        score = item.get("score")
+        score_text = f"，{score}分" if score is not None else ""
+        return f"{symbol}: {regime} · 通过闸门 {winner} {direction}{score_text}"
+    if created > 0:
+        return f"{symbol}: {regime} · 命中形态但被闸门拦截（新增 {created} 条记录）"
+    return f"{symbol}: {regime} · 未命中入场形态"
+
 
 class SignalsPage(BasePage):
     """纯记录与复盘视图：展示信号流水、12 项硬闸门明细与 24h 形态归因统计。"""
@@ -73,10 +97,16 @@ class SignalsPage(BasePage):
         bar_layout.addWidget(self.refresh_btn)
         root.addWidget(bar)
 
-        # 2. 形态与复核归因统计摘要。
+        # 2. 形态与复核归因统计摘要 + 最近一次手动扫描逐币种结果。
         self.stats_label = QLabel("统计加载中…", self)
         self.stats_label.setWordWrap(True)
         root.addWidget(self.stats_label)
+
+        self.scan_summary_label = QLabel("", self)
+        self.scan_summary_label.setObjectName("Muted")
+        self.scan_summary_label.setWordWrap(True)
+        self.scan_summary_label.hide()
+        root.addWidget(self.scan_summary_label)
 
         # 3. 信号流水表。
         self.table = QTableWidget(0, 10, self)
@@ -150,6 +180,20 @@ class SignalsPage(BasePage):
                 f"手动扫描完成（{mode}）：已扫描 {scanned} 个币种，"
                 f"新增 {created} 条信号，通过闸门 {candidates} 条"
             )
+            raw_items = result.get("items")
+            items = [it for it in raw_items if isinstance(it, dict)] if isinstance(raw_items, list) else []
+            now_text = datetime.now().strftime("%H:%M:%S")
+            if items:
+                formatted = [_format_scan_item(it) for it in items]
+                self.scan_summary_label.setText(f"最近扫描 [{now_text}]： " + "  |  ".join(formatted))
+                self.scan_summary_label.show()
+                if not self.table.selectedItems():
+                    lines = [f"[{now_text}] {msg}", ""]
+                    lines.extend(f"- {line}" for line in formatted)
+                    self.detail_box.setPlainText("\n".join(lines))
+            else:
+                self.scan_summary_label.setText(f"最近扫描 [{now_text}]：{msg}")
+                self.scan_summary_label.show()
             if hasattr(self.context, "theme"):
                 show_toast(self, msg, self.context.theme.tokens, level="success")
             self.refresh_data()
