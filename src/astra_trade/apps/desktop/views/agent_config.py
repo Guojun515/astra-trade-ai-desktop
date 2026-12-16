@@ -8,10 +8,13 @@ from PySide6.QtCore import QSize, Qt
 from PySide6.QtWidgets import (
     QApplication,
     QDoubleSpinBox,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QPlainTextEdit,
     QPushButton,
+    QScrollArea,
+    QSizePolicy,
     QSpinBox,
     QStackedWidget,
     QVBoxLayout,
@@ -354,17 +357,29 @@ class AgentConfigPage(BasePage):
         row.setSpacing(14)
 
         left = Panel("系统提示词", "当前 Agent 实际生效的内置提示词", tab)
-        left.setFixedWidth(280)
+        left.setFixedWidth(330)
+        prompt_scroll = QScrollArea(left)
+        prompt_scroll.setWidgetResizable(True)
+        prompt_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        prompt_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        prompt_list_box = QWidget(prompt_scroll)
+        prompt_list_layout = QVBoxLayout(prompt_list_box)
+        prompt_list_layout.setContentsMargins(0, 0, 4, 0)
+        prompt_list_layout.setSpacing(6)
         for key, title, badge, tone, _desc, _content in _AGENT_PROMPTS:
-            item = MasterListItem(key, title, left)
+            item = MasterListItem(key, title, prompt_list_box)
+            item.setMinimumHeight(44)
+            item.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
             item.title_label.setStyleSheet("font-size: 12px; font-weight: 600;")
             item.title_label.setWordWrap(True)
-            item.setToolTip(title)
+            item.setToolTip(f"{title} ({key})")
             item.set_status(badge, tone)
             item.clicked.connect(self._select_prompt)
-            left.add_widget(item)
+            prompt_list_layout.addWidget(item)
             self._prompt_items[key] = item
-        left.add_stretch(1)
+        prompt_list_layout.addStretch(1)
+        prompt_scroll.setWidget(prompt_list_box)
+        left.add_widget(prompt_scroll, 1)
         row.addWidget(left)
 
         self.prompt_panel = Panel("提示词内容", "", tab)
