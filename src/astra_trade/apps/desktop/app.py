@@ -74,6 +74,7 @@ def main() -> int:
         theme = ThemeName(parsed["theme"])
         context.close_action = parsed["close_action"]
         context.close_prompt = parsed["close_prompt"]
+        context.tray_notify = parsed["tray_notify"]
         context.depth_color = parsed["depth_color"]
     context.theme = ThemeManager(theme)
 

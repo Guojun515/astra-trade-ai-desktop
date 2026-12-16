@@ -65,6 +65,7 @@ def create_main_window(context: DesktopContext | None = None) -> Any:
         parsed = parse_ui_settings(data)
         ui.close_action = parsed["close_action"]
         ui.close_prompt = parsed["close_prompt"]
+        ui.tray_notify = parsed["tray_notify"]
         # 盘口配色走广播：已构建的行情页会立即按新方案重绘。
         ui.set_depth_color(parsed["depth_color"])
         # 导航栏收起状态同样持久化，启动时直接恢复且不回写。
@@ -185,7 +186,8 @@ def create_main_window(context: DesktopContext | None = None) -> Any:
             if action == "background" and can_background:
                 event.ignore()
                 self.hide()
-                if self._tray is not None:
+                should_notify = context.tray_notify if context is not None else True
+                if self._tray is not None and should_notify:
                     self._tray.showMessage(
                         "AstraTrade AI",
                         "已最小化到系统托盘，后台继续运行。",

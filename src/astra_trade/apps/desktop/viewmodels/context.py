@@ -38,6 +38,7 @@ class DesktopContext:
     last_error_exc: BaseException | None = None
     close_action: str = "background"
     close_prompt: bool = True
+    tray_notify: bool = True
     # 盘口配色方案：``cn`` 为 A股习惯（买红卖绿），``intl`` 为交易所习惯（卖红买绿）。
     depth_color: str = "cn"
     _tasks: set[Any] = field(default_factory=set, init=False, repr=False)
@@ -232,6 +233,12 @@ def parse_ui_settings(payload: Any) -> dict[str, Any]:
     else:
         prompt = bool(prompt_raw)
 
+    tray_notify_raw = data.get("tray_notify", True)
+    if isinstance(tray_notify_raw, str):
+        tray_notify = tray_notify_raw.lower() not in {"false", "0", "no"}
+    else:
+        tray_notify = bool(tray_notify_raw)
+
     collapsed_raw = data.get("sidebar_collapsed", False)
     if isinstance(collapsed_raw, str):
         collapsed = collapsed_raw.lower() not in {"false", "0", "no"}
@@ -247,6 +254,7 @@ def parse_ui_settings(payload: Any) -> dict[str, Any]:
         "theme": theme,
         "close_action": action,
         "close_prompt": prompt,
+        "tray_notify": tray_notify,
         "depth_color": depth_color,
         "sidebar_collapsed": collapsed,
         "market_side_collapsed": market_collapsed,

@@ -166,6 +166,9 @@ class SettingsPage(BasePage):
         self.close_prompt = QCheckBox("关闭窗口时提醒", self.settings_panel)
         self.close_prompt.setChecked(context.close_prompt)
         self.close_prompt.clicked.connect(self.save_close_settings)
+        self.tray_notify = QCheckBox("最小化到托盘时弹出系统提示", self.settings_panel)
+        self.tray_notify.setChecked(context.tray_notify)
+        self.tray_notify.clicked.connect(self.save_close_settings)
         self.close_action = ComboBox(self.settings_panel)
         self.close_action.addItems(["最小化到托盘", "退出"])
         self.close_action.setCurrentText(
@@ -177,6 +180,7 @@ class SettingsPage(BasePage):
             self.depth_color,
             self.autostart,
             self.close_prompt,
+            self.tray_notify,
             self.close_action,
         ):
             _row_control(control)
@@ -184,6 +188,7 @@ class SettingsPage(BasePage):
         form.addRow("盘口配色", self.depth_color)
         form.addRow("开机自启", self.autostart)
         form.addRow("关闭窗口提醒", self.close_prompt)
+        form.addRow("托盘气泡提示", self.tray_notify)
         form.addRow("默认关闭行为", self.close_action)
         style_form(form)
         form.setVerticalSpacing(_FORM_SPACING)
@@ -546,12 +551,14 @@ class SettingsPage(BasePage):
                     max(self.depth_color.findData(parsed["depth_color"]), 0)
                 )
                 self.close_prompt.setChecked(parsed["close_prompt"])
+                self.tray_notify.setChecked(parsed["tray_notify"])
                 self.close_action.setCurrentText(
                     "退出" if parsed["close_action"] == "exit" else "最小化到托盘"
                 )
                 # 同步到运行上下文，保证关闭窗口流程与行情页使用持久化的选择。
                 self.context.close_action = parsed["close_action"]
                 self.context.close_prompt = parsed["close_prompt"]
+                self.context.tray_notify = parsed["tray_notify"]
                 self.context.set_depth_color(parsed["depth_color"])
         finally:
             self._syncing = False
@@ -642,10 +649,12 @@ class SettingsPage(BasePage):
         action = "exit" if self.close_action.currentText() == "退出" else "background"
         self.context.close_action = action
         self.context.close_prompt = self.close_prompt.isChecked()
+        self.context.tray_notify = self.tray_notify.isChecked()
         self._persist_ui_settings(
             {
                 "close_action": action,
                 "close_prompt": self.close_prompt.isChecked(),
+                "tray_notify": self.tray_notify.isChecked(),
             },
             "关闭设置已保存",
             "关闭设置保存失败，请检查后台连接",

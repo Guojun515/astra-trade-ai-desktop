@@ -1728,12 +1728,14 @@ def create_app(
         repository = _system_config_repository()
         values = await repository.get_prefix("ui.")
         prompt = values.get("ui.close_prompt", "true").lower()
+        tray_notify = values.get("ui.tray_notify", "true").lower()
         collapsed = values.get("ui.sidebar_collapsed", "false").lower()
         market_collapsed = values.get("ui.market_side_collapsed", "false").lower()
         return {
             "theme": values.get("ui.theme", "light"),
             "close_action": values.get("ui.close_action", "background"),
             "close_prompt": prompt not in {"false", "0", "no"},
+            "tray_notify": tray_notify not in {"false", "0", "no"},
             "depth_color": values.get("ui.depth_color", "cn"),
             "sidebar_collapsed": collapsed not in {"false", "0", "no"},
             "market_side_collapsed": market_collapsed not in {"false", "0", "no"},
@@ -1779,6 +1781,18 @@ def create_app(
                 "ui.close_prompt",
                 "true" if prompt else "false",
                 description="AstraTrade show close prompt",
+            )
+        if "tray_notify" in body:
+            raw_notify = body["tray_notify"]
+            tray_notify = (
+                str(raw_notify).lower() not in {"false", "0", "no"}
+                if isinstance(raw_notify, str)
+                else bool(raw_notify)
+            )
+            await repository.set(
+                "ui.tray_notify",
+                "true" if tray_notify else "false",
+                description="AstraTrade show tray minimize notification",
             )
         if "sidebar_collapsed" in body:
             raw_collapsed = body["sidebar_collapsed"]
