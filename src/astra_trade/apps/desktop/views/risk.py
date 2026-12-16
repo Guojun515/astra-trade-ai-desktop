@@ -159,6 +159,12 @@ class RiskPage(BasePage):
         self.max_total_position_amount = self._amount_box()
         self.max_total_position_amount.setValue(5000)
         self.max_total_position_amount.setSuffix(" USDT")
+        self.risk_per_trade_pct = QDoubleSpinBox(self.params_panel)
+        self.risk_per_trade_pct.setRange(0.10, 10.00)
+        self.risk_per_trade_pct.setDecimals(2)
+        self.risk_per_trade_pct.setSingleStep(0.25)
+        self.risk_per_trade_pct.setValue(1.00)
+        self.risk_per_trade_pct.setSuffix(" %")
         for label, control, hint in (
             (
                 "最大杠杆",
@@ -174,6 +180,11 @@ class RiskPage(BasePage):
                 "总名义额度仓位",
                 self.max_total_position_amount,
                 "账户下所有币种持仓名义金额合计上限",
+            ),
+            (
+                "单笔风险预算比例",
+                self.risk_per_trade_pct,
+                "以损定仓使用：单笔最大止损亏损 = 账户权益 × 此比例（0.1%~10%），同时约束最小下单量风控",
             ),
         ):
             self.params_panel.add_widget(
@@ -404,6 +415,7 @@ class RiskPage(BasePage):
         for box in (
             self.max_position_amount,
             self.max_total_position_amount,
+            self.risk_per_trade_pct,
             self.atr_period,
             self.atr_multiplier,
             self.take_profit,
@@ -604,6 +616,10 @@ class RiskPage(BasePage):
             self.max_total_position_amount.setValue(
                 float(config.get("max_total_position_amount", "5000"))
             )
+            risk_pct = config.get("risk_per_trade_pct")
+            self.risk_per_trade_pct.setValue(
+                (float(risk_pct) * 100.0) if risk_pct not in (None, "") else 1.00
+            )
             self.atr_timeframe.setCurrentText(str(config.get("atr_timeframe", "1h")))
             self.atr_period.setValue(int(config.get("atr_period", 14)))
             self.atr_multiplier.setValue(float(config.get("atr_multiplier", "2")))
@@ -675,6 +691,7 @@ class RiskPage(BasePage):
         payload = {
             "max_position_amount": self.max_position_amount.value(),
             "max_total_position_amount": self.max_total_position_amount.value(),
+            "risk_per_trade_pct": round(self.risk_per_trade_pct.value() / 100.0, 6),
             "stop_loss_enabled": True,
             "atr_timeframe": self.atr_timeframe.currentText(),
             "atr_period": self.atr_period.value(),
