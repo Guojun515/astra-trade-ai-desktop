@@ -1,6 +1,6 @@
 """多源舆情信号综合评分与快照聚合器。
 
-结合主库 HTX 衍生品指标、``intel.db`` F&G 情绪指标以及按时间半衰期衰减的
+结合主库 HTX 衍生品指标、``astra_intel.db`` F&G 情绪指标以及按时间半衰期衰减的
 新闻情绪，计算归一化综合分 ``composite_score`` 并写入 ``sentiment_snapshot``。
 """
 
@@ -52,7 +52,7 @@ class SentimentAggregator:
         exchange_id: int = 0,
         now_ms: int | None = None,
     ) -> dict[str, Any]:
-        """聚合指定币种当前态势快照并写入 ``intel.db``。"""
+        """聚合指定币种当前态势快照并写入 ``astra_intel.db``。"""
         ts = now_ms if now_ms is not None else utc_now_ms()
         since_window = ts - _NEWS_WINDOW_MS
         top_since_window = ts - _TOP_EVENT_WINDOW_MS

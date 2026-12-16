@@ -54,7 +54,7 @@ class Settings(BaseSettings):
     data_dir: Path = Field(default_factory=default_data_dir)  # 数据根目录
     logs_dir: Path = Field(default_factory=default_logs_dir)  # 日志根目录
     database_filename: str = "astra_trade.db"  # 主库 SQLite 文件名
-    intel_database_filename: str = "intel.db"  # 独立舆情 SQLite 文件名
+    intel_database_filename: str = "astra_intel.db"  # 独立舆情 SQLite 文件名
     sql_echo: bool = False  # 是否打印 SQLAlchemy 生成的 SQL
     # 本地凭证加密密钥；为空时使用 data/.secret.key 自动生成的本地密钥。
     secret_key: str = ""

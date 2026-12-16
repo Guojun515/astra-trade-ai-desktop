@@ -55,7 +55,7 @@ logger = structlog.get_logger(__name__)
 
 
 class IntelRuntime:
-    """管理 ``intel.db`` 仓储、数据源调度、打标聚合流水线与异动检测器。"""
+    """管理 ``astra_intel.db`` 仓储、数据源调度、打标聚合流水线与异动检测器。"""
 
     def __init__(self, settings: Settings | None = None) -> None:
         """初始化舆情运行时容器。"""
@@ -101,7 +101,7 @@ class IntelRuntime:
         return self._ready
 
     async def start(self) -> None:
-        """初始化 ``intel.db`` 与配置，启动调度器、聚合循环与清理任务。"""
+        """初始化 ``astra_intel.db`` 与配置，启动调度器、聚合循环与清理任务。"""
         await init_intel_db()
         await self.source_repository.ensure_defaults()
         self._stop_event.clear()
@@ -113,7 +113,7 @@ class IntelRuntime:
         logger.info("intel.started")
 
     async def stop(self) -> None:
-        """优雅停止所有后台任务并释放 ``intel.db`` 连接。"""
+        """优雅停止所有后台任务并释放 ``astra_intel.db`` 连接。"""
         self._stop_event.set()
         if self._scheduler is not None:
             await self._scheduler.stop_all()

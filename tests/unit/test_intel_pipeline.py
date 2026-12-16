@@ -72,7 +72,7 @@ def test_normalizer_and_rule_tagger() -> None:
 
 async def test_llm_tagger_batch_and_token_budget(tmp_path: Path) -> None:
     """LlmTagger 批量更新 ai_summary 与打分，超出每日 Token 上限时自动降级。"""
-    db_path = tmp_path / "intel.db"
+    db_path = tmp_path / "astra_intel.db"
     engine = create_async_engine(f"sqlite+aiosqlite:///{db_path.as_posix()}", future=True)
     await init_intel_db(engine)
     sf = async_sessionmaker(bind=engine, expire_on_commit=False, autoflush=False)
@@ -168,7 +168,7 @@ async def test_narrative_dirty_flag_and_aggregator(tmp_path: Path) -> None:
     assert fake_client.calls == 1
 
     # 聚合器落盘校验。
-    db_path = tmp_path / "intel.db"
+    db_path = tmp_path / "astra_intel.db"
     engine = create_async_engine(f"sqlite+aiosqlite:///{db_path.as_posix()}", future=True)
     await init_intel_db(engine)
     sf = async_sessionmaker(bind=engine, expire_on_commit=False, autoflush=False)

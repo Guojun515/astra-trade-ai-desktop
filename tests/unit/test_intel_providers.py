@@ -105,7 +105,7 @@ async def test_fng_and_rss_providers_with_mock_transport() -> None:
 
 async def test_free_search_cache_and_monthly_budget(tmp_path: Path) -> None:
     """搜索命中 15m TTL 缓存不扣费，超过自然月预算立即熔断。"""
-    db_path = tmp_path / "intel.db"
+    db_path = tmp_path / "astra_intel.db"
     engine = create_async_engine(f"sqlite+aiosqlite:///{db_path.as_posix()}", future=True)
     await init_intel_db(engine)
     sf = async_sessionmaker(bind=engine, expire_on_commit=False, autoflush=False)

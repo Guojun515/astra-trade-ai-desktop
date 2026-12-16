@@ -1,4 +1,4 @@
-"""独立舆情库（``intel.db``）ORM 模型定义。"""
+"""独立舆情库（``astra_intel.db``）ORM 模型定义。"""
 
 from __future__ import annotations
 
