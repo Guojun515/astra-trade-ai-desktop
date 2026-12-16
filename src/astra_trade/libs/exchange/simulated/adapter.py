@@ -48,6 +48,10 @@ logger = structlog.get_logger(__name__)
 
 _ZERO = Decimal("0")
 _ONE = Decimal("1")
+# 参考 HTX U本位永续合约标准费率（VIP 0）：Maker 0.02%，Taker 0.05%。
+_DEFAULT_MAKER_FEE_RATE = Decimal("0.0002")
+_DEFAULT_TAKER_FEE_RATE = Decimal("0.0005")
+_FEE_STEP = Decimal("0.00000001")
 
 
 def _contract_size_of(source: Any) -> Decimal:
@@ -83,6 +87,7 @@ class _SimulatedOrder:
     status: OrderStatus = OrderStatus.NEW
     filled_volume: Decimal = _ZERO
     avg_price: Decimal = _ZERO
+    fee: Decimal = _ZERO
     realized_pnl: Decimal = _ZERO
     created_at_ms: int = 0
 
@@ -102,6 +107,7 @@ class _SimulatedOrder:
             "status": self.status.value,
             "filled_volume": str(self.filled_volume),
             "avg_price": str(self.avg_price),
+            "fee": str(self.fee),
             "realized_pnl": str(self.realized_pnl),
             "created_at_ms": self.created_at_ms,
         }
@@ -124,6 +130,7 @@ class _SimulatedOrder:
             status=OrderStatus(str(data.get("status") or "new")),
             filled_volume=Decimal(str(data.get("filled_volume") or "0")),
             avg_price=Decimal(str(data.get("avg_price") or "0")),
+            fee=Decimal(str(data.get("fee") or "0")),
             realized_pnl=Decimal(str(data.get("realized_pnl") or "0")),
             created_at_ms=int(data.get("created_at_ms") or 0),
         )
@@ -204,6 +211,9 @@ class SimulatedTradingAdapter:
         self._positions: dict[tuple[str, str], _SimulatedPosition] = {}
         self._leverage: dict[str, int] = {}
         self._realized_pnl = _ZERO
+        self._fees = _ZERO
+        self._maker_fee_rate = _DEFAULT_MAKER_FEE_RATE
+        self._taker_fee_rate = _DEFAULT_TAKER_FEE_RATE
         self._load_state()
 
     # ------------------------------------------------------------------
@@ -297,7 +307,7 @@ class SimulatedTradingAdapter:
                 position_side=self._resolve_side(order),
                 price=order.avg_price,
                 volume=order.filled_volume,
-                fee=_ZERO,
+                fee=order.fee,
                 realized_pnl=order.realized_pnl,
                 created_at_ms=order.created_at_ms or utc_now_ms(),
                 exchange_id=self._exchange_id,
@@ -348,7 +358,7 @@ class SimulatedTradingAdapter:
         positions = await self.get_positions()
         unrealized = sum((item.unrealized_pnl for item in positions), _ZERO)
         margin = sum((self._margin_of(item) for item in positions), _ZERO)
-        equity = deposit + self._realized_pnl + unrealized
+        equity = deposit + self._realized_pnl - self._fees + unrealized
         return AccountSnapshot(
             currency=self._currency,
             equity=equity,
@@ -408,7 +418,7 @@ class SimulatedTradingAdapter:
             if not self._crossed(order, price):
                 continue
             try:
-                self._fill(order, order.price or price)
+                self._fill(order, order.price or price, is_maker=True)
             except AdapterRejectedError as exc:
                 order.status = OrderStatus.REJECTED
                 logger.warning(
@@ -457,16 +467,23 @@ class SimulatedTradingAdapter:
                 f"模拟账户可平数量不足：持仓 {position.volume}，请求 {volume}"
             )
 
-    def _fill(self, order: _SimulatedOrder, price: Decimal) -> None:
-        """按给定价格把订单剩余数量全部成交。"""
+    def _fill(self, order: _SimulatedOrder, price: Decimal, *, is_maker: bool = False) -> None:
+        """按给定价格把订单剩余数量全部成交，并按 HTX 标准费率计提手续费。"""
         side = self._resolve_side(order)
         realized = _ZERO
+        contract_size = order.contract_size
         if order.reduce_only:
-            realized = self._reduce_position(order.symbol, side, order.volume, price)
+            realized, contract_size = self._reduce_position(
+                order.symbol, side, order.volume, price
+            )
         else:
-            self._increase_position(order.symbol, side, order.volume, price, order.contract_size)
+            self._increase_position(order.symbol, side, order.volume, price, contract_size)
+        rate = self._maker_fee_rate if is_maker else self._taker_fee_rate
+        fee = (price * order.volume * contract_size * rate).quantize(_FEE_STEP)
+        self._fees += fee
         order.filled_volume = order.volume
         order.avg_price = price
+        order.fee = fee
         order.realized_pnl = realized
         order.status = OrderStatus.FILLED
 
@@ -500,8 +517,8 @@ class SimulatedTradingAdapter:
 
     def _reduce_position(
         self, symbol: str, side: PositionSide, volume: Decimal, price: Decimal
-    ) -> Decimal:
-        """平仓：扣减持仓数量并累计已实现盈亏，返回本次盈亏。"""
+    ) -> tuple[Decimal, Decimal]:
+        """平仓：扣减持仓数量并累计已实现盈亏，返回 ``(本次盈亏, 合约面值)``。"""
         self._require_reducible(symbol, side, volume)
         key = (symbol, side.value)
         position = self._positions[key]
@@ -511,7 +528,7 @@ class SimulatedTradingAdapter:
         position.volume -= volume
         if position.volume <= 0:
             self._positions.pop(key, None)
-        return pnl
+        return pnl, position.contract_size
 
     def _find(
         self,
@@ -589,6 +606,10 @@ class SimulatedTradingAdapter:
             self._realized_pnl = Decimal(str(payload.get("realized_pnl") or "0"))
         except ArithmeticError:
             self._realized_pnl = _ZERO
+        try:
+            self._fees = Decimal(str(payload.get("fees") or "0"))
+        except ArithmeticError:
+            self._fees = _ZERO
 
     def _save_state(self) -> None:
         """把当前状态写入状态文件；写失败不影响交易。"""
@@ -598,6 +619,7 @@ class SimulatedTradingAdapter:
             "account_id": self._account_id,
             "exchange_id": self._exchange_id,
             "realized_pnl": str(self._realized_pnl),
+            "fees": str(self._fees),
             "leverage": dict(self._leverage),
             "orders": [order.to_dict() for order in self._orders.values()],
             "positions": [position.to_dict() for position in self._positions.values()],
