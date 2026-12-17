@@ -487,3 +487,190 @@ async def test_reverse_probe_scanner_driven_and_intel_ignores_funding_rate(
     )
     await intel_engine.dispose()
     assert triggered is False
+
+
+async def test_direct_signal_lifecycle_sync_on_fill_stop_and_close(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """限价成交、止损后停止以及手动平仓均应同步推进关联信号状态，避免停留在 pending_entry。"""
+    strat_repo = StrategyRepository(session_factory)
+    risk_repo = RiskRepository(session_factory)
+    signal_repo = SignalRepository(session_factory)
+    risk_mgr = RiskManager(risk_repo, strategy_repository=strat_repo)
+    await risk_mgr.update_config(RiskConfig(enable_trading=True, max_position_amount=Decimal("5000")))
+
+    class _FakeMarket:
+        def __init__(self, price: Decimal) -> None:
+            self.p = price
+
+        async def price(self, symbol: str) -> Decimal:
+            return self.p
+
+        async def atr(self, symbol: str, timeframe: str = "1h", period: int = 14) -> Decimal:
+            return Decimal("1")
+
+    class _FakeTrading:
+        def __init__(self) -> None:
+            self.orders: dict[str, OrderSnapshot] = {}
+
+        async def ensure_leverage(self, **kwargs: Any) -> bool:
+            return True
+
+        async def open_position(self, request: OrderRequest) -> OrderSnapshot:
+            oid = f"ord_{len(self.orders) + 1}"
+            snap = OrderSnapshot(
+                local_order_id=oid,
+                exchange_order_id=f"ex_{oid}",
+                client_order_id=oid,
+                idempotency_key=request.idempotency_key or oid,
+                request_id=oid,
+                symbol=request.symbol,
+                side=request.side,
+                position_side=request.position_side,
+                order_type=request.order_type,
+                status=OrderStatus.NEW,
+                margin_mode="cross",
+                time_in_force=TimeInForce.GTC,
+                volume=request.volume,
+                filled_volume=Decimal("0"),
+                price=request.price,
+                avg_price=Decimal("0"),
+                reduce_only=False,
+                strategy_id=request.strategy_id,
+                error_message="",
+                created_at_ms=0,
+                updated_at_ms=0,
+            )
+            self.orders[oid] = snap
+            return snap
+
+        async def get_order(self, local_order_id: str) -> OrderSnapshot | None:
+            return self.orders.get(local_order_id)
+
+        async def positions(self, symbol: str | None = None) -> list[Any]:
+            return []
+
+    now = utc_now_ms()
+    await signal_repo.create_signal(
+        {
+            "signal_id": "sig_sync_1",
+            "dedup_key": "DOGE-USDT:trend_pullback:short:1",
+            "symbol": "DOGE-USDT",
+            "setup_type": "trend_pullback",
+            "direction": "short",
+            "regime": "TREND_DOWN",
+            "score": 85,
+            "entry_low": 0.044,
+            "entry_high": 0.045,
+            "suggested_entry": 0.0445,
+            "stop_price": 0.0455,
+            "target1": 0.042,
+            "target2": 0.041,
+            "rr_t1": 2.5,
+            "status": "pending_entry",
+            "anchor_open_time_ms": now - 900_000,
+            "created_at_ms": now,
+            "valid_until_ms": now + 3_600_000,
+        }
+    )
+    await signal_repo.create_signal(
+        {
+            "signal_id": "sig_sync_2",
+            "dedup_key": "ETH-USDT:trend_pullback:long:1",
+            "symbol": "ETH-USDT",
+            "setup_type": "trend_pullback",
+            "direction": "long",
+            "regime": "TREND_UP",
+            "score": 80,
+            "entry_low": 2000,
+            "entry_high": 2010,
+            "suggested_entry": 2005,
+            "stop_price": 1980,
+            "target1": 2060,
+            "target2": 2090,
+            "rr_t1": 2.2,
+            "status": "pending_entry",
+            "anchor_open_time_ms": now - 900_000,
+            "created_at_ms": now,
+            "valid_until_ms": now + 3_600_000,
+        }
+    )
+
+    trading = _FakeTrading()
+    engine = DirectStrategyEngine(
+        strat_repo,
+        trading,  # type: ignore[arg-type]
+        risk_mgr,
+        _FakeMarket(Decimal("100")),  # type: ignore[arg-type]
+        signal_repository=signal_repo,
+    )
+
+    # 1) 限价单成交 -> filled，随后止损清仓并 stop() -> closed
+    s1 = await strat_repo.create(
+        StrategyDefinition(
+            strategy_id="str_sync_1",
+            name="Sync Fill Stop",
+            symbol="DOGE-USDT",
+            mode=StrategyMode.DIRECT,
+            status=StrategyStatus.DRAFT,
+            source=StrategySource.AGENT,
+            source_execution_id="ex_sync_1",
+            source_decision_id="dec_sync_1",
+            direct=DirectConfig(
+                direction="short",
+                amount=Decimal("200"),
+                leverage=3,
+                take_profit_mode=TakeProfitMode.AGENT,
+                entry_type="limit",
+                entry_price=Decimal("100"),
+                stop_loss_price=Decimal("102"),
+                target1_price=Decimal("94"),
+                expire_at_ms=now + 3_600_000,
+                signal_id="sig_sync_1",
+            ),
+        )
+    )
+    res1 = await engine.start(s1)
+    assert res1.order is not None
+    old = trading.orders[res1.order.local_order_id]
+    trading.orders[res1.order.local_order_id] = replace(
+        old, status=OrderStatus.FILLED, filled_volume=old.volume, avg_price=Decimal("100")
+    )
+    await engine.check_pending_entries(now_ms=now + 60_000)
+    sig1_filled = await signal_repo.get_signal("sig_sync_1")
+    assert sig1_filled is not None and sig1_filled["status"] == "filled"
+
+    running_s1 = await strat_repo.get("str_sync_1")
+    assert running_s1 is not None
+    await engine.stop(running_s1, reason="agent")
+    sig1_closed = await signal_repo.get_signal("sig_sync_1")
+    assert sig1_closed is not None and sig1_closed["status"] == "closed"
+
+    # 2) 未成交的挂单策略直接 stop() -> invalidated
+    s2 = await strat_repo.create(
+        StrategyDefinition(
+            strategy_id="str_sync_2",
+            name="Sync Stop Pending",
+            symbol="ETH-USDT",
+            mode=StrategyMode.DIRECT,
+            status=StrategyStatus.DRAFT,
+            source=StrategySource.AGENT,
+            source_execution_id="ex_sync_2",
+            source_decision_id="dec_sync_2",
+            direct=DirectConfig(
+                direction="long",
+                amount=Decimal("200"),
+                leverage=3,
+                take_profit_mode=TakeProfitMode.AGENT,
+                entry_type="limit",
+                entry_price=Decimal("100"),
+                stop_loss_price=Decimal("98"),
+                expire_at_ms=now + 3_600_000,
+                signal_id="sig_sync_2",
+            ),
+        )
+    )
+    res2 = await engine.start(s2)
+    await engine.stop(res2.strategy, reason="manual")
+    sig2 = await signal_repo.get_signal("sig_sync_2")
+    assert sig2 is not None and sig2["status"] == "invalidated"

@@ -355,6 +355,8 @@ class DirectStrategyEngine:
         )
         if position is None or position.volume <= 0:
             await self._repository.update_status(strategy.strategy_id, final_status)
+            if strategy.direct is not None:
+                await self._sync_signal_status(strategy.direct.signal_id, "closed")
             return None
 
         order = await self._trading.close_position(
@@ -380,6 +382,8 @@ class DirectStrategyEngine:
             message=reason,
             payload={"local_order_id": order.local_order_id},
         )
+        if strategy.direct is not None:
+            await self._sync_signal_status(strategy.direct.signal_id, "closed")
         return order
 
     async def early_stop(
@@ -442,7 +446,21 @@ class DirectStrategyEngine:
             status="stopping",
             message=reason,
         )
-        return await self._repository.update_status(strategy.strategy_id, StrategyStatus.STOPPED)
+        updated = await self._repository.update_status(
+            strategy.strategy_id, StrategyStatus.STOPPED
+        )
+        if strategy.direct is not None and strategy.direct.signal_id:
+            target_signal_status = (
+                "invalidated"
+                if strategy.status is StrategyStatus.PENDING_ENTRY
+                else "closed"
+            )
+            await self._sync_signal_status(
+                strategy.direct.signal_id,
+                target_signal_status,
+                expected_statuses=("pending_entry", "filled", "approved"),
+            )
+        return updated
 
     async def check_pending_entries(self, *, now_ms: int | None = None) -> int:
         """入场看守（DirectEntryWatcher）：巡检全部 PENDING_ENTRY 限价单的成交、部分成交、超时与失效撤单。"""
@@ -567,11 +585,21 @@ class DirectStrategyEngine:
         )
         await self._risk.confirm_protection(protection.protection_id, note="限价成交自动挂载保护")
 
-    async def _sync_signal_status(self, signal_id: str | None, new_status: str) -> None:
+    async def _sync_signal_status(
+        self,
+        signal_id: str | None,
+        new_status: str,
+        *,
+        expected_statuses: tuple[str, ...] | None = None,
+    ) -> None:
         if not signal_id or self._signal_repository is None:
             return
         try:
-            await self._signal_repository.transition_status(signal_id, new_status=new_status)
+            await self._signal_repository.transition_status(
+                signal_id,
+                new_status=new_status,
+                expected_statuses=expected_statuses,
+            )
         except Exception as exc:
             logger.warning("direct.signal_sync_failed", signal_id=signal_id, error=str(exc))
 

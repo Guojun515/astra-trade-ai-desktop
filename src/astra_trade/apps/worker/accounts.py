@@ -30,6 +30,7 @@ from astra_trade.libs.exchange.providers import (
 from astra_trade.libs.storage.repositories.agent import AgentRepository
 from astra_trade.libs.storage.repositories.leverage import LeverageRepository
 from astra_trade.libs.storage.repositories.risk import RiskRepository
+from astra_trade.libs.storage.repositories.signal import SignalRepository
 from astra_trade.libs.storage.repositories.strategy import StrategyRepository
 from astra_trade.libs.storage.repositories.trading import TradingRepository
 from astra_trade.libs.strategy.direct.engine import DirectStrategyEngine
@@ -158,6 +159,7 @@ class AccountRuntime:
         )
         self.stop_monitor = StopLossMonitor(self.trading, self.risk, self.market)
         self.agent_repository = AgentRepository(session_factory)
+        self.signal_repository = SignalRepository(session_factory)
         self.direct = DirectStrategyEngine(
             self.strategy_repository,
             self.trading,
@@ -165,6 +167,7 @@ class AccountRuntime:
             self.market,
             self.agent_repository,
             self.leverage_repository,
+            signal_repository=self.signal_repository,
         )
         self.grid = GridStrategyEngine(
             self.strategy_repository,
