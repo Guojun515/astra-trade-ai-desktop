@@ -17,6 +17,8 @@ from astra_trade.libs.market.features import (
     timeframe_ms,
 )
 from astra_trade.libs.market.setups import (
+    ALL_GATE_CODES,
+    DEFAULT_ENABLED_GATES,
     BreakoutRetestDetector,
     GateConfig,
     GateContext,
@@ -79,8 +81,22 @@ def _baseline_features(**overrides: Any) -> FeatureVector:
     return FeatureVector(symbol="BTC-USDT", as_of_ms=1_700_000_000_000, values=vals)
 
 
+def test_entry_gate_default_only_enforces_configurable_gates() -> None:
+    """默认配置仅启用桌面端可配置的 4 项闸门（G0/G3/G6/G11），其余规则暂不拦截。"""
+    cand = _baseline_candidate()
+    # 故意触发 G1_POSITION 与 G8_NEWS_COOL，默认 4 项模式下仍应放行。
+    fv = _baseline_features(**{"4h.talib.range_position_pct": 92.0})
+    ctx = GateContext(
+        now_ms=1_700_000_000_000,
+        recent_high_impact_news_ms=1_700_000_000_000 - 5 * 60_000,
+    )
+    res = evaluate_gate(cand, fv, config=GateConfig(), ctx=ctx)
+    assert res.passed is True
+    assert {c.code for c in res.checks} == DEFAULT_ENABLED_GATES
+
+
 def test_entry_gate_baseline_passes_all_12_checks() -> None:
-    """标准健康回踩候选必须 100% 通过全部 12 项闸门。"""
+    """开启全部闸门时，标准健康回踩候选必须 100% 通过全部 13 项检查。"""
     cand = _baseline_candidate()
     fv = _baseline_features()
     ctx = GateContext(
@@ -90,7 +106,7 @@ def test_entry_gate_baseline_passes_all_12_checks() -> None:
         contract_size=Decimal("1"),
         min_volume=Decimal("1"),
     )
-    res = evaluate_gate(cand, fv, config=GateConfig(), ctx=ctx)
+    res = evaluate_gate(cand, fv, config=GateConfig(enabled_gates=ALL_GATE_CODES), ctx=ctx)
     assert res.passed is True
     assert res.reject_code == ""
     assert len(res.checks) == 13  # G0 + G1..G12
@@ -154,7 +170,12 @@ def test_entry_gate_rejects_each_violation(
     fv = _baseline_features(**feat_kw)
     ctx_args: dict[str, Any] = {"now_ms": 1_700_000_000_000}
     ctx_args.update(ctx_kw)
-    res = evaluate_gate(cand, fv, config=GateConfig(), ctx=GateContext(**ctx_args))
+    res = evaluate_gate(
+        cand,
+        fv,
+        config=GateConfig(enabled_gates=ALL_GATE_CODES),
+        ctx=GateContext(**ctx_args),
+    )
     assert res.passed is False
     failed_codes = [c.code for c in res.checks if not c.passed]
     assert expected_code in failed_codes

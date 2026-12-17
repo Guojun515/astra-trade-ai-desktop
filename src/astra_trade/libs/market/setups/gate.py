@@ -21,10 +21,38 @@ from astra_trade.libs.market.setups.base import (
     compute_net_rr,
 )
 
+ALL_GATE_CODES: frozenset[str] = frozenset(
+    {
+        "G0_SCORE",
+        "G1_POSITION",
+        "G2_EXTENSION",
+        "G3_NET_RR",
+        "G4_FEE_RATIO",
+        "G5_STOP_WIDTH",
+        "G6_HEADROOM",
+        "G7_CROWDING",
+        "G8_NEWS_COOL",
+        "G9_ANTI_REVENGE",
+        "G10_PRICE_DRIFT",
+        "G11_CORR_EXP",
+        "G12_MIN_LOT_RISK",
+    }
+)
+
+# 默认仅启用桌面端可配置的 4 项核心闸门；其余规则保留实现，后续按需通过 enabled_gates 逐步开启。
+DEFAULT_ENABLED_GATES: frozenset[str] = frozenset(
+    {
+        "G0_SCORE",
+        "G3_NET_RR",
+        "G6_HEADROOM",
+        "G11_CORR_EXP",
+    }
+)
+
 
 @dataclass(frozen=True, slots=True)
 class GateConfig:
-    """12 项硬闸门的可调阈值配置。"""
+    """硬性入场闸门的可调阈值配置。"""
 
     min_score: int = 60
     max_position_pct: float = 80.0
@@ -47,6 +75,7 @@ class GateConfig:
     max_same_direction: int = 2
     risk_per_trade_pct: Decimal = Decimal("0.01")
     min_lot_risk_cap_multiple: Decimal = Decimal("1.5")
+    enabled_gates: frozenset[str] = DEFAULT_ENABLED_GATES
 
     @classmethod
     def from_setup_config(
@@ -58,6 +87,12 @@ class GateConfig:
         """从 ``setup_config`` 字典及 ``gate_overrides`` 构造闸门配置。"""
         overrides = cfg.get("gate_overrides")
         ov = overrides if isinstance(overrides, Mapping) else {}
+        raw_enabled = ov.get("enabled_gates")
+        enabled_gates = (
+            frozenset(str(code) for code in raw_enabled)
+            if isinstance(raw_enabled, (list, tuple, set, frozenset))
+            else DEFAULT_ENABLED_GATES
+        )
         return cls(
             min_score=int(cfg.get("min_score") or 60),
             max_position_pct=float(ov.get("max_position_pct", 80.0)),
@@ -81,6 +116,7 @@ class GateConfig:
             risk_per_trade_pct=(
                 risk_per_trade_pct if risk_per_trade_pct is not None else Decimal("0.01")
             ),
+            enabled_gates=enabled_gates,
         )
 
 
@@ -423,8 +459,9 @@ def evaluate_gate(
         )
     )
 
-    first_failed = next((item.code for item in checks if not item.passed), "")
-    return GateResult(passed=not first_failed, reject_code=first_failed, checks=tuple(checks))
+    active_checks = [item for item in checks if item.code in config.enabled_gates]
+    first_failed = next((item.code for item in active_checks if not item.passed), "")
+    return GateResult(passed=not first_failed, reject_code=first_failed, checks=tuple(active_checks))
 
 
 def resolve_candidate_conflicts(
@@ -449,6 +486,8 @@ def resolve_candidate_conflicts(
 
 
 __all__ = [
+    "ALL_GATE_CODES",
+    "DEFAULT_ENABLED_GATES",
     "GateCheckItem",
     "GateConfig",
     "GateContext",

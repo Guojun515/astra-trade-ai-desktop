@@ -99,7 +99,7 @@ class SignalDetailDialog(QDialog):
             f"形态理由：{', '.join(item.get('reasons') or []) or '--'}",
             f"打分拆解：{item.get('score_breakdown') or {}}",
             "",
-            "================ 12 项硬性入场闸门逐项明细 ================",
+            "================ 硬性入场闸门逐项明细 ================",
         ]
         for chk in item.get("gate") or item.get("gate_checks") or []:
             if isinstance(chk, dict):
@@ -227,7 +227,7 @@ class SignalsPage(BasePage):
         """构建机会信号记录与复盘看板。"""
         super().__init__(
             "机会信号",
-            "查看确定性结构扫描记录、12 项硬闸门逐项明细与 24h 复盘归因统计；扫盘参数在「Agent 配置」修改。",
+            "查看确定性结构扫描记录、入场闸门逐项明细与 24h 复盘归因统计；扫盘参数在「Agent 配置」修改。",
             context,
             parent,
         )
@@ -281,7 +281,7 @@ class SignalsPage(BasePage):
         # 2. 主列表卡片：与策略管理页一致的 Panel + QScrollArea + 复合行卡片。
         self.panel = Panel(
             "信号流水",
-            "按时间倒序展示结构扫描记录，双击行或点「闸门详情」查看 12 项硬闸门逐项明细",
+            "按时间倒序展示结构扫描记录，双击行或点「闸门详情」查看入场闸门逐项明细",
             self,
             spacing=6,
             header_gap=8,

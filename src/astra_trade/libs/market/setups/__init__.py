@@ -15,6 +15,8 @@ from astra_trade.libs.market.setups.base import (
 )
 from astra_trade.libs.market.setups.breakout_retest import BreakoutRetestDetector
 from astra_trade.libs.market.setups.gate import (
+    ALL_GATE_CODES,
+    DEFAULT_ENABLED_GATES,
     GateCheckItem,
     GateConfig,
     GateContext,
@@ -41,6 +43,8 @@ def build_default_detectors(enabled: Sequence[str] | None = None) -> list[SetupD
 
 
 __all__ = [
+    "ALL_GATE_CODES",
+    "DEFAULT_ENABLED_GATES",
     "SETUP_PRIORITY",
     "BreakoutRetestDetector",
     "Direction",
