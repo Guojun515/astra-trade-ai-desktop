@@ -9,7 +9,11 @@ from __future__ import annotations
 from enum import StrEnum
 
 from astra_trade.libs.market.features.bundle import normalize_timeframe
-from astra_trade.libs.market.features.profile import DEFAULT_SCAN_PROFILE, ScanProfile
+from astra_trade.libs.market.features.profile import (
+    DEFAULT_SCAN_PROFILE,
+    ScanProfile,
+    ScanProfileName,
+)
 from astra_trade.libs.market.features.vector import FeatureVector
 
 
@@ -78,7 +82,29 @@ def classify_regime(
     ):
         return MarketRegime.RANGE
 
-    # 4. 其余视为过渡态（仅允许 S2 突破回踩且降分）。
+    # 4. 日内模式专属：允许以 1h 主结构主导日内趋势（逆 4h 时由上层执行半仓与目标收敛）。
+    if (
+        profile.name is ScanProfileName.INTRADAY
+        and s_close is not None
+        and s_ema20 is not None
+        and s_ema50 is not None
+    ):
+        s_up = (
+            s_close > s_ema50
+            and s_ema20 > s_ema50
+            and (s_ema50_slope is None or s_ema50_slope > -0.02)
+        )
+        if s_up and (s_struct == "HH_HL" or (s_adx is not None and s_adx >= 20.0)):
+            return MarketRegime.TREND_UP
+        s_down = (
+            s_close < s_ema50
+            and s_ema20 < s_ema50
+            and (s_ema50_slope is None or s_ema50_slope < 0.02)
+        )
+        if s_down and (s_struct == "LH_LL" or (s_adx is not None and s_adx >= 20.0)):
+            return MarketRegime.TREND_DOWN
+
+    # 5. 其余视为过渡态（仅允许 S2 突破回踩且降分）。
     return MarketRegime.TRANSITION
 
 

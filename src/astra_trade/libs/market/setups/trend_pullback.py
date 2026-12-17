@@ -8,7 +8,7 @@ import numpy as np
 import talib
 
 from astra_trade.libs.common.ids import new_id
-from astra_trade.libs.market.features.profile import ScanProfile
+from astra_trade.libs.market.features.profile import ScanProfile, ScanProfileName
 from astra_trade.libs.market.features.providers.structure import PriceZone, SwingPoint
 from astra_trade.libs.market.features.regime import MarketRegime
 from astra_trade.libs.market.setups.base import (
@@ -90,6 +90,21 @@ class TrendPullbackDetector:
         resistances: list[PriceZone] = list(f.get(f"{s_tf}.structure.resistances") or [])
         reasons: list[str] = []
 
+        is_intraday = ctx.profile.name is ScanProfileName.INTRADAY
+        trend_tf = ctx.profile.trend_tf
+        trend_close = f.get_float(f"{trend_tf}.talib.close")
+        trend_ema50 = f.get_float(f"{trend_tf}.talib.ema50")
+        t_atr = f.get_float(f"{t_tf}.talib.atr14") or s_atr
+        counter_trend_intraday = (
+            is_intraday
+            and trend_close is not None
+            and trend_ema50 is not None
+            and (
+                (direction == "long" and trend_close < trend_ema50)
+                or (direction == "short" and trend_close > trend_ema50)
+            )
+        )
+
         if direction == "long":
             recent_lows = s_frame.low[-3:]
             pb_rel = int(np.argmin(recent_lows))
@@ -100,16 +115,28 @@ class TrendPullbackDetector:
             hit_flipped_sup = any(
                 z.role_flipped and abs(pb_low - z.center) <= 0.40 * s_atr for z in supports
             )
-            if not (in_ema_zone or hit_flipped_sup):
-                return None
-
             bull_fib = f.get_float(f"{s_tf}.structure.bull_pullback_fib")
-            if bull_fib is not None and not (0.30 <= bull_fib <= 0.72):
-                return None
-
             min_rsi = float(np.min(valid_rsi))
-            if not (36.0 <= min_rsi <= 56.0) or float(s_frame.close[-1]) < s_ema50:
+            deep_pullback_ok = (
+                (in_ema_zone or hit_flipped_sup)
+                and (bull_fib is None or 0.30 <= bull_fib <= 0.72)
+                and (36.0 <= min_rsi <= 56.0)
+                and float(s_frame.close[-1]) >= s_ema50
+            )
+            # 日内允许 1h 多头排列下的 15m EMA20 浅回踩（不要求必须深回踩到 1h 均线）。
+            t_low_recent = float(np.min(t_frame.low[-3:]))
+            shallow_intraday_ok = (
+                is_intraday
+                and float(s_frame.close[-1]) > s_ema20 > s_ema50
+                and t_low_recent <= (t_ema20 + 0.35 * t_atr)
+                and t_low_recent >= (s_ema50 - 0.50 * s_atr)
+            )
+            if not (deep_pullback_ok or shallow_intraday_ok):
                 return None
+            if shallow_intraday_ok and not deep_pullback_ok:
+                t_rel = int(np.argmin(t_frame.low[-3:]))
+                pb_low = t_low_recent
+                anchor_ts = int(t_frame.open_time_ms[-3 + t_rel])
 
             # 触发周期确认：收回 EMA20 并突破近 3 根高点，或出现强拒绝 K 线 + MACD 拐头。
             reclaimed = (
@@ -153,6 +180,13 @@ class TrendPullbackDetector:
                 t1_raw = min(prev_high, resistances[0].band_low)
             else:
                 t1_raw = prev_high
+            # 日内逆大势反弹单：若 4h EMA50 在上方且空间足够，优先收敛 T1 至 4h EMA50。
+            if (
+                counter_trend_intraday
+                and trend_ema50 is not None
+                and trend_ema50 >= float(suggested) + 1.8 * risk_dist
+            ):
+                t1_raw = min(t1_raw, trend_ema50)
             target1 = align_tick(to_dec(t1_raw), ctx.price_tick, up=False)
 
             t2_raw = float(target1) + 0.618 * max(float(target1) - pb_low, risk_dist)
@@ -165,12 +199,17 @@ class TrendPullbackDetector:
             target2 = align_tick(to_dec(t2_raw), ctx.price_tick, up=False)
 
             reasons.append(f"{ctx.profile.trend_tf}/{s_tf} 多头趋势确认 (Regime={ctx.regime.value})")
-            reasons.append(
-                f"{s_tf} 回踩至价值区 (低点={pb_low:.4f}, RSI 最低={min_rsi:.1f})"
-            )
+            if shallow_intraday_ok and not deep_pullback_ok:
+                reasons.append(f"{t_tf} 日内浅回踩 EMA20 支撑区 (低点={pb_low:.4f})")
+            else:
+                reasons.append(
+                    f"{s_tf} 回踩至价值区 (低点={pb_low:.4f}, RSI 最低={min_rsi:.1f})"
+                )
             reasons.append(
                 f"{t_tf} 触发确认: {'收复 EMA20 并破近 3 根高点' if reclaimed else '拒绝 K 线 + MACD 拐头'}"
             )
+            if counter_trend_intraday:
+                reasons.append("[日内逆大势反弹 · 强制半仓 0.5x]")
         else:
             recent_highs = s_frame.high[-3:]
             pb_rel = int(np.argmax(recent_highs))
@@ -181,16 +220,27 @@ class TrendPullbackDetector:
             hit_flipped_res = any(
                 z.role_flipped and abs(pb_high - z.center) <= 0.40 * s_atr for z in resistances
             )
-            if not (in_ema_zone or hit_flipped_res):
-                return None
-
             bear_fib = f.get_float(f"{s_tf}.structure.bear_pullback_fib")
-            if bear_fib is not None and not (0.30 <= bear_fib <= 0.72):
-                return None
-
             max_rsi = float(np.max(valid_rsi))
-            if not (44.0 <= max_rsi <= 64.0) or float(s_frame.close[-1]) > s_ema50:
+            deep_pullback_ok = (
+                (in_ema_zone or hit_flipped_res)
+                and (bear_fib is None or 0.30 <= bear_fib <= 0.72)
+                and (44.0 <= max_rsi <= 64.0)
+                and float(s_frame.close[-1]) <= s_ema50
+            )
+            t_high_recent = float(np.max(t_frame.high[-3:]))
+            shallow_intraday_ok = (
+                is_intraday
+                and float(s_frame.close[-1]) < s_ema20 < s_ema50
+                and t_high_recent >= (t_ema20 - 0.35 * t_atr)
+                and t_high_recent <= (s_ema50 + 0.50 * s_atr)
+            )
+            if not (deep_pullback_ok or shallow_intraday_ok):
                 return None
+            if shallow_intraday_ok and not deep_pullback_ok:
+                t_rel = int(np.argmax(t_frame.high[-3:]))
+                pb_high = t_high_recent
+                anchor_ts = int(t_frame.open_time_ms[-3 + t_rel])
 
             reclaimed = (
                 t_close < t_ema20
@@ -230,6 +280,12 @@ class TrendPullbackDetector:
                 t1_raw = max(prev_low, supports[0].band_high)
             else:
                 t1_raw = prev_low
+            if (
+                counter_trend_intraday
+                and trend_ema50 is not None
+                and trend_ema50 <= float(suggested) - 1.8 * risk_dist
+            ):
+                t1_raw = max(t1_raw, trend_ema50)
             target1 = align_tick(to_dec(max(t1_raw, 0.000001)), ctx.price_tick, up=True)
 
             t2_raw = max(
@@ -244,12 +300,17 @@ class TrendPullbackDetector:
             target2 = align_tick(to_dec(t2_raw), ctx.price_tick, up=True)
 
             reasons.append(f"{ctx.profile.trend_tf}/{s_tf} 空头趋势确认 (Regime={ctx.regime.value})")
-            reasons.append(
-                f"{s_tf} 反弹至均线阻力区 (高点={pb_high:.4f}, RSI 最高={max_rsi:.1f})"
-            )
+            if shallow_intraday_ok and not deep_pullback_ok:
+                reasons.append(f"{t_tf} 日内浅反抽 EMA20 阻力区 (高点={pb_high:.4f})")
+            else:
+                reasons.append(
+                    f"{s_tf} 反弹至均线阻力区 (高点={pb_high:.4f}, RSI 最高={max_rsi:.1f})"
+                )
             reasons.append(
                 f"{t_tf} 触发确认: {'跌破 EMA20 并破近 3 根低点' if reclaimed else '看跌拒绝 K 线 + MACD 拐头'}"
             )
+            if counter_trend_intraday:
+                reasons.append("[日内逆大势反抽 · 强制半仓 0.5x]")
 
         rr_t1 = compute_net_rr(
             entry=suggested,

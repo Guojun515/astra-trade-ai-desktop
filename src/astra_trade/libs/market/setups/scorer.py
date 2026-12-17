@@ -10,7 +10,11 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Protocol
 
-from astra_trade.libs.market.features.profile import DEFAULT_SCAN_PROFILE, ScanProfile
+from astra_trade.libs.market.features.profile import (
+    DEFAULT_SCAN_PROFILE,
+    ScanProfile,
+    ScanProfileName,
+)
 from astra_trade.libs.market.features.providers.structure import PriceZone
 from astra_trade.libs.market.features.regime import MarketRegime
 from astra_trade.libs.market.features.vector import FeatureVector
@@ -81,17 +85,18 @@ class RuleScorer:
         t_close = features.get_float(f"{t_tf}.talib.close")
         t_ema20 = features.get_float(f"{t_tf}.talib.ema20")
         t_ema50 = features.get_float(f"{t_tf}.talib.ema50")
+        headwind_penalty = -5 if profile.name is ScanProfileName.INTRADAY else -15
         if t_close is not None and t_ema20 is not None and t_ema50 is not None:
             if is_long:
                 if t_close > t_ema50 and t_ema20 > t_ema50:
                     breakdown["trend_alignment"] = 10
                 elif t_close < t_ema50 and t_ema20 < t_ema50:
-                    breakdown["trend_headwind"] = -15
+                    breakdown["trend_headwind"] = headwind_penalty
             else:
                 if t_close < t_ema50 and t_ema20 < t_ema50:
                     breakdown["trend_alignment"] = 10
                 elif t_close > t_ema50 and t_ema20 > t_ema50:
-                    breakdown["trend_headwind"] = -15
+                    breakdown["trend_headwind"] = headwind_penalty
 
         # 2. 主结构周期结构同向（或 S3 区间双边多次触及）。
         s_state = features.get_str(f"{s_tf}.structure.state", "MIXED")

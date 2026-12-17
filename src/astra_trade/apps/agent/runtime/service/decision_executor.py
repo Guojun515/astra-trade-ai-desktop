@@ -580,6 +580,9 @@ class DecisionExecutorMixin:
 
         lev = int(decision.leverage or 3)
         size_factor = Decimal(str(decision.size_factor if decision.size_factor is not None else 1.0))
+        cand_reasons = [str(r) for r in (signal.get("reasons") or [])]
+        if any("强制半仓" in r for r in cand_reasons):
+            size_factor = min(size_factor, Decimal("0.5"))
         sizing = compute_risk_position_size(
             equity=equity,
             available=available,

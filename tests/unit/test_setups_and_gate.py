@@ -13,6 +13,7 @@ from astra_trade.libs.market.features import (
     FeatureVector,
     MarketRegime,
     PriceZone,
+    classify_regime,
     resolve_scan_profile,
     timeframe_ms,
 )
@@ -389,3 +390,51 @@ def test_range_reversion_only_in_range_and_scorer_conflict_resolution() -> None:
         )
         is None
     )
+
+
+def test_intraday_regime_follows_1h_trend_while_swing_stays_strict() -> None:
+    """日内模式下允许 1h 主导日内趋势（逆 4h 不锁死），波段模式保持双周期硬共振。"""
+    swing = resolve_scan_profile("swing")
+    intraday = resolve_scan_profile("intraday")
+
+    # 场景：4h(波段结构/日内大势) 在 EMA50 下方，1h(日内主结构) 已多头排列且 ADX>=20。
+    fv_swing = FeatureVector(
+        symbol="BTC-USDT",
+        as_of_ms=1_700_000_000_000,
+        values={
+            "1d.talib.close": 90.0,
+            "1d.talib.ema50": 100.0,
+            "1d.talib.ema50_slope": -0.05,
+            "4h.talib.close": 105.0,
+            "4h.talib.ema20": 102.0,
+            "4h.talib.ema50": 100.0,
+            "4h.talib.ema50_slope": 0.05,
+            "4h.talib.adx14": 25.0,
+            "4h.structure.state": "HH_HL",
+        },
+    )
+    assert classify_regime(fv_swing, profile=swing) is MarketRegime.TRANSITION
+
+    fv_intraday = FeatureVector(
+        symbol="BTC-USDT",
+        as_of_ms=1_700_000_000_000,
+        values={
+            "4h.talib.close": 95.0,
+            "4h.talib.ema20": 100.0,
+            "4h.talib.ema50": 105.0,
+            "4h.talib.ema50_slope": -0.05,
+            "1h.talib.close": 103.0,
+            "1h.talib.ema20": 101.0,
+            "1h.talib.ema50": 99.0,
+            "1h.talib.ema50_slope": 0.06,
+            "1h.talib.adx14": 24.0,
+            "1h.structure.state": "MIXED",
+        },
+    )
+    assert classify_regime(fv_intraday, profile=intraday) is MarketRegime.TREND_UP
+
+    # RuleScorer 在日内逆 4h 时仅扣 -5 分，波段逆大势扣 -15 分。
+    scorer = RuleScorer()
+    cand = _baseline_candidate(direction="long")
+    s_intraday = scorer.score(cand, fv_intraday, profile=intraday)
+    assert s_intraday.breakdown.get("trend_headwind") == -5
