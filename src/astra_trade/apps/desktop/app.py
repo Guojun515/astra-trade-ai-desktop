@@ -76,6 +76,7 @@ def main() -> int:
         context.close_prompt = parsed["close_prompt"]
         context.tray_notify = parsed["tray_notify"]
         context.depth_color = parsed["depth_color"]
+        context.kline_session_mode = parsed["kline_session_mode"]
     context.theme = ThemeManager(theme)
 
     if splash is not None:

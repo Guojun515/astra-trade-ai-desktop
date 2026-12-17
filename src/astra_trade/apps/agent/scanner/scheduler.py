@@ -26,24 +26,32 @@ from astra_trade.libs.storage.repositories.signal import SignalRepository
 logger = structlog.get_logger(__name__)
 
 
-def next_bar_close_ms(now_ms: int, step_ms: int, delay_ms: int = 20_000) -> int:
-    """计算 ``now_ms`` 之后最近的下一个周期闭合触发时刻（含闭合落定延迟）。"""
+def next_bar_close_ms(
+    now_ms: int,
+    step_ms: int,
+    delay_ms: int = 20_000,
+    offset_ms: int = 0,
+) -> int:
+    """计算 ``now_ms`` 之后最近的下一个周期闭合触发时刻（含闭合落定延迟与时区偏移）。"""
     delay = max(0, delay_ms)
-    current_trigger = (now_ms // step_ms) * step_ms + delay
+    aligned_now = now_ms + offset_ms
+    current_trigger = (aligned_now // step_ms) * step_ms - offset_ms + delay
     if now_ms < current_trigger:
         return current_trigger
-    return ((now_ms // step_ms) + 1) * step_ms + delay
+    return ((aligned_now // step_ms) + 1) * step_ms - offset_ms + delay
 
 
 def due_symbols_at(
     now_ms: int,
-    symbol_profiles: Mapping[str, tuple[int, int]],
+    symbol_profiles: Mapping[str, tuple[int, int] | tuple[int, int, int]],
     last_scanned_boundary: Mapping[str, int],
 ) -> list[str]:
     """返回在 ``now_ms`` 时刻已越过闭合延迟且尚未扫描过的币种列表。"""
     due: list[str] = []
-    for sym, (step_ms, delay_ms) in symbol_profiles.items():
-        latest_boundary = (now_ms // step_ms) * step_ms
+    for sym, spec in symbol_profiles.items():
+        step_ms, delay_ms = spec[0], spec[1]
+        offset_ms = spec[2] if len(spec) > 2 else 0
+        latest_boundary = ((now_ms + offset_ms) // step_ms) * step_ms - offset_ms
         if latest_boundary <= 0:
             continue
         if now_ms >= latest_boundary + delay_ms and last_scanned_boundary.get(sym, 0) < latest_boundary:

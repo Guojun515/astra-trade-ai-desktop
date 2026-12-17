@@ -19,11 +19,11 @@ from astra_trade.apps.worker.accounts import (
     UnsupportedExchangeError,
     placeholder_account_config,
 )
+from astra_trade.apps.worker.backend import WorkerToolBackend
 from astra_trade.apps.worker.derivatives import DerivativeCollector
 from astra_trade.apps.worker.tools import build_worker_tool_registry
-from astra_trade.libs.common.tools import ToolRegistry
-from astra_trade.apps.worker.backend import WorkerToolBackend
 from astra_trade.libs.common.config import Settings, get_settings
+from astra_trade.libs.common.tools import ToolRegistry
 from astra_trade.libs.exchange.hub import ExchangeMarketHub
 from astra_trade.libs.exchange.providers import (
     ExchangeProviderRegistry,
@@ -131,6 +131,7 @@ class TradingWorkerRuntime:
 
     async def start(self) -> None:
         """加载数据库账户，立即启动 API 并在后台执行对账。"""
+        await self._load_kline_session_mode()
         await self._load_accounts()
         self._stop_event.clear()
         if self.settings.market_stream_enabled:
@@ -316,6 +317,21 @@ class TradingWorkerRuntime:
         )
         return items
 
+    async def _load_kline_session_mode(self) -> None:
+        """启动时从 sys_config 恢复全局 K 线与涨跌幅基准模式。"""
+        try:
+            from astra_trade.libs.storage.repositories.system import SystemConfigRepository
+
+            saved = await SystemConfigRepository(self._session_factory).get(
+                "market.kline_session_mode"
+            )
+            if saved:
+                from astra_trade.libs.market.kline_session import normalize_kline_session_mode
+
+                self.kline_session_mode = normalize_kline_session_mode(saved).value
+        except Exception as exc:
+            logger.warning("worker.kline_session_mode_load_failed", error=str(exc))
+
     def _build_tools(self, account: AccountRuntime | None = None) -> ToolRegistry:
         """构造 Agent 工具注册表；默认使用主账户。"""
         target = account or self.primary
@@ -332,6 +348,7 @@ class TradingWorkerRuntime:
                 # 新建策略必须落到当前账户，否则按账户过滤的列表永远查不到。
                 exchange_id=target.config.exchange_id,
                 account_id=target.config.account_id,
+                kline_session_provider=lambda: getattr(self, "kline_session_mode", "utc_8"),
             )
         )
 

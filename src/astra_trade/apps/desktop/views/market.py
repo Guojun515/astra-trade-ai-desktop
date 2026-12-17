@@ -11,6 +11,7 @@ from typing import Any
 from PySide6.QtCore import QEvent, QObject, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QResizeEvent, QShowEvent
 from PySide6.QtWidgets import (
+    QDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -42,9 +43,15 @@ from astra_trade.apps.desktop.widgets.market_row import MarketRow
 from astra_trade.apps.desktop.widgets.panel import Panel
 from astra_trade.apps.desktop.widgets.segmented_control import SegmentedControl
 from astra_trade.apps.desktop.widgets.status_badge import StatusBadge
+from astra_trade.apps.desktop.widgets.toast import show_toast
 from astra_trade.apps.desktop.widgets.trade_panel import TradePanel
 from astra_trade.libs.common.symbols import DEFAULT_EXCHANGE_SYMBOLS
 from astra_trade.libs.domain.ai_tasks import AI_TASK_LABELS
+from astra_trade.libs.market.kline_session import (
+    KLINE_SESSION_OPTIONS,
+    compute_session_change_pct,
+    normalize_kline_session_mode,
+)
 
 _TIMEFRAME_HOURS: dict[str, float] = {
     "1m": 1 / 60,
@@ -103,6 +110,59 @@ _SYMBOL_COLORS: dict[str, str] = {
     "XMR-USDT": "#FF6B00",
     "LINK-USDT": "#2A5ADA",
 }
+
+
+class KlineSessionDialog(QDialog):
+    """涨跌幅与 K 线开盘时间三选一卡片弹窗（24 小时制 / UTC 00:00 / UTC+8 00:00）。"""
+
+    def __init__(self, current_mode: str, parent: QWidget | None = None) -> None:
+        """构建基准模式选择弹窗。"""
+        super().__init__(parent)
+        self.setWindowTitle("涨跌幅与 K 线开盘时间")
+        self.setFixedWidth(440)
+        self._selected_mode = normalize_kline_session_mode(current_mode).value
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 18, 20, 18)
+        layout.setSpacing(10)
+
+        header = QLabel("涨跌幅与 K 线开盘时间", self)
+        header.setObjectName("SectionTitle")
+        layout.addWidget(header)
+
+        for value, title, _short, desc in KLINE_SESSION_OPTIONS:
+            card = QPushButton(self)
+            card.setCheckable(True)
+            card.setChecked(value == self._selected_mode)
+            card.setCursor(Qt.CursorShape.PointingHandCursor)
+            card.setObjectName("OptionCard" if value == self._selected_mode else "Ghost")
+            card.setStyleSheet(
+                "QPushButton { text-align: left; padding: 12px 14px; border-radius: 10px; "
+                "border: 1.5px solid %s; }"
+                % ("#2563EB" if value == self._selected_mode else "rgba(148, 163, 184, 0.35)")
+            )
+            card_layout = QVBoxLayout(card)
+            card_layout.setContentsMargins(4, 2, 4, 2)
+            card_layout.setSpacing(4)
+            t_lbl = QLabel(title, card)
+            t_lbl.setStyleSheet("font-size: 14px; font-weight: 600;")
+            t_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+            d_lbl = QLabel(desc, card)
+            d_lbl.setObjectName("Muted")
+            d_lbl.setWordWrap(True)
+            d_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+            card_layout.addWidget(t_lbl)
+            card_layout.addWidget(d_lbl)
+            card.clicked.connect(lambda _=False, v=value: self._choose(v))
+            layout.addWidget(card)
+
+    def _choose(self, value: str) -> None:
+        self._selected_mode = value
+        self.accept()
+
+    def selected_mode(self) -> str:
+        """返回用户选择的基准模式。"""
+        return self._selected_mode
 
 
 class MarketPage(BasePage):
@@ -242,6 +302,12 @@ class MarketPage(BasePage):
         self.side_toggle_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.side_toggle_button.setToolTip("展开/收起右侧盘口面板")
         self.side_toggle_button.clicked.connect(self._on_side_toggle_clicked)
+        self.session_button = QPushButton(self._session_short_label(), self.header)
+        self.session_button.setObjectName("ChipToggle")
+        self.session_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.session_button.setToolTip("切换涨跌幅与 K 线开盘时间（24 小时制 / UTC 00:00 / UTC+8 00:00）")
+        self.session_button.clicked.connect(self._open_session_dialog)
+        top.addWidget(self.session_button)
         top.addWidget(self.refresh_button)
         top.addWidget(self.side_toggle_button)
         header_layout.addLayout(top)
@@ -343,6 +409,7 @@ class MarketPage(BasePage):
         context.theme.add_listener(self.sentiment_panel.apply_theme)
         # 盘口配色是独立于主题的偏好，切换后由上下文广播到这里重绘。
         context.add_depth_color_listener(self._on_depth_color_changed)
+        context.add_kline_session_listener(self._on_kline_session_changed)
 
         self._panel_timer = QTimer(self)
         self._panel_timer.setInterval(_PANEL_APPLY_MS)
@@ -356,6 +423,35 @@ class MarketPage(BasePage):
         """按周期请求约 30 天历史，供缩放与平移使用。"""
         hours = _TIMEFRAME_HOURS.get(timeframe, 1.0)
         return max(30, min(_MAX_BARS, ceil(_HISTORY_HOURS / hours) + 1))
+
+    def _session_short_label(self) -> str:
+        mode = normalize_kline_session_mode(self.context.kline_session_mode).value
+        for value, _title, short, _desc in KLINE_SESSION_OPTIONS:
+            if value == mode:
+                return short
+        return "UTC+8"
+
+    def _open_session_dialog(self) -> None:
+        """弹出三选一卡片弹窗切换 K 线与涨跌幅基准。"""
+        dialog = KlineSessionDialog(self.context.kline_session_mode, self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        mode = dialog.selected_mode()
+        if mode == self.context.kline_session_mode:
+            return
+        self.context.set_kline_session_mode(mode)
+        self.context.fetch_async(
+            lambda client: client.update_ui_settings({"kline_session_mode": mode}),
+            lambda _res: self.force_refresh(),
+            lambda msg: show_toast(
+                self, f"保存 K 线基准失败: {msg}", self.context.theme.tokens, level="warning"
+            ),
+        )
+
+    def _on_kline_session_changed(self, _mode: str) -> None:
+        """K 线与涨跌幅基准变更后更新标签并立即刷新图表与左侧涨跌幅。"""
+        self.session_button.setText(self._session_short_label())
+        self.force_refresh()
 
     def _change_timeframe(self, value: str) -> None:
         """切换 K 线周期。"""
@@ -773,25 +869,39 @@ class MarketPage(BasePage):
         symbol = str(data.get("symbol", ""))
         if not symbol:
             return
-        self._ticker_cache[symbol] = data
+        payload = dict(data)
+        mode = self.context.kline_session_mode
+        prev = self._ticker_cache.get(symbol)
+        day_open = payload.get("day_open") or (prev.get("day_open") if isinstance(prev, dict) else None)
+        if mode != "rolling_24h" and day_open is not None:
+            payload["day_open"] = day_open
+            pct = compute_session_change_pct(
+                payload.get("last_price"),
+                mode=mode,
+                ticker_change_24h=payload.get("change_percent_24h"),
+                day_open=day_open,
+            )
+            if pct is not None:
+                payload["change_percent_24h"] = pct
+        self._ticker_cache[symbol] = payload
         row = self._rows.get(symbol)
         if row is not None:
-            row.set_ticker(data)
+            row.set_ticker(payload)
         if symbol == self._selected:
             self._update_price_change(
-                data.get("last_price", "0"), data.get("change_percent_24h", "0")
+                payload.get("last_price", "0"), payload.get("change_percent_24h", "0")
             )
-            self.chart.set_last_price(data.get("last_price", "0"))
+            self.chart.set_last_price(payload.get("last_price", "0"))
             # 24H 成交量只能来自 ticker；K 线推送不含该字段。
-            volume = data.get("volume_24h")
+            volume = payload.get("volume_24h")
             if volume is not None:
                 self._volume_24h = compact_number(volume)
                 self._refresh_session_stats()
             self._log(
                 "TICKER",
                 "info",
-                f"最新价 {price_text(data.get('last_price'))} · "
-                f"24h {decimal_text(data.get('change_percent_24h'), 2)}%",
+                f"最新价 {price_text(payload.get('last_price'))} · "
+                f"涨跌 {decimal_text(payload.get('change_percent_24h'), 2)}%",
                 symbol=symbol,
                 throttle_ms=_TICKER_LOG_MS,
             )
@@ -801,6 +911,9 @@ class MarketPage(BasePage):
         if str(data.get("symbol", "")) != self._selected:
             return
         if str(data.get("timeframe", "")) != _HTX_PERIODS.get(self._timeframe):
+            return
+        # 非 UTC+8 模式下日线由 1h 重采样生成，HTX 原生 1d 推送桶边界不同，避免错位新开桶。
+        if self._timeframe == "1d" and self.context.kline_session_mode != "utc_8":
             return
         self.chart.update_last_bar(data)
         self._merge_kline(data)

@@ -1731,12 +1731,22 @@ def create_app(
         tray_notify = values.get("ui.tray_notify", "true").lower()
         collapsed = values.get("ui.sidebar_collapsed", "false").lower()
         market_collapsed = values.get("ui.market_side_collapsed", "false").lower()
+        from astra_trade.libs.market.kline_session import normalize_kline_session_mode
+
+        kline_session_mode = normalize_kline_session_mode(
+            values.get("market.kline_session_mode", "utc_8")
+        ).value
+        if "market.kline_session_mode" not in values:
+            saved_mode = await repository.get("market.kline_session_mode")
+            if saved_mode:
+                kline_session_mode = normalize_kline_session_mode(saved_mode).value
         return {
             "theme": values.get("ui.theme", "light"),
             "close_action": values.get("ui.close_action", "background"),
             "close_prompt": prompt not in {"false", "0", "no"},
             "tray_notify": tray_notify not in {"false", "0", "no"},
             "depth_color": values.get("ui.depth_color", "cn"),
+            "kline_session_mode": kline_session_mode,
             "sidebar_collapsed": collapsed not in {"false", "0", "no"},
             "market_side_collapsed": market_collapsed not in {"false", "0", "no"},
         }
@@ -1794,6 +1804,32 @@ def create_app(
                 "true" if tray_notify else "false",
                 description="AstraTrade show tray minimize notification",
             )
+        if "kline_session_mode" in body:
+            from astra_trade.libs.market.kline_session import KlineSessionMode
+
+            raw_mode = str(body["kline_session_mode"]).strip().lower()
+            valid_modes = {item.value for item in KlineSessionMode}
+            if raw_mode not in valid_modes:
+                raise HTTPException(
+                    status_code=400,
+                    detail="kline_session_mode 必须是 rolling_24h、utc_0 或 utc_8",
+                )
+            await repository.set(
+                "market.kline_session_mode",
+                raw_mode,
+                description="AstraTrade kline session & change% baseline mode",
+            )
+            from contextlib import suppress
+
+            with suppress(Exception):
+                await _forward(
+                    worker,
+                    "POST",
+                    "/api/market/session-mode",
+                    json={"kline_session_mode": raw_mode},
+                )
+            with suppress(Exception):
+                await _forward(agent, "POST", "/api/scanner/reset-cache")
         if "sidebar_collapsed" in body:
             raw_collapsed = body["sidebar_collapsed"]
             collapsed = (

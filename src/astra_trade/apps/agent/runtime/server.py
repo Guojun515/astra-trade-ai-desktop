@@ -248,6 +248,14 @@ def create_agent_app(runtime: AgentRuntime, token: str) -> FastAPI:
             account_id=account_id,
         )
 
+    @app.post("/api/scanner/reset-cache", dependencies=[Depends(require_token)])
+    async def reset_scanner_cache() -> dict[str, Any]:
+        """清空机会扫描器的多周期 K 线内存缓存（切换 K 线时区基准后调用）。"""
+        scanner = getattr(runtime, "scanner", None)
+        if scanner is not None and hasattr(scanner, "_frame_cache"):
+            scanner._frame_cache.clear()
+        return {"ok": True}
+
     return app
 
 

@@ -972,6 +972,82 @@ def create_worker_app(
         """工具调用记录（只读）。"""
         return await runtime.agent_repository.list_tool_calls(limit=limit)
 
+    day_open_cache: dict[tuple[str, str, int], Decimal] = {}
+
+    def _current_session_mode() -> str:
+        from astra_trade.libs.market.kline_session import normalize_kline_session_mode
+
+        return normalize_kline_session_mode(getattr(runtime, "kline_session_mode", "utc_8")).value
+
+    async def _resolve_day_open(
+        symbol: str,
+        *,
+        mode: str,
+        account: str | None = None,
+    ) -> Decimal | None:
+        from astra_trade.libs.market.kline_session import (
+            day_bucket_open_ms,
+            session_offset_ms,
+        )
+
+        if mode == "rolling_24h":
+            return None
+        offset_ms = session_offset_ms(mode)
+        bucket_ms = day_bucket_open_ms(utc_now_ms(), offset_ms)
+        cache_key = (symbol.upper(), mode, bucket_ms)
+        if cache_key in day_open_cache:
+            return day_open_cache[cache_key]
+        tools = tools_for(account)
+        try:
+            res = await tools.call("get_kline", {"symbol": symbol, "timeframe": "1d", "limit": 3})
+            items = res.get("items") if isinstance(res, dict) else []
+            for bar in reversed(list(items or [])):
+                if not isinstance(bar, dict):
+                    continue
+                if int(bar.get("open_time_ms") or 0) == bucket_ms and bar.get("open") is not None:
+                    val = Decimal(str(bar["open"]))
+                    day_open_cache[cache_key] = val
+                    return val
+        except Exception:
+            return None
+        return None
+
+    async def _apply_session_change(
+        symbol: str,
+        ticker: dict[str, Any],
+        *,
+        account: str | None = None,
+    ) -> dict[str, Any]:
+        from astra_trade.libs.market.kline_session import compute_session_change_pct
+
+        mode = _current_session_mode()
+        if mode == "rolling_24h":
+            return ticker
+        day_open = await _resolve_day_open(symbol, mode=mode, account=account)
+        updated = dict(ticker)
+        if day_open is not None:
+            updated["day_open"] = str(day_open)
+            pct = compute_session_change_pct(
+                updated.get("last_price"),
+                mode=mode,
+                ticker_change_24h=updated.get("change_percent_24h"),
+                day_open=day_open,
+            )
+            if pct is not None:
+                updated["change_percent_24h"] = pct
+        return updated
+
+    @app.post("/api/market/session-mode", dependencies=[Depends(require_token)])
+    async def set_market_session_mode(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
+        """更新 Worker 的 K 线与涨跌幅基准模式并清空相关缓存。"""
+        from astra_trade.libs.market.kline_session import normalize_kline_session_mode
+
+        mode = normalize_kline_session_mode(body.get("kline_session_mode")).value
+        runtime.kline_session_mode = mode  # type: ignore[attr-defined]
+        market_cache.clear()
+        day_open_cache.clear()
+        return {"ok": True, "kline_session_mode": mode}
+
     @app.get("/api/market/tickers", dependencies=[Depends(require_token)])
     async def market_tickers(
         symbols: str = Query(default=""),
@@ -1011,6 +1087,15 @@ def create_worker_app(
                     raise HTTPException(status_code=502, detail=f"行情获取失败: {exc}") from exc
                 loaded = {}
             snapshot.update({code: loaded[code] for code in missing if code in loaded})
+        mode = _current_session_mode()
+        if mode != "rolling_24h" and snapshot:
+            enriched = await asyncio.gather(
+                *(
+                    _apply_session_change(code, data, account=account)
+                    for code, data in snapshot.items()
+                )
+            )
+            snapshot = {code: item for code, item in zip(snapshot.keys(), enriched, strict=True)}
         return {"tickers": snapshot}
 
     @app.get("/api/market/derivatives", dependencies=[Depends(require_token)])
@@ -1054,6 +1139,7 @@ def create_worker_app(
         """行情与 K 线，供 UI 图表使用；按 account 指定的账户取数。"""
         tools = tools_for(account)
         scope = account or "primary"
+        mode = _current_session_mode()
         try:
             # 行情与 K 线互不依赖，并行拉取；两者都走 TTL 缓存，
             # 避免 UI 定时刷新把同一份数据反复打到交易所。
@@ -1064,7 +1150,7 @@ def create_worker_app(
                     _TICKER_TTL_SECONDS,
                 ),
                 market_cache.get_or_load(
-                    f"kline:{scope}:{symbol}:{timeframe}:{limit}",
+                    f"kline:{scope}:{symbol}:{timeframe}:{limit}:{mode}",
                     lambda: tools.call(
                         "get_kline",
                         {"symbol": symbol, "timeframe": timeframe, "limit": limit},
@@ -1072,6 +1158,7 @@ def create_worker_app(
                     _KLINE_TTL_SECONDS.get(timeframe, _DEFAULT_KLINE_TTL_SECONDS),
                 ),
             )
+            ticker = await _apply_session_change(symbol, dict(ticker), account=account)
         except Exception as exc:
             raise HTTPException(status_code=502, detail=f"行情获取失败: {exc}") from exc
         return {"ticker": ticker, "klines": klines.get("items", [])}

@@ -6,7 +6,7 @@ Agent 只能通过这里访问行情、账户、策略与交易；所有交易�
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 from decimal import ROUND_DOWN, Decimal
 from typing import Any
@@ -38,6 +38,13 @@ from astra_trade.libs.domain.trading import (
     OrderType,
     PositionSide,
     PositionSnapshot,
+)
+from astra_trade.libs.market.kline_session import (
+    DEFAULT_KLINE_SESSION_MODE,
+    KlineSessionMode,
+    normalize_kline_session_mode,
+    resample_daily_from_1h,
+    session_offset_ms,
 )
 from astra_trade.libs.storage.repositories.derivative import DerivativeRepository
 from astra_trade.libs.storage.repositories.leverage import LeverageRepository
@@ -146,6 +153,7 @@ class WorkerToolBackend:
         derivative_repository: DerivativeRepository | None = None,
         exchange_id: int = 0,
         account_id: int = 0,
+        kline_session_provider: Callable[[], str] | None = None,
     ) -> None:
         """绑定 Worker 内部服务。
 
@@ -160,6 +168,7 @@ class WorkerToolBackend:
             derivative_repository: 衍生品情绪指标仓储。
             exchange_id: 新建策略归属的交易所 ID，用于账户隔离。
             account_id: 新建策略归属的账户 ID；仓储按账户过滤时缺了它就查不到。
+            kline_session_provider: 可选，返回当前 K 线时区与涨跌幅基准模式。
         """
         self._market = market
         self._trading = trading
@@ -171,6 +180,7 @@ class WorkerToolBackend:
         self._derivative_repository = derivative_repository
         self._exchange_id = exchange_id
         self._account_id = account_id
+        self._kline_session_provider = kline_session_provider
 
     async def _leverage_rate(self, symbol: str, fallback: int) -> int:
         """读取账户-合约杠杆；未配置时回退调用方给的属性值。"""
@@ -203,11 +213,25 @@ class WorkerToolBackend:
         )
 
     async def get_kline(self, symbol: str, timeframe: str, limit: int) -> list[dict[str, Any]]:
-        """获取 K 线。"""
-        if hasattr(self._market, "klines"):
-            items = await self._market.klines(symbol, timeframe, limit)
-            return [dict(item) for item in items]
-        return []
+        """获取 K 线；当请求日线且为非 UTC+8 模式时，从 1h 零未来函数重采样聚合。"""
+        if not hasattr(self._market, "klines"):
+            return []
+        tf_norm = str(timeframe or "").strip().lower()
+        mode = normalize_kline_session_mode(
+            self._kline_session_provider()
+            if self._kline_session_provider is not None
+            else DEFAULT_KLINE_SESSION_MODE
+        )
+        if tf_norm in {"1d", "1day"} and mode is not KlineSessionMode.UTC_8:
+            hourly_limit = min(max(int(limit) * 24 + 24, 48), 2000)
+            hourly = await self._market.klines(symbol, "1h", hourly_limit)
+            resampled = resample_daily_from_1h(
+                [dict(item) for item in hourly],
+                offset_ms=session_offset_ms(mode),
+            )
+            return resampled[-int(limit) :]
+        items = await self._market.klines(symbol, timeframe, limit)
+        return [dict(item) for item in items]
 
     async def get_account_info(self) -> dict[str, Any]:
         """获取账户快照。"""

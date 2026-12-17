@@ -68,6 +68,7 @@ def create_main_window(context: DesktopContext | None = None) -> Any:
         ui.tray_notify = parsed["tray_notify"]
         # 盘口配色走广播：已构建的行情页会立即按新方案重绘。
         ui.set_depth_color(parsed["depth_color"])
+        ui.set_kline_session_mode(parsed["kline_session_mode"])
         # 导航栏收起状态同样持久化，启动时直接恢复且不回写。
         if sidebar is not None:
             sidebar.set_collapsed(parsed["sidebar_collapsed"])

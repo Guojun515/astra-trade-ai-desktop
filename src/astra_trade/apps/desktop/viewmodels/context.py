@@ -41,8 +41,13 @@ class DesktopContext:
     tray_notify: bool = True
     # 盘口配色方案：``cn`` 为 A股习惯（买红卖绿），``intl`` 为交易所习惯（卖红买绿）。
     depth_color: str = "cn"
+    # 涨跌幅与 K 线基准：``rolling_24h`` / ``utc_0`` / ``utc_8``。
+    kline_session_mode: str = "utc_8"
     _tasks: set[Any] = field(default_factory=set, init=False, repr=False)
     _depth_listeners: list[Callable[[str], None]] = field(
+        default_factory=list, init=False, repr=False
+    )
+    _kline_session_listeners: list[Callable[[str], None]] = field(
         default_factory=list, init=False, repr=False
     )
 
@@ -189,6 +194,22 @@ class DesktopContext:
         task.failed.connect(failure)
         task.start()
 
+    def add_kline_session_listener(self, callback: Callable[[str], None]) -> None:
+        """注册 K 线与涨跌幅基准变更监听。"""
+        if callback not in self._kline_session_listeners:
+            self._kline_session_listeners.append(callback)
+
+    def set_kline_session_mode(self, mode: str) -> None:
+        """更新 K 线与涨跌幅基准模式并通知已订阅页面立即刷新。"""
+        from astra_trade.libs.market.kline_session import normalize_kline_session_mode
+
+        normalized = normalize_kline_session_mode(mode).value
+        if self.kline_session_mode == normalized:
+            return
+        self.kline_session_mode = normalized
+        for callback in list(self._kline_session_listeners):
+            callback(normalized)
+
     def close(self) -> None:
         """停止后台任务，避免 Qt 退出后仍有信号回调。"""
         for task in list(self._tasks):
@@ -250,12 +271,16 @@ def parse_ui_settings(payload: Any) -> dict[str, Any]:
         market_collapsed = market_raw.lower() not in {"false", "0", "no"}
     else:
         market_collapsed = bool(market_raw)
+    from astra_trade.libs.market.kline_session import normalize_kline_session_mode
+
+    kline_session_mode = normalize_kline_session_mode(data.get("kline_session_mode", "utc_8")).value
     return {
         "theme": theme,
         "close_action": action,
         "close_prompt": prompt,
         "tray_notify": tray_notify,
         "depth_color": depth_color,
+        "kline_session_mode": kline_session_mode,
         "sidebar_collapsed": collapsed,
         "market_side_collapsed": market_collapsed,
     }

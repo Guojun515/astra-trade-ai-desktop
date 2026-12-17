@@ -157,6 +157,14 @@ class SettingsPage(BasePage):
         depth_index = self.depth_color.findData(context.depth_color)
         self.depth_color.setCurrentIndex(max(depth_index, 0))
         self.depth_color.currentIndexChanged.connect(self.change_depth_color)
+        self.kline_session = ComboBox(self.settings_panel)
+        from astra_trade.libs.market.kline_session import KLINE_SESSION_OPTIONS
+
+        for value, title, _short, _desc in KLINE_SESSION_OPTIONS:
+            self.kline_session.addItem(title, value)
+        ks_index = self.kline_session.findData(context.kline_session_mode)
+        self.kline_session.setCurrentIndex(max(ks_index, 0))
+        self.kline_session.currentIndexChanged.connect(self.change_kline_session)
         self.autostart = QCheckBox("Windows 开机自动启动后台", self.settings_panel)
         try:
             self.autostart.setChecked(autostart.is_autostart_enabled())
@@ -178,6 +186,7 @@ class SettingsPage(BasePage):
         for control in (
             self.theme,
             self.depth_color,
+            self.kline_session,
             self.autostart,
             self.close_prompt,
             self.tray_notify,
@@ -186,6 +195,7 @@ class SettingsPage(BasePage):
             _row_control(control)
         form.addRow("主题", self.theme)
         form.addRow("盘口配色", self.depth_color)
+        form.addRow("涨跌幅与 K 线基准", self.kline_session)
         form.addRow("开机自启", self.autostart)
         form.addRow("关闭窗口提醒", self.close_prompt)
         form.addRow("托盘气泡提示", self.tray_notify)
@@ -411,6 +421,18 @@ class SettingsPage(BasePage):
             "盘口配色已应用，但写入 SQLite 失败，请检查后台连接",
         )
 
+    def change_kline_session(self, index: int) -> None:
+        """切换涨跌幅与 K 线开盘时间基准并广播给行情中心与后台扫盘引擎。"""
+        if self._syncing:
+            return
+        mode = str(self.kline_session.itemData(index) or "utc_8")
+        self.context.set_kline_session_mode(mode)
+        self._persist_ui_settings(
+            {"kline_session_mode": mode},
+            f"K 线与涨跌幅基准已切换：{self.kline_session.currentText()}",
+            "基准已切换，但写入 SQLite 失败，请检查后台连接",
+        )
+
     def toggle_autostart(self, checked: bool) -> None:
         """按勾选状态启停 Windows 开机自启。"""
         try:
@@ -550,6 +572,9 @@ class SettingsPage(BasePage):
                 self.depth_color.setCurrentIndex(
                     max(self.depth_color.findData(parsed["depth_color"]), 0)
                 )
+                self.kline_session.setCurrentIndex(
+                    max(self.kline_session.findData(parsed["kline_session_mode"]), 0)
+                )
                 self.close_prompt.setChecked(parsed["close_prompt"])
                 self.tray_notify.setChecked(parsed["tray_notify"])
                 self.close_action.setCurrentText(
@@ -560,6 +585,7 @@ class SettingsPage(BasePage):
                 self.context.close_prompt = parsed["close_prompt"]
                 self.context.tray_notify = parsed["tray_notify"]
                 self.context.set_depth_color(parsed["depth_color"])
+                self.context.set_kline_session_mode(parsed["kline_session_mode"])
         finally:
             self._syncing = False
         if system:
