@@ -203,6 +203,53 @@ class SignalRepository:
             await session.commit()
             return int(getattr(result, "rowcount", 0) or 0) > 0
 
+    async def expire_stale_candidates(
+        self,
+        *,
+        now_ms: int | None = None,
+        reject_code: str = "REVIEW_TIMEOUT",
+    ) -> int:
+        """将已超过 ``valid_until_ms`` 仍停留在 ``candidate`` 的信号自动标记为 ``expired``。"""
+        ts = now_ms if now_ms is not None else utc_now_ms()
+        stmt = (
+            update(MarketSignal)
+            .where(
+                MarketSignal.status == "candidate",
+                MarketSignal.valid_until_ms > 0,
+                MarketSignal.valid_until_ms <= ts,
+            )
+            .values(
+                status="expired",
+                reject_code=reject_code,
+                updated_at_ms=ts,
+            )
+        )
+        async with self._session_factory() as session:
+            result = await session.execute(stmt)
+            await session.commit()
+            return int(getattr(result, "rowcount", 0) or 0)
+
+    async def list_pending_candidates(
+        self,
+        *,
+        now_ms: int | None = None,
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        """查询仍在有效期内的 ``candidate`` 信号，供进程重启后重新入队复核。"""
+        ts = now_ms if now_ms is not None else utc_now_ms()
+        stmt = (
+            select(MarketSignal)
+            .where(
+                MarketSignal.status == "candidate",
+                (MarketSignal.valid_until_ms == 0) | (MarketSignal.valid_until_ms > ts),
+            )
+            .order_by(MarketSignal.created_at_ms)
+            .limit(limit)
+        )
+        async with self._session_factory() as session:
+            rows = list(await session.scalars(stmt))
+            return [_signal_to_dict(row) for row in rows]
+
     async def list_signals(
         self,
         *,

@@ -232,3 +232,130 @@ def test_next_bar_close_ms_does_not_skip_on_early_wakeup() -> None:
     # 过了触发点后，才返回下一周期的触发点。
     after_ts = boundary + delay + 10
     assert next_bar_close_ms(after_ts, step, delay) == boundary + step + delay
+
+
+async def test_expire_stale_candidates_and_pending_reload(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """已过有效期的 candidate 自动标记 expired；仍在有效期内的保留供重启补复核。"""
+    repo = SignalRepository(session_factory)
+    t_now = 1_700_000_000_000
+    await repo.create_signal(
+        {
+            "signal_id": "sig_expired_cand",
+            "dedup_key": "BTC-USDT:trend_pullback:long:1",
+            "symbol": "BTC-USDT",
+            "setup_type": "trend_pullback",
+            "direction": "long",
+            "regime": "TREND_UP",
+            "score": 80,
+            "entry_low": "99",
+            "entry_high": "101",
+            "suggested_entry": "100",
+            "stop_price": "98",
+            "target1": "106",
+            "rr_t1": "2.8",
+            "status": "candidate",
+            "created_at_ms": t_now - 7_200_000,
+            "valid_until_ms": t_now - 1_000,
+        }
+    )
+    await repo.create_signal(
+        {
+            "signal_id": "sig_active_cand",
+            "dedup_key": "ETH-USDT:trend_pullback:long:2",
+            "symbol": "ETH-USDT",
+            "setup_type": "trend_pullback",
+            "direction": "long",
+            "regime": "TREND_UP",
+            "score": 82,
+            "entry_low": "1990",
+            "entry_high": "2010",
+            "suggested_entry": "2000",
+            "stop_price": "1960",
+            "target1": "2100",
+            "rr_t1": "2.4",
+            "status": "candidate",
+            "created_at_ms": t_now - 600_000,
+            "valid_until_ms": t_now + 3_000_000,
+        }
+    )
+
+    expired_count = await repo.expire_stale_candidates(now_ms=t_now)
+    assert expired_count == 1
+    expired_row = await repo.get_signal("sig_expired_cand")
+    assert expired_row is not None
+    assert expired_row["status"] == "expired"
+    assert expired_row["reject_code"] == "REVIEW_TIMEOUT"
+
+    pending = await repo.list_pending_candidates(now_ms=t_now)
+    assert [item["signal_id"] for item in pending] == ["sig_active_cand"]
+
+
+async def test_agent_service_marks_candidate_expired_when_review_fails(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """setup_candidate 复核阶段若 LLM/工作流异常，应将候选信号收口为 expired。"""
+    agent_repo = AgentRepository(session_factory)
+    signal_repo = SignalRepository(session_factory)
+    await signal_repo.update_setup_config({"mode": "live", "scan_profile": "intraday"})
+    await signal_repo.create_signal(
+        {
+            "signal_id": "sig_fail_cand",
+            "dedup_key": "DOGE-USDT:trend_pullback:short:1",
+            "symbol": "DOGE-USDT",
+            "setup_type": "trend_pullback",
+            "direction": "short",
+            "regime": "TREND_DOWN",
+            "score": 90,
+            "entry_low": "0.10",
+            "entry_high": "0.11",
+            "suggested_entry": "0.105",
+            "stop_price": "0.112",
+            "target1": "0.090",
+            "rr_t1": "2.1",
+            "status": "candidate",
+            "created_at_ms": 1_700_000_000_000,
+            "valid_until_ms": 1_700_003_600_000,
+        }
+    )
+
+    class _Backend:
+        async def get_market_data(self, symbol: str) -> dict[str, Any]:
+            return {"symbol": symbol, "last_price": "0.105"}
+
+        async def get_position(self, symbol: str | None = None) -> list[dict[str, Any]]:
+            return []
+
+        async def get_account_info(self) -> dict[str, Any]:
+            return {"available": "500", "equity": "500", "currency": "USDT"}
+
+        async def get_strategies(self) -> list[dict[str, Any]]:
+            return []
+
+        async def get_risk_config(self) -> dict[str, Any]:
+            return {"enable_trading": True, "max_position_amount": "500"}
+
+    class _FailingWorkflow:
+        async def run(self, context: AgentContext) -> WorkflowResult:
+            raise RuntimeError("LLM 401 no_credential")
+
+    service = AgentService(
+        agent_repo,
+        _Backend(),  # type: ignore[arg-type]
+        _FailingWorkflow(),  # type: ignore[arg-type]
+        signal_repository=signal_repo,
+    )
+    res = await service.run_cycle(
+        ["DOGE-USDT"],
+        trigger={
+            "reason": "setup_candidate",
+            "symbols": ["DOGE-USDT"],
+            "signal_id": "sig_fail_cand",
+        },
+    )
+    assert res.status == "failed"
+    updated = await signal_repo.get_signal("sig_fail_cand")
+    assert updated is not None
+    assert updated["status"] == "expired"
+    assert updated["reject_code"] == "AGENT_REVIEW_FAILED"

@@ -97,6 +97,8 @@ class BarCloseScheduler:
     async def run_due_scan(self, *, now_ms: int | None = None) -> list[ScanSymbolResult]:
         """检查并扫描当前时刻所有已收盘的币种，必要时投递候选到 Agent 队列。"""
         ts = now_ms if now_ms is not None else utc_now_ms()
+        with suppress(Exception):
+            await self._repo.expire_stale_candidates(now_ms=ts)
         symbols = [str(s).strip().upper() for s in self._symbols_provider() if str(s).strip()]
         if not symbols:
             return []
@@ -182,6 +184,8 @@ class BarCloseScheduler:
     ) -> list[ScanSymbolResult]:
         """立即手动扫描指定（或全部关注）币种，不等待下一个 K 线收盘边界。"""
         ts = now_ms if now_ms is not None else utc_now_ms()
+        with suppress(Exception):
+            await self._repo.expire_stale_candidates(now_ms=ts)
         raw_symbols = symbols if symbols is not None else self._symbols_provider()
         targets = [str(s).strip().upper() for s in raw_symbols if str(s).strip()]
         if not targets:

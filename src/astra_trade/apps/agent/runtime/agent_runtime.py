@@ -34,9 +34,6 @@ from astra_trade.libs.llm.factory import UnsupportedProviderError, create_llm_cl
 from astra_trade.libs.llm.models import AIModelConfig, AIProviderConfig
 from astra_trade.libs.llm.router import LlmRouter, TaskRoute
 from astra_trade.libs.llm.tasks import (
-    TASK_MARKET_ANALYSIS,
-    TASK_STRATEGY_DECISION,
-    TASK_TOOL_CALL,
     get_ai_task_codes,
 )
 from astra_trade.libs.prompts import PromptComposer, PromptRegistry
@@ -106,18 +103,53 @@ class AgentRuntime:
         self._stop_event.clear()
         if self.bar_scheduler is not None:
             self.bar_scheduler.start()
+        await self._requeue_active_candidates()
         self._task = asyncio.create_task(self._loop())
 
     async def _reconcile_stale_executions(self) -> None:
-        """启动对账：上次进程退出遗留的 running 僵尸运行统一标记为 failed。"""
+        """启动对账：上次进程退出遗留的僵尸运行与已过期未复核信号统一收口。"""
         try:
             stale = await self.repository.fail_stale_executions(error="服务重启，上次运行未完成")
         except Exception as exc:
             # 对账失败不阻塞启动，只影响历史记录展示的整洁性。
             logger.warning("agent.stale_execution_reconcile_failed", error=str(exc))
+        else:
+            if stale:
+                logger.info("agent.stale_executions_reconciled", count=stale)
+        try:
+            expired = await self.signal_repository.expire_stale_candidates()
+        except Exception as exc:
+            logger.warning("agent.stale_candidates_reconcile_failed", error=str(exc))
+        else:
+            if expired:
+                logger.info("agent.stale_candidates_expired", count=expired)
+
+    async def _requeue_active_candidates(self) -> None:
+        """重启后若仍有在有效期内的 candidate 信号，重新投递进复核队列。"""
+        try:
+            pending = await self.signal_repository.list_pending_candidates()
+        except Exception as exc:
+            logger.warning("agent.pending_candidates_reload_failed", error=str(exc))
             return
-        if stale:
-            logger.info("agent.stale_executions_reconciled", count=stale)
+        for item in pending:
+            sym = str(item.get("symbol") or "").strip().upper()
+            sid = str(item.get("signal_id") or "").strip()
+            if not sym or not sid:
+                continue
+            self.submit_trigger(
+                AnalysisRequest(
+                    reason="setup_candidate",
+                    symbols=(sym,),
+                    priority=1,
+                    payload={
+                        "signal_id": sid,
+                        "setup_type": item.get("setup_type"),
+                        "direction": item.get("direction"),
+                        "regime": item.get("regime"),
+                        "score": item.get("score"),
+                    },
+                )
+            )
 
     async def stop(self) -> None:
         """停止周期任务与周期收盘扫描调度器。"""

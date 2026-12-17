@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Awaitable, Callable, Mapping
+from contextlib import suppress
 from decimal import Decimal
 from typing import Any
 
@@ -405,6 +406,22 @@ class AgentService(ContextBuilderMixin, DecisionExecutorMixin, ReverseProbeMixin
             await self._repository.finish_execution(
                 execution_id, status="failed", error=str(exc), model=called_model
             )
+            # 候选机会复核失败时不能让信号永远停留在 candidate（待复核）。
+            if (
+                trigger is not None
+                and str(trigger.get("reason") or "") == "setup_candidate"
+                and self._signal_repository is not None
+            ):
+                failed_sig_id = str(trigger.get("signal_id") or "").strip()
+                if failed_sig_id:
+                    with suppress(Exception):
+                        await self._signal_repository.transition_status(
+                            failed_sig_id,
+                            new_status="expired",
+                            expected_statuses=["candidate"],
+                            reject_code="AGENT_REVIEW_FAILED",
+                            execution_id=execution_id,
+                        )
             if self._on_call is not None:
                 await self._on_call(
                     {
