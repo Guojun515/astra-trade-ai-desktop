@@ -3,7 +3,7 @@
 行为：
 - 关闭主窗口时隐藏到托盘，后台进程继续运行；
 - 托盘菜单提供“显示主窗口”和“退出”；
-- 双击托盘图标恢复主窗口。
+- 单击（或双击）托盘图标恢复主窗口。
 """
 
 from __future__ import annotations
@@ -47,7 +47,13 @@ def install_tray(window: Any) -> Any | None:
     tray.setToolTip("AstraTrade AI")
     tray.activated.connect(
         lambda reason: (
-            _show_window(window) if reason == QSystemTrayIcon.ActivationReason.DoubleClick else None
+            _show_window(window)
+            if reason
+            in {
+                QSystemTrayIcon.ActivationReason.Trigger,
+                QSystemTrayIcon.ActivationReason.DoubleClick,
+            }
+            else None
         )
     )
     tray.show()
