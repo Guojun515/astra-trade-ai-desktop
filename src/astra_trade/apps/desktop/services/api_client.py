@@ -424,14 +424,14 @@ class SupervisorApiClient:
             params["symbol"] = symbol
         if action:
             params["action"] = action
-        return _as_list(self._get_json("/api/agent/decisions", params=params or None))
+        return _as_list(self._get_json("/api/agent/decisions", **params))
 
     def agent_executions(self, *, limit: int | None = None) -> list[dict[str, Any]]:
         """Agent 运行记录（含失败轮次，用于决策流展示）。"""
         params: dict[str, Any] = {}
         if limit is not None:
             params["limit"] = limit
-        return _as_list(self._get_json("/api/agent/executions", params=params or None))
+        return _as_list(self._get_json("/api/agent/executions", **params))
 
     def agent_tool_calls(
         self,
@@ -448,7 +448,7 @@ class SupervisorApiClient:
             if not cleaned:
                 return []
             params["execution_ids"] = ",".join(cleaned)
-        return _as_list(self._get_json("/api/agent/tool-calls", params=params or None))
+        return _as_list(self._get_json("/api/agent/tool-calls", **params))
 
     def run_agent(self) -> dict[str, Any]:
         """手动触发 Agent。
