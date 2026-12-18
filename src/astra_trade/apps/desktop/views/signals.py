@@ -246,6 +246,9 @@ class SignalsPage(BasePage):
         self._visible_limit = _SIGNAL_PAGE_SIZE
         self._render_signature: str | None = None
         self._initial_scroll_done = False
+        self._suppress_auto_load_more = False
+        self._has_more_signals = False
+        self._pending_signals: list[dict[str, Any]] | None = None
 
         # 页头操作区（与策略管理页面一致）。
         self.mode_badge = StatusBadge("引擎加载中…", "neutral", self, dot=True)
@@ -360,7 +363,18 @@ class SignalsPage(BasePage):
         scroll.setWidget(list_content)
         self._list_content = list_content
         self._scroll_area = scroll
+        scroll_bar = scroll.verticalScrollBar()
+        if scroll_bar is not None:
+            scroll_bar.valueChanged.connect(self._on_scroll_value_changed)
         self.panel.add_widget(scroll, 1)
+
+        self.new_signals_button = QPushButton("", self.panel)
+        self.new_signals_button.setObjectName("ToolPill")
+        self.new_signals_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.new_signals_button.hide()
+        self.new_signals_button.clicked.connect(self._apply_pending_signals)
+        self.panel.add_widget(self.new_signals_button)
+
         self.content.addWidget(self.panel, 1)
 
     def _refresh_with_loading(self) -> None:
@@ -386,13 +400,29 @@ class SignalsPage(BasePage):
         self._apply_config_summary(data.get("config") or {})
         self._apply_perf(data.get("perf") or {})
         raw_signals = data.get("signals")
-        old_ids = {str(item.get("signal_id") or "") for item in self._all_signals}
-        self._all_signals = (
+        incoming_signals = (
             [item for item in raw_signals if isinstance(item, dict)]
             if isinstance(raw_signals, list)
             else []
         )
-        new_ids = {str(item.get("signal_id") or "") for item in self._all_signals}
+        old_ids = {str(item.get("signal_id") or "") for item in self._all_signals}
+        new_ids = {str(item.get("signal_id") or "") for item in incoming_signals}
+        new_count = len([sid for sid in (new_ids - old_ids) if sid])
+
+        bar = self._scroll_area.verticalScrollBar() if shiboken6.isValid(self._scroll_area) else None
+        is_browsing_history = (
+            bar is not None and bar.maximum() > 0 and bar.value() < bar.maximum() - 40
+        ) or self._visible_limit > _SIGNAL_PAGE_SIZE
+        if is_browsing_history and self._all_signals:
+            if new_count > 0:
+                self._pending_signals = incoming_signals
+                self.new_signals_button.setText(f"↓ 新增 {new_count} 条信号 · 点击查看最新")
+                self.new_signals_button.show()
+            return
+
+        self._pending_signals = None
+        self.new_signals_button.hide()
+        self._all_signals = incoming_signals
         has_new_signal = bool(new_ids - old_ids)
         self._render_cards(scroll_to_bottom=(not self._initial_scroll_done) or has_new_signal)
 
@@ -457,8 +487,35 @@ class SignalsPage(BasePage):
         self._visible_limit = _SIGNAL_PAGE_SIZE
         self._render_cards(scroll_to_bottom=True)
 
+    def _apply_pending_signals(self) -> None:
+        """应用后台暂存的最新信号并回到底部最新一条。"""
+        pending = self._pending_signals
+        self._pending_signals = None
+        self.new_signals_button.hide()
+        if pending is None:
+            return
+        self._visible_limit = _SIGNAL_PAGE_SIZE
+        self._all_signals = pending
+        self._render_cards(scroll_to_bottom=True)
+
+    def _on_scroll_value_changed(self, value: int) -> None:
+        """向上滚动接近顶部时自动加载更早一批信号。"""
+        if self._suppress_auto_load_more:
+            return
+        bar = self._scroll_area.verticalScrollBar() if shiboken6.isValid(self._scroll_area) else None
+        if bar is None or bar.maximum() <= 0:
+            return
+        if (
+            value <= 60
+            and self._has_more_signals
+            and self._visible_limit < _MAX_RENDERED_SIGNALS
+        ):
+            self._load_more_signals()
+
     def _load_more_signals(self) -> None:
         """向上加载更早一批信号记录，单页最多保留 _MAX_RENDERED_SIGNALS 条。"""
+        if not self._has_more_signals or self._visible_limit >= _MAX_RENDERED_SIGNALS:
+            return
         bar = self._scroll_area.verticalScrollBar() if shiboken6.isValid(self._scroll_area) else None
         old_max = bar.maximum() if bar is not None else 0
         old_val = bar.value() if bar is not None else 0
@@ -471,13 +528,19 @@ class SignalsPage(BasePage):
                 nonlocal anchored
                 if anchored or not shiboken6.isValid(self._scroll_area):
                     return
+                self._rows_layout.activate()
+                self._list_layout.activate()
                 if hasattr(self, "_list_content") and shiboken6.isValid(self._list_content):
                     self._list_content.adjustSize()
                 new_max = bar.maximum()
                 if new_max <= prev_max:
                     return
                 anchored = True
-                bar.setValue(prev_val + (new_max - prev_max))
+                self._suppress_auto_load_more = True
+                try:
+                    bar.setValue(prev_val + (new_max - prev_max))
+                finally:
+                    self._suppress_auto_load_more = False
 
             def _on_range_changed(_min_v: int, _max_v: int) -> None:
                 _anchor_scroll()
@@ -619,6 +682,7 @@ class SignalsPage(BasePage):
         visible_limit = min(self._visible_limit, _MAX_RENDERED_SIGNALS)
         visible_items = filtered[-visible_limit:] if filtered else []
         has_more = len(filtered) > len(visible_items)
+        self._has_more_signals = has_more
         at_cap = has_more and len(visible_items) >= _MAX_RENDERED_SIGNALS
 
         signature = repr(
@@ -711,11 +775,17 @@ class SignalsPage(BasePage):
         """渲染完成后自动滚动到列表最底部，方便直接看到最新信号。"""
         if not shiboken6.isValid(self._scroll_area):
             return
+        self._rows_layout.activate()
+        self._list_layout.activate()
         if hasattr(self, "_list_content") and shiboken6.isValid(self._list_content):
             self._list_content.adjustSize()
         bar = self._scroll_area.verticalScrollBar()
         if bar is not None:
-            bar.setValue(bar.maximum())
+            self._suppress_auto_load_more = True
+            try:
+                bar.setValue(bar.maximum())
+            finally:
+                self._suppress_auto_load_more = False
 
     def _on_select_card(self, signal_id: str) -> None:
         self._selected_id = signal_id
