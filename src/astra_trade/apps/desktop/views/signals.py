@@ -6,7 +6,7 @@ from datetime import datetime
 from typing import Any
 
 import shiboken6
-from PySide6.QtCore import QSize, Qt
+from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtWidgets import (
     QDialog,
     QHBoxLayout,
@@ -281,7 +281,7 @@ class SignalsPage(BasePage):
         # 2. 主列表卡片：与策略管理页一致的 Panel + QScrollArea + 复合行卡片。
         self.panel = Panel(
             "信号流水",
-            "按时间倒序展示结构扫描记录，双击行或点「闸门详情」查看入场闸门逐项明细",
+            "按时间正序展示结构扫描记录（最新在最底部），双击行或点「闸门详情」查看入场闸门逐项明细",
             self,
             spacing=6,
             header_gap=8,
@@ -350,6 +350,7 @@ class SignalsPage(BasePage):
         self._list_layout.addWidget(self.empty_state)
         self._list_layout.addStretch(1)
         scroll.setWidget(list_content)
+        self._scroll_area = scroll
         self.panel.add_widget(scroll, 1)
         self.content.addWidget(self.panel, 1)
 
@@ -573,6 +574,7 @@ class SignalsPage(BasePage):
             return
         self.empty_state.hide()
 
+        filtered.sort(key=lambda item: int(item.get("created_at_ms") or 0))
         tokens = self.context.theme.tokens
         for item in filtered:
             sid = str(item.get("signal_id") or "")
@@ -588,6 +590,15 @@ class SignalsPage(BasePage):
             self._rows_layout.addWidget(card)
             if sid:
                 self._row_cards[sid] = card
+        QTimer.singleShot(0, self._scroll_to_bottom)
+
+    def _scroll_to_bottom(self) -> None:
+        """渲染完成后自动滚动到列表最底部，方便直接看到最新信号。"""
+        if not shiboken6.isValid(self._scroll_area):
+            return
+        bar = self._scroll_area.verticalScrollBar()
+        if bar is not None:
+            bar.setValue(bar.maximum())
 
     def _on_select_card(self, signal_id: str) -> None:
         self._selected_id = signal_id
