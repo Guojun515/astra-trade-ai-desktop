@@ -54,9 +54,9 @@ class Sidebar(QFrame):
 
     GROUPS: ClassVar[tuple[tuple[str, tuple[str, ...]], ...]] = (
         ("总览", ("dashboard", "market")),
-        ("交易", ("ai_agent", "signals", "strategy", "trading")),
+        ("交易", ("signals", "ai_agent", "strategy", "trading")),
         ("审计", ("trade_logs", "ai_logs")),
-        ("配置", ("risk", "exchange", "llm", "agent_config", "settings")),
+        ("配置", ("exchange", "llm", "agent_config", "risk", "settings")),
     )
     ICONS: ClassVar[dict[str, str]] = {
         "dashboard": "dashboard",
