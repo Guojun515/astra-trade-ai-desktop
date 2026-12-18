@@ -229,6 +229,53 @@ class SignalRepository:
             await session.commit()
             return int(getattr(result, "rowcount", 0) or 0)
 
+    async def close_signals_for_strategy(
+        self,
+        strategy_id: str,
+        *,
+        new_status: str = "closed",
+    ) -> int:
+        """策略停止或平仓后，将关联的在途信号同步迁移为 ``closed``（或 ``expired``）。"""
+        sid = str(strategy_id or "").strip()
+        if not sid:
+            return 0
+        now = utc_now_ms()
+        stmt = (
+            update(MarketSignal)
+            .where(
+                MarketSignal.strategy_id == sid,
+                MarketSignal.status.in_(["approved", "pending_entry", "filled"]),
+            )
+            .values(status=new_status, updated_at_ms=now)
+        )
+        async with self._session_factory() as session:
+            result = await session.execute(stmt)
+            await session.commit()
+            return int(getattr(result, "rowcount", 0) or 0)
+
+    async def reconcile_stopped_strategies(self) -> int:
+        """对账：将关联策略已停止/失效但仍停留在在途态的信号收口为 ``closed``。"""
+        from astra_trade.libs.storage.models.strategy import StrategyInfo
+
+        active_strategy_statuses = ("running", "starting", "pending_entry", "stopping", "paused")
+        stopped_subq = select(StrategyInfo.strategy_id).where(
+            StrategyInfo.status.not_in(active_strategy_statuses)
+        )
+        now = utc_now_ms()
+        stmt = (
+            update(MarketSignal)
+            .where(
+                MarketSignal.status.in_(["approved", "pending_entry", "filled"]),
+                MarketSignal.strategy_id.is_not(None),
+                MarketSignal.strategy_id.in_(stopped_subq),
+            )
+            .values(status="closed", updated_at_ms=now)
+        )
+        async with self._session_factory() as session:
+            result = await session.execute(stmt)
+            await session.commit()
+            return int(getattr(result, "rowcount", 0) or 0)
+
     async def list_pending_candidates(
         self,
         *,

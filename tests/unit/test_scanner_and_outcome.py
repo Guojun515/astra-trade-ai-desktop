@@ -359,3 +359,60 @@ async def test_agent_service_marks_candidate_expired_when_review_fails(
     assert updated is not None
     assert updated["status"] == "expired"
     assert updated["reject_code"] == "AGENT_REVIEW_FAILED"
+
+
+async def test_reconcile_stopped_strategies_closes_stuck_signals(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """关联策略已停止时，仍处于 pending_entry/filled 的信号应自动对账为 closed。"""
+    from astra_trade.libs.storage.models.strategy import StrategyInfo
+
+    repo = SignalRepository(session_factory)
+    now = 1_700_000_000_000
+    async with session_factory() as session:
+        session.add(
+            StrategyInfo(
+                strategy_id="str_stopped_1",
+                name="stopped-strat",
+                symbol="DOGE-USDT",
+                mode="DIRECT",
+                source="AGENT",
+                budget=500,
+                status="stopped",
+                created_at_ms=now,
+                updated_at_ms=now,
+            )
+        )
+        await session.commit()
+
+    await repo.create_signal(
+        {
+            "signal_id": "sig_stuck_pending",
+            "dedup_key": "DOGE-USDT:trend_pullback:short:999",
+            "symbol": "DOGE-USDT",
+            "setup_type": "trend_pullback",
+            "direction": "short",
+            "regime": "TREND_DOWN",
+            "score": 95,
+            "entry_low": "0.044",
+            "entry_high": "0.0442",
+            "suggested_entry": "0.0441",
+            "stop_price": "0.0445",
+            "target1": "0.0426",
+            "rr_t1": "3.4",
+            "status": "pending_entry",
+            "created_at_ms": now,
+            "valid_until_ms": now + 3_600_000,
+        }
+    )
+    await repo.transition_status(
+        "sig_stuck_pending",
+        new_status="pending_entry",
+        strategy_id="str_stopped_1",
+    )
+
+    closed_count = await repo.reconcile_stopped_strategies()
+    assert closed_count == 1
+    row = await repo.get_signal("sig_stuck_pending")
+    assert row is not None
+    assert row["status"] == "closed"

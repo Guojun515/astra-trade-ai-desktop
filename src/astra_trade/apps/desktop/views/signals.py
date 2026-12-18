@@ -302,6 +302,7 @@ class SignalsPage(BasePage):
         self.status_filter.addItem("LLM 否决 (vetoed)", "vetoed")
         self.status_filter.addItem("限价挂单中 (pending)", "pending_entry")
         self.status_filter.addItem("已成交 (filled)", "filled")
+        self.status_filter.addItem("已平仓 (closed)", "closed")
         self.status_filter.addItem("已过期/失效 (expired)", "expired")
         self.status_filter.currentIndexChanged.connect(self._on_status_changed)
 
