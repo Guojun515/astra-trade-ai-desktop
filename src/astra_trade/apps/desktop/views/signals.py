@@ -220,6 +220,10 @@ class ScanDetailDialog(QDialog):
         layout.addLayout(footer)
 
 
+_SIGNAL_PAGE_SIZE = 20
+_MAX_RENDERED_SIGNALS = 100
+
+
 class SignalsPage(BasePage):
     """纯记录与复盘视图：对齐策略管理页的汇总卡 + 复合行卡片列表布局。"""
 
@@ -238,6 +242,9 @@ class SignalsPage(BasePage):
         self._selected_id = ""
         self._status = ""
         self._query = ""
+        self._visible_limit = _SIGNAL_PAGE_SIZE
+        self._render_signature: str | None = None
+        self._initial_scroll_done = False
 
         # 页头操作区（与策略管理页面一致）。
         self.mode_badge = StatusBadge("引擎加载中…", "neutral", self, dot=True)
@@ -350,6 +357,7 @@ class SignalsPage(BasePage):
         self._list_layout.addWidget(self.empty_state)
         self._list_layout.addStretch(1)
         scroll.setWidget(list_content)
+        self._list_content = list_content
         self._scroll_area = scroll
         self.panel.add_widget(scroll, 1)
         self.content.addWidget(self.panel, 1)
@@ -366,7 +374,7 @@ class SignalsPage(BasePage):
         """后台并发拉取扫盘配置摘要、最近信号流水与 24h 归因统计。"""
         return {
             "config": client.setup_config(),
-            "signals": client.signals(limit=200),
+            "signals": client.signals(limit=_MAX_RENDERED_SIGNALS),
             "perf": client.signals_performance(horizon="24h"),
         }
 
@@ -377,12 +385,15 @@ class SignalsPage(BasePage):
         self._apply_config_summary(data.get("config") or {})
         self._apply_perf(data.get("perf") or {})
         raw_signals = data.get("signals")
+        old_ids = {str(item.get("signal_id") or "") for item in self._all_signals}
         self._all_signals = (
             [item for item in raw_signals if isinstance(item, dict)]
             if isinstance(raw_signals, list)
             else []
         )
-        self._render_cards()
+        new_ids = {str(item.get("signal_id") or "") for item in self._all_signals}
+        has_new_signal = bool(new_ids - old_ids)
+        self._render_cards(scroll_to_bottom=(not self._initial_scroll_done) or has_new_signal)
 
     def trigger_manual_scan(self) -> None:
         """手动立即触发一次确定性机会扫描并刷新列表。"""
@@ -437,11 +448,18 @@ class SignalsPage(BasePage):
 
     def _on_search_changed(self, text: str) -> None:
         self._query = text.strip().upper()
-        self._render_cards()
+        self._visible_limit = _SIGNAL_PAGE_SIZE
+        self._render_cards(scroll_to_bottom=True)
 
     def _on_status_changed(self) -> None:
         self._status = str(current_value(self.status_filter) or "")
-        self._render_cards()
+        self._visible_limit = _SIGNAL_PAGE_SIZE
+        self._render_cards(scroll_to_bottom=True)
+
+    def _load_more_signals(self) -> None:
+        """向上加载更早一批信号记录，单页最多保留 _MAX_RENDERED_SIGNALS 条。"""
+        self._visible_limit = min(_MAX_RENDERED_SIGNALS, self._visible_limit + _SIGNAL_PAGE_SIZE)
+        self._render_cards(scroll_to_bottom=False)
 
     def _apply_config_summary(self, cfg: dict[str, Any]) -> None:
         mode = str(cfg.get("mode") or "shadow").lower()
@@ -530,7 +548,7 @@ class SignalsPage(BasePage):
                 widget.deleteLater()
         self._row_cards.clear()
 
-    def _render_cards(self) -> None:
+    def _render_cards(self, *, scroll_to_bottom: bool = False) -> None:
         query = self._query
         status = self._status
         filtered = [
@@ -568,15 +586,75 @@ class SignalsPage(BasePage):
             f"通过/影子 {passed} · 闸门拦截 {rejected}",
         )
 
+        filtered.sort(key=lambda item: int(item.get("created_at_ms") or 0))
+        visible_limit = min(self._visible_limit, _MAX_RENDERED_SIGNALS)
+        visible_items = filtered[-visible_limit:] if filtered else []
+        has_more = len(filtered) > len(visible_items)
+        at_cap = has_more and len(visible_items) >= _MAX_RENDERED_SIGNALS
+
+        signature = repr(
+            (
+                status,
+                query,
+                self._selected_id,
+                len(filtered),
+                visible_limit,
+                [
+                    (
+                        str(item.get("signal_id") or ""),
+                        str(item.get("status") or ""),
+                        str(item.get("reject_code") or ""),
+                    )
+                    for item in visible_items
+                ],
+            )
+        )
+        if signature == self._render_signature:
+            if (scroll_to_bottom or not self._initial_scroll_done) and visible_items:
+                self._initial_scroll_done = True
+                self._schedule_scroll_to_bottom()
+            return
+        self._render_signature = signature
+
         self._clear_rows()
-        if not filtered:
+        if not visible_items:
             self.empty_state.show()
             return
         self.empty_state.hide()
 
-        filtered.sort(key=lambda item: int(item.get("created_at_ms") or 0))
+        # 顶部控制区：支持按页向上加载更早信号，并限制单页最大渲染条数防卡顿。
+        if has_more and not at_cap:
+            header_widget = QWidget(self._list_content)
+            header_row = QHBoxLayout(header_widget)
+            header_row.setContentsMargins(0, 2, 0, 4)
+            header_row.addStretch(1)
+            load_more_btn = QPushButton(
+                f"加载更早信号（还有 {len(filtered) - len(visible_items)} 条）",
+                header_widget,
+            )
+            load_more_btn.setObjectName("Ghost")
+            load_more_btn.setProperty("compact", "true")
+            load_more_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            load_more_btn.clicked.connect(self._load_more_signals)
+            header_row.addWidget(load_more_btn)
+            header_row.addStretch(1)
+            self._rows_layout.addWidget(header_widget)
+        elif at_cap:
+            cap_lbl = QLabel(
+                f"已达到单页展示上限（{_MAX_RENDERED_SIGNALS} 条），请使用搜索或状态筛选缩小范围",
+                self._list_content,
+            )
+            cap_lbl.setObjectName("FieldHint")
+            cap_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self._rows_layout.addWidget(cap_lbl)
+        elif self._visible_limit > _SIGNAL_PAGE_SIZE and len(filtered) > _SIGNAL_PAGE_SIZE:
+            end_lbl = QLabel("已加载全部更早匹配信号", self._list_content)
+            end_lbl.setObjectName("FieldHint")
+            end_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self._rows_layout.addWidget(end_lbl)
+
         tokens = self.context.theme.tokens
-        for item in filtered:
+        for item in visible_items:
             sid = str(item.get("signal_id") or "")
             card = SignalRowCard(item, tokens, self.panel)
             card.set_selected(sid == self._selected_id)
@@ -590,12 +668,22 @@ class SignalsPage(BasePage):
             self._rows_layout.addWidget(card)
             if sid:
                 self._row_cards[sid] = card
+
+        if scroll_to_bottom or not self._initial_scroll_done:
+            self._initial_scroll_done = True
+            self._schedule_scroll_to_bottom()
+
+    def _schedule_scroll_to_bottom(self) -> None:
+        """在布局计算完成后延迟把滚动条定位到最底部。"""
         QTimer.singleShot(0, self._scroll_to_bottom)
+        QTimer.singleShot(50, self._scroll_to_bottom)
 
     def _scroll_to_bottom(self) -> None:
         """渲染完成后自动滚动到列表最底部，方便直接看到最新信号。"""
         if not shiboken6.isValid(self._scroll_area):
             return
+        if hasattr(self, "_list_content") and shiboken6.isValid(self._list_content):
+            self._list_content.adjustSize()
         bar = self._scroll_area.verticalScrollBar()
         if bar is not None:
             bar.setValue(bar.maximum())
