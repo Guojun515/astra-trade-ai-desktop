@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 from datetime import datetime
 from typing import Any
 
@@ -458,8 +459,36 @@ class SignalsPage(BasePage):
 
     def _load_more_signals(self) -> None:
         """向上加载更早一批信号记录，单页最多保留 _MAX_RENDERED_SIGNALS 条。"""
+        bar = self._scroll_area.verticalScrollBar() if shiboken6.isValid(self._scroll_area) else None
+        old_max = bar.maximum() if bar is not None else 0
+        old_val = bar.value() if bar is not None else 0
         self._visible_limit = min(_MAX_RENDERED_SIGNALS, self._visible_limit + _SIGNAL_PAGE_SIZE)
         self._render_cards(scroll_to_bottom=False)
+        if bar is not None:
+            anchored = False
+
+            def _anchor_scroll(prev_val: int = old_val, prev_max: int = old_max) -> None:
+                nonlocal anchored
+                if anchored or not shiboken6.isValid(self._scroll_area):
+                    return
+                if hasattr(self, "_list_content") and shiboken6.isValid(self._list_content):
+                    self._list_content.adjustSize()
+                new_max = bar.maximum()
+                if new_max <= prev_max:
+                    return
+                anchored = True
+                bar.setValue(prev_val + (new_max - prev_max))
+
+            def _on_range_changed(_min_v: int, _max_v: int) -> None:
+                _anchor_scroll()
+                if anchored:
+                    with contextlib.suppress(RuntimeError, TypeError):
+                        bar.rangeChanged.disconnect(_on_range_changed)
+
+            bar.rangeChanged.connect(_on_range_changed)
+            QTimer.singleShot(0, _anchor_scroll)
+            QTimer.singleShot(40, _anchor_scroll)
+            QTimer.singleShot(120, _anchor_scroll)
 
     def _apply_config_summary(self, cfg: dict[str, Any]) -> None:
         mode = str(cfg.get("mode") or "shadow").lower()

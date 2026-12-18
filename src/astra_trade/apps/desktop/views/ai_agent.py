@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 from datetime import datetime, timedelta
 from html import escape
@@ -850,16 +851,34 @@ class AiAgentPage(BasePage):
             self._sync_filter_options()
             self._render_messages(force=True, scroll_to_bottom=False)
             if bar is not None:
+                anchored = False
 
                 def _anchor_scroll(prev_val: int = old_val, prev_max: int = old_max) -> None:
+                    nonlocal anchored
+                    if anchored:
+                        return
+                    self.message_layout.activate()
+                    self.message_container.adjustSize()
+                    new_max = bar.maximum()
+                    if new_max <= prev_max:
+                        return
+                    anchored = True
                     self._suppress_auto_load_more = True
                     try:
-                        delta = max(0, bar.maximum() - prev_max)
-                        bar.setValue(prev_val + delta)
+                        bar.setValue(prev_val + (new_max - prev_max))
                     finally:
                         self._suppress_auto_load_more = False
 
+                def _on_range_changed(_min_v: int, _max_v: int) -> None:
+                    _anchor_scroll()
+                    if anchored:
+                        with contextlib.suppress(RuntimeError, TypeError):
+                            bar.rangeChanged.disconnect(_on_range_changed)
+
+                bar.rangeChanged.connect(_on_range_changed)
                 QTimer.singleShot(0, _anchor_scroll)
+                QTimer.singleShot(40, _anchor_scroll)
+                QTimer.singleShot(120, _anchor_scroll)
 
         def _fail(message: str) -> None:
             if seq != self._load_more_seq:
