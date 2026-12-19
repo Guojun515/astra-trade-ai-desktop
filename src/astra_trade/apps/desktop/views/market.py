@@ -101,6 +101,8 @@ _SIDE_AUTO_COLLAPSE_WIDTH = (
 )
 # K 线页头第一行的横向间距，与 top 布局一致，用于计算是否需要隐藏标签。
 _HEADER_SPACING = 8
+# 页头换行阈值预留的呼吸空间，避免刚好贴边时按钮被压窄导致文字裁切。
+_HEADER_COMPACT_GAP = 16
 _SYMBOL_COLORS: dict[str, str] = {
     "BTC-USDT": "#F7931A",
     "ETH-USDT": "#627EEA",
@@ -208,6 +210,9 @@ class MarketPage(BasePage):
         self._side_collapsed = False
         self._side_preferred: bool | None = None
         self._side_auto_collapsed = False
+        # 页头响应式状态：窄屏时操作按钮换行到独立一行，避免按钮文字被压缩裁切。
+        self._header_compact = False
+        self._syncing_header = False
 
         self._rows: dict[str, MarketRow] = {}
         self._ticker_cache: dict[str, dict[str, Any]] = {}
@@ -261,6 +266,7 @@ class MarketPage(BasePage):
         top = QHBoxLayout()
         top.setContentsMargins(0, 0, 0, 0)
         top.setSpacing(8)
+        self._top_layout = top
         self.symbol_label = QLabel(self._selected, self.header)
         self.symbol_label.setObjectName("MarketTitle")
         self.symbol_label.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
@@ -311,6 +317,15 @@ class MarketPage(BasePage):
         top.addWidget(self.refresh_button)
         top.addWidget(self.side_toggle_button)
         header_layout.addLayout(top)
+
+        # 窄屏专用操作行：宽度不足时把会话基准/刷新/盘口按钮整体换行，保证文字完整。
+        self._actions_row = QWidget(self.header)
+        self._actions_layout = QHBoxLayout(self._actions_row)
+        self._actions_layout.setContentsMargins(0, 0, 0, 0)
+        self._actions_layout.setSpacing(8)
+        self._actions_layout.addStretch(1)
+        self._actions_row.hide()
+        header_layout.addWidget(self._actions_row)
 
         # 第二行左侧为 24H 摘要，右侧为等宽周期分段，禁止压缩按钮文字。
         summary_row = QHBoxLayout()
@@ -596,36 +611,72 @@ class MarketPage(BasePage):
         return super().eventFilter(watched, event)
 
     def _sync_header_badges(self) -> None:
-        """页头变窄时按优先级隐藏尾部标签，保住交易对与价格等核心信息不被裁切。
+        """页头变窄时按优先级隐藏尾部标签，并自动换行操作按钮避免文字被裁切。
 
-        核心信息（交易对、永续徽章、价格、涨跌幅、刷新与盘口按钮）始终显示；
-        资金费率、多空比、情绪标签按此顺序优先保留，空间不足时从情绪开始隐藏。
+        核心信息（交易对、永续徽章、价格、涨跌幅）始终完整显示；空间足够时
+        操作按钮留在第一行右侧，资金费率、多空比、情绪标签按顺序从尾部隐藏；
+        空间不足时操作按钮整体换到独立一行，仍保留全部文案。
         """
+        if self._syncing_header:
+            return
         available = self.header.width()
         if available <= 0:
             return
-        # 交易对名不允许被挤压截断，始终按完整文案占用宽度。
-        self.symbol_label.setMinimumWidth(self.symbol_label.sizeHint().width())
-        fixed = (
-            self.symbol_label,
-            self.perp_badge,
-            self.price,
-            self.change,
+        self._syncing_header = True
+        try:
+            # 交易对名不允许被挤压截断，始终按完整文案占用宽度。
+            self.symbol_label.setMinimumWidth(self.symbol_label.sizeHint().width())
+            core = (self.symbol_label, self.perp_badge, self.price, self.change)
+            actions = (
+                self.session_button,
+                self.refresh_button,
+                self.side_toggle_button,
+            )
+            optional = (self.funding_badge, self.ls_badge, self.sentiment_badge)
+            spacing = _HEADER_SPACING
+            core_width = sum(widget.sizeHint().width() for widget in core)
+            core_width += spacing * (len(core) - 1)
+            actions_width = sum(widget.sizeHint().width() for widget in actions)
+            actions_width += spacing * (len(actions) - 1)
+            compact = (
+                available
+                < core_width + spacing + actions_width + _HEADER_COMPACT_GAP
+            )
+            self._set_header_compact(compact)
+            fixed_width = (
+                core_width if compact else core_width + spacing + actions_width
+            )
+            keep = len(optional)
+            while keep > 0:
+                needed = (
+                    fixed_width
+                    + sum(widget.sizeHint().width() for widget in optional[:keep])
+                    + spacing * keep
+                )
+                if needed <= available:
+                    break
+                keep -= 1
+            for index, badge in enumerate(optional):
+                badge.setVisible(index < keep)
+        finally:
+            self._syncing_header = False
+
+    def _set_header_compact(self, compact: bool) -> None:
+        """窄屏时把操作按钮移到第二行，宽屏时收回第一行右侧。"""
+        if compact == self._header_compact:
+            return
+        self._header_compact = compact
+        actions = (
+            self.session_button,
             self.refresh_button,
             self.side_toggle_button,
         )
-        optional = (self.funding_badge, self.ls_badge, self.sentiment_badge)
-        base = sum(widget.sizeHint().width() for widget in fixed)
-        base += _HEADER_SPACING * (len(fixed) - 1)
-        keep = len(optional)
-        while keep > 0:
-            needed = base + sum(widget.sizeHint().width() for widget in optional[:keep])
-            needed += _HEADER_SPACING * keep
-            if needed <= available:
-                break
-            keep -= 1
-        for index, badge in enumerate(optional):
-            badge.setVisible(index < keep)
+        source = self._top_layout if compact else self._actions_layout
+        target = self._actions_layout if compact else self._top_layout
+        for widget in actions:
+            source.removeWidget(widget)
+            target.addWidget(widget)
+        self._actions_row.setVisible(compact)
 
     def _update_side_auto_collapse(self) -> None:
         """按内容区可用宽度自动收起或恢复盘口面板。

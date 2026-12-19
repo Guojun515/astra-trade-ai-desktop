@@ -754,6 +754,55 @@ def test_market_page_side_panel_collapsible_and_adaptive() -> None:
     importlib.util.find_spec("PySide6") is None or importlib.util.find_spec("pyqtgraph") is None,
     reason="未安装 PySide6 / pyqtgraph（uv sync --extra ui）",
 )
+def test_market_page_header_wraps_actions_when_narrow() -> None:
+    """页头变窄时操作按钮换行到独立一行，避免「盘口/UTC」等文字被压缩裁切。"""
+    from PySide6.QtWidgets import QApplication
+
+    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
+    from astra_trade.apps.desktop.views.market import MarketPage
+
+    app = QApplication.instance() or QApplication([])
+    context = DesktopContext()
+    context.account_id = 1
+    page = MarketPage(context)
+    page.resize(1100, 900)
+    page.show()
+    app.processEvents()
+    page.symbol_label.setText("BTC-USDT")
+    page.price.setText("47,025.0")
+    page.change.setText("▲ 2.90%")
+
+    # 窄宽度：操作按钮整体换行，全部保持可见且按钮宽度不小于完整文案宽度。
+    page.header.setFixedWidth(430)
+    page._sync_header_badges()
+    app.processEvents()
+    assert page._header_compact is True
+    assert not page._actions_row.isHidden()
+    actions = (page.session_button, page.refresh_button, page.side_toggle_button)
+    for button in actions:
+        assert button.isVisible()
+        assert button.width() >= button.sizeHint().width()
+
+    # 宽宽度：按钮收回第一行右侧并隐藏换行行。
+    page.header.setMinimumWidth(0)
+    page.header.setMaximumWidth(16777215)
+    page.header.resize(900, page.header.height())
+    page._sync_header_badges()
+    app.processEvents()
+    assert page._header_compact is False
+    assert page._actions_row.isHidden()
+    for button in actions:
+        assert button.isVisible()
+
+    page.deleteLater()
+    context.close()
+    app.processEvents()
+
+
+@pytest.mark.skipif(
+    importlib.util.find_spec("PySide6") is None or importlib.util.find_spec("pyqtgraph") is None,
+    reason="未安装 PySide6 / pyqtgraph（uv sync --extra ui）",
+)
 def test_market_page_side_tabs_switch_between_depth_and_trades() -> None:
     """盘口/实时成交 Tab 必须把文本信号映射为页面索引，并正常渲染成交数据。"""
     from PySide6.QtWidgets import QApplication
