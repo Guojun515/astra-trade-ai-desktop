@@ -33,6 +33,7 @@ from astra_trade.apps.desktop.widgets.panel import Panel
 from astra_trade.apps.desktop.widgets.signal_row_card import (
     REGIME_LABELS,
     SETUP_LABELS,
+    STATUS_LABELS,
     SignalRowCard,
 )
 from astra_trade.apps.desktop.widgets.status_badge import StatusBadge
@@ -90,8 +91,10 @@ class SignalDetailDialog(QDialog):
         title.setObjectName("SectionTitle")
         layout.addWidget(title)
 
+        status_raw = str(item.get("status") or "")
+        status_text = STATUS_LABELS.get(status_raw, (status_raw or "--", "neutral"))[0]
         lines = [
-            f"信号 ID：{item.get('signal_id')}    状态：{item.get('status')}    "
+            f"信号 ID：{item.get('signal_id')}    状态：{status_text}    "
             f"市场状态：{REGIME_LABELS.get(str(item.get('regime') or ''), str(item.get('regime') or ''))}",
             f"建议入场：{item.get('suggested_entry')}    回踩区间：[{item.get('entry_low')}, {item.get('entry_high')}]",
             f"止损价：{item.get('stop_price')}    T1：{item.get('target1')}    "

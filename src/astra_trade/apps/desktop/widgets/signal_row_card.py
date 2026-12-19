@@ -50,6 +50,7 @@ STATUS_LABELS: dict[str, tuple[str, str]] = {
     "expired": ("已过期", "neutral"),
     "invalidated": ("已失效", "neutral"),
     "closed": ("已平仓", "neutral"),
+    "superseded": ("已被替代", "neutral"),
 }
 
 

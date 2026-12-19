@@ -397,6 +397,42 @@ def test_strategy_row_card_marks_halted_take_profit() -> None:
     app.processEvents()
 
 
+def test_strategy_row_card_actions_for_abnormal_statuses() -> None:
+    """非正常状态不提供平仓操作，已过期策略不提供启动操作。"""
+    from astra_trade.apps.desktop.theme.tokens import LIGHT_TOKENS
+    from astra_trade.apps.desktop.widgets.strategy_row_card import StrategyRowCard
+
+    app = _app()
+    for status in ("draft", "error", "stopping", "expired"):
+        card = StrategyRowCard(
+            {
+                "strategy_id": f"str_{status}",
+                "name": "AI DIRECT BTC-USDT",
+                "symbol": "BTC-USDT",
+                "mode": "DIRECT",
+                "status": status,
+            },
+            LIGHT_TOKENS,
+        )
+        assert card.button(f"close|str_{status}") is None
+        card.deleteLater()
+    expired = StrategyRowCard(
+        {
+            "strategy_id": "str_expired",
+            "name": "AI DIRECT BTC-USDT",
+            "symbol": "BTC-USDT",
+            "mode": "DIRECT",
+            "status": "expired",
+        },
+        LIGHT_TOKENS,
+    )
+    assert expired.button("start|str_expired") is None
+    assert expired.button("edit|str_expired") is None
+    assert expired.button("detail|str_expired") is not None
+    expired.deleteLater()
+    app.processEvents()
+
+
 def test_strategy_detail_shows_agent_provenance_and_health() -> None:
     """验证策略详情展示策略编码、止盈监控、创建来源与引擎健康。"""
     from PySide6.QtWidgets import QLabel
