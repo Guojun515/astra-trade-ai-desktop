@@ -73,11 +73,11 @@ _PENDING_TEXT = QColor("#64748B")
 
 
 def _version_text() -> str:
-    """读取发行版版本号并格式化为 ``v0.1.0``。"""
+    """读取发行版版本号并格式化为 ``v0.2.1``。"""
     try:
         value = version("astra-trade-ai")
     except Exception:
-        value = "0.1.0"
+        value = "0.2.1"
     return f"v{value}"
 
 

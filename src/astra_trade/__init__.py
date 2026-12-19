@@ -6,6 +6,6 @@
 from __future__ import annotations
 
 # 全局版本号：CLI 的 --version、打包信息、日志都会引用这里。
-__version__ = "0.1.0"
+__version__ = "0.2.1"
 
 __all__ = ["__version__"]
