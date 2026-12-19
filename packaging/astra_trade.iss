@@ -3,12 +3,12 @@
 ; 前置条件：先执行 PyInstaller 打包，确认 dist\AstraTrade\AstraTrade.exe 存在。
 ; 编译命令（PowerShell）：
 ;   & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" packaging\astra_trade.iss
-; 产物：dist\AstraTrade-Setup-0.1.0-x64.exe
+; 产物：dist\AstraTrade-Setup-0.2.1-x64.exe
 ;
 ; AppVersion 必须与 src\astra_trade\__init__.py 的 __version__ 保持一致。
 
 #define AppName "AstraTrade AI"
-#define AppVersion "0.1.0"
+#define AppVersion "0.2.1"
 #define AppExe "AstraTrade.exe"
 #define AppPublisher "AstraTrade"
 #define DistDir "..\dist\AstraTrade"

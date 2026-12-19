@@ -17,7 +17,7 @@ _DETACHED = getattr(subprocess, "DETACHED_PROCESS", 0)
 def test_launcher_version(capsys: pytest.CaptureFixture[str]) -> None:
     """验证 --version 参数输出当前版本号并返回成功退出码。"""
     assert main(["--version"]) == 0
-    assert capsys.readouterr().out.strip() == "0.1.0"
+    assert capsys.readouterr().out.strip() == "0.2.1"
 
 
 def _capture_supervisor_spawn(
