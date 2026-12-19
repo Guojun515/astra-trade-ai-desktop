@@ -203,7 +203,7 @@ def create_main_window(context: DesktopContext | None = None) -> Any:
     window = MainWindow()
     window.setWindowTitle("AstraTrade AI")
     window.setWindowIcon(load_app_icon())
-    window.resize(1440, 900)
+    window.resize(1600, 900)
     window.setMinimumSize(1280, 800)
 
     root = QWidget(window)
