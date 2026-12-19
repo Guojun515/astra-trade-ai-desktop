@@ -27,7 +27,7 @@ def create_main_window(context: DesktopContext | None = None) -> Any:
     )
 
     from astra_trade.apps.desktop.services.status_ws import StatusWebSocketThread
-    from astra_trade.apps.desktop.theme.app_icon import load_app_icon
+    from astra_trade.apps.desktop.theme.app_icon import load_app_icon, set_title_bar_dark
     from astra_trade.apps.desktop.theme.theme_manager import ThemeName
     from astra_trade.apps.desktop.tray import install_tray
     from astra_trade.apps.desktop.utils.error_formatter import format_api_error
@@ -478,9 +478,11 @@ def create_main_window(context: DesktopContext | None = None) -> Any:
         exchange_changed.connect(lambda: refresh_status(force=True))
 
     def apply_theme(new_tokens: Any) -> None:
-        """主题切换后同步自绘控件颜色。"""
+        """主题切换后同步自绘控件颜色与原生标题栏配色。"""
         sidebar.apply_theme(new_tokens)
         topbar.apply_theme(new_tokens)
+        # QSS 管不到 DWM 绘制的标题栏，需单独切换明暗。
+        set_title_bar_dark(window, getattr(new_tokens, "name", "") == "dark")
 
     ui.theme.add_listener(apply_theme)
 
@@ -549,6 +551,8 @@ def create_main_window(context: DesktopContext | None = None) -> Any:
     window._topbar = topbar
     window._context = ui
     window._ws_thread = ws_thread
+    # 初始主题不触发监听器，这里按当前令牌显式设置一次标题栏配色。
+    set_title_bar_dark(window, tokens.name == "dark")
     return window
 
 
