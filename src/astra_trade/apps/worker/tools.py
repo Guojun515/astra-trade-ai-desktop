@@ -66,6 +66,10 @@ class WorkerToolHostBackend(Protocol):
         """创建策略。"""
         ...
 
+    async def migrate_strategy(self, params: Mapping[str, Any]) -> dict[str, Any]:
+        """迁移未成交限价挂单策略：撤销旧挂单并按新信号改价重挂。"""
+        ...
+
     async def update_strategy(self, params: Mapping[str, Any]) -> dict[str, Any]:
         """调整策略。"""
         ...
@@ -163,6 +167,9 @@ def build_worker_tool_registry(
         if isinstance(adjusted, Mapping):
             params.update(adjusted)
         return await backend.create_strategy(params)
+
+    async def migrate_strategy(args: Mapping[str, Any]) -> dict[str, Any]:
+        return await backend.migrate_strategy(args)
 
     async def update_strategy(args: Mapping[str, Any]) -> dict[str, Any]:
         return await backend.update_strategy(args)
@@ -294,6 +301,15 @@ def build_worker_tool_registry(
             "创建 DIRECT 或 GRID 策略草稿。",
             create_strategy,
             write=True,
+        )
+    )
+    registry.register(
+        ToolDefinition(
+            "migrate_strategy",
+            "迁移未成交的 DIRECT 限价挂单策略：撤销旧挂单并按新信号参数改价重挂。",
+            migrate_strategy,
+            write=True,
+            requires_strategy=True,
         )
     )
     registry.register(

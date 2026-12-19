@@ -8,7 +8,7 @@ description: 规则引擎与 12 项硬闸门产出候选信号后，由 Agent �
 when: reason:setup_candidate
 locked: false
 editable_mode: replace
-version: 1
+version: 2
 ---
 本轮是「候选信号投决复核」轮次，不是自主找机会轮次。
 
@@ -22,5 +22,6 @@ version: 1
    - 必须原样携带 `signal_id`（与 `context.candidate.signal_id` 一致）与 `direction`（与 `context.candidate.direction` 一致，严禁篡改方向）；
    - 通过 `size_factor`（取值 `0.25` ~ `1.0`）调节仓位：把握高给 `1.0`，存在次级疑虑可降仓至 `0.5` 或 `0.25`；
    - 无需填写 `amount`、`leverage` 或止损价（执行层按单笔风险预算以损定仓，并在回踩区间挂限价单）；
-4. 仅当 `context.candidate.regime == "RANGE"` 且 `create_grid` 在 `allowed_actions` 中时，可酌情选择 `create_grid`；
-5. 发现明确否决依据时输出 `action="hold"`，并在 `reason` 中写明具体风险点；默认无需重复调用 `get_kline`。
+4. 若同交易对已有未成交的限价挂单策略（`pending_entry`），不要仅因“已有挂单”就否决新候选：若新信号入场价/结构更优，可正常输出 `action="open_direct"`，执行层会撤销旧挂单并按新信号改价重挂（旧信号转为已被替代）；若判断旧挂单仍更优或新信号质量不足，则输出 `action="hold"` 否决新候选；
+5. 仅当 `context.candidate.regime == "RANGE"` 且 `create_grid` 在 `allowed_actions` 中时，可酌情选择 `create_grid`；
+6. 发现明确否决依据时输出 `action="hold"`，并在 `reason` 中写明具体风险点；默认无需重复调用 `get_kline`。

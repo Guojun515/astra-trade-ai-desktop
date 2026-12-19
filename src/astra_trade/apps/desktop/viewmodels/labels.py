@@ -165,6 +165,7 @@ STRATEGY_EVENT_TYPE: dict[str, str] = {
     "filled": "成交",
     "replenished": "网格补单",
     "adjusted": "网格调整",
+    "migrated": "策略迁移重挂",
     "error": "策略错误",
 }
 

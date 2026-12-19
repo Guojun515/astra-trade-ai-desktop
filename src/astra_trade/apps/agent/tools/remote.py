@@ -175,6 +175,10 @@ class RemoteToolBackend(_RemoteHttpToolClient):
         """创建策略。"""
         return await self._call_tool("create_strategy", params)
 
+    async def migrate_strategy(self, params: Mapping[str, Any]) -> dict[str, Any]:
+        """迁移未成交的 DIRECT 限价挂单策略。"""
+        return await self._call_tool("migrate_strategy", params)
+
     async def update_strategy(self, params: Mapping[str, Any]) -> dict[str, Any]:
         """调整策略。"""
         return await self._call_tool("update_strategy", params)

@@ -660,6 +660,24 @@ def create_worker_app(
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    @app.post(
+        "/api/strategies/{strategy_id}/migrate",
+        dependencies=[Depends(require_token)],
+    )
+    async def migrate_strategy(
+        strategy_id: str,
+        body: dict[str, Any] = Body(...),
+        account: str | None = None,
+    ) -> dict[str, Any]:
+        """迁移未成交限价挂单策略：撤销旧挂单并按新信号改价重挂。"""
+        payload = {**body, "strategy_id": strategy_id}
+        try:
+            return await tools_for(account).call("migrate_strategy", payload)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     @app.post("/api/strategies/{strategy_id}/{action}", dependencies=[Depends(require_token)])
     async def strategy_action(
         strategy_id: str,

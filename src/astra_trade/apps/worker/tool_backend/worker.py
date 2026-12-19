@@ -275,10 +275,28 @@ class WorkerToolBackend:
         ]
 
     async def get_risk_config(self) -> dict[str, Any]:
-        """获取策略生成必须遵守的风控上限（含按币种覆盖）。"""
+        """获取策略生成必须遵守的风控上限（含按币种覆盖与实际杠杆）。"""
         payload = (await self._risk.config()).to_dict()
         payload["symbol_overrides"] = await self._risk.symbol_overrides()
+        payload["symbol_leverages"] = await self._symbol_leverages()
         return payload
+
+    async def _symbol_leverages(self) -> dict[str, int]:
+        """返回账户-合约的实际期望杠杆，保证 Agent 以损定仓与 Worker 下单口径一致。"""
+        if self._leverage is None:
+            return {}
+        try:
+            rows = await self._leverage.list()
+        except Exception as exc:
+            logger.warning("worker.leverage_context_failed", error=str(exc))
+            return {}
+        result: dict[str, int] = {}
+        for row in rows:
+            symbol = str(row.get("symbol") or "").strip().upper()
+            rate = row.get("lever_rate")
+            if symbol and rate:
+                result[symbol] = int(rate)
+        return result
 
     async def get_strategies(self) -> list[dict[str, Any]]:
         """获取策略运行状态、最近事件与止损保护，供 Agent 持续监控。"""
@@ -786,6 +804,81 @@ class WorkerToolBackend:
             refreshed = await self._strategies.get(strategy.strategy_id)
             return _strategy_dict(refreshed)
         return _strategy_dict(strategy)
+
+    async def migrate_strategy(self, params: Mapping[str, Any]) -> dict[str, Any]:
+        """迁移未成交的 DIRECT 限价策略：撤销旧挂单并按新信号改价重挂。"""
+        strategy_id = str(params.get("strategy_id") or "").strip()
+        if not strategy_id:
+            raise StrategyValidationError("缺少策略编码，无法迁移重挂")
+        strategy = await self._strategies.get(strategy_id)
+        if strategy.mode is not StrategyMode.DIRECT or strategy.direct is None:
+            raise StrategyValidationError("仅 DIRECT 策略支持限价挂单迁移重挂")
+        if strategy.status is not StrategyStatus.PENDING_ENTRY:
+            raise StrategyValidationError("仅未成交的限价挂单策略支持迁移重挂")
+        current = strategy.direct
+        symbol = strategy.symbol
+        rule = await self._contract_rule(symbol)
+        risk_config = await self._risk.config_for(symbol)
+        take_profit_mode, take_profit_distance = _take_profit_params(
+            params,
+            current,
+            source=strategy.source,
+            risk_config=risk_config,
+        )
+        entry_price = _decimal(params.get("entry_price"), current.entry_price)
+        if entry_price is None or entry_price <= 0:
+            raise StrategyValidationError("新信号缺少有效入场价，无法迁移重挂")
+        fallback_leverage = int(
+            _decimal(params.get("leverage"), Decimal(current.leverage))
+        )
+        direct = DirectConfig(
+            direction=str(params.get("direction") or current.direction).lower(),
+            amount=_decimal(params.get("amount"), current.amount),
+            leverage=await self._leverage_rate(symbol, fallback_leverage),
+            contract_size=_contract_value(rule, "contract_size", current.contract_size),
+            take_profit_mode=take_profit_mode,
+            take_profit_distance=take_profit_distance,
+            price_tick=_contract_value(rule, "price_tick", current.price_tick),
+            min_volume=_contract_value(rule, "min_volume", current.min_volume),
+            entry_type="limit",
+            entry_price=entry_price,
+            stop_loss_price=(
+                _decimal(params["stop_loss_price"])
+                if params.get("stop_loss_price") is not None
+                else current.stop_loss_price
+            ),
+            target1_price=(
+                _decimal(params["target1_price"])
+                if params.get("target1_price") is not None
+                else current.target1_price
+            ),
+            target2_price=(
+                _decimal(params["target2_price"])
+                if params.get("target2_price") is not None
+                else (None if "target2_price" in params else current.target2_price)
+            ),
+            expire_at_ms=(
+                int(params["expire_at_ms"])
+                if params.get("expire_at_ms") is not None
+                else (None if "expire_at_ms" in params else current.expire_at_ms)
+            ),
+            entry_drift_ceiling=(
+                _decimal(params["entry_drift_ceiling"])
+                if params.get("entry_drift_ceiling") is not None
+                else (
+                    None
+                    if "entry_drift_ceiling" in params
+                    else current.entry_drift_ceiling
+                )
+            ),
+            signal_id=str(params.get("signal_id") or current.signal_id or "") or None,
+            pending_order_id=None,
+        )
+        result = await self._strategies.migrate_pending_entry(strategy_id, direct)
+        refreshed = await self._strategies.get(strategy_id)
+        payload = _strategy_dict(refreshed)
+        payload["message"] = result.message
+        return payload
 
     async def update_strategy(self, params: Mapping[str, Any]) -> dict[str, Any]:
         """更新策略参数。"""

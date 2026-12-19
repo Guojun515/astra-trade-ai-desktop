@@ -35,6 +35,10 @@ class ToolBackend(Protocol):
         """获取策略运行与止损监控状态。"""
         ...
 
+    async def migrate_strategy(self, params: Mapping[str, Any]) -> dict[str, Any]:
+        """迁移未成交的 DIRECT 限价挂单策略（撤旧挂单并按新信号重挂）。"""
+        ...
+
     async def check_strategy_risk(self, params: Mapping[str, Any]) -> dict[str, Any]:
         """预检策略计划，不创建策略或下单。"""
         ...

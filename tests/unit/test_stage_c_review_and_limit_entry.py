@@ -269,6 +269,379 @@ async def test_executor_second_gate_drift_veto_and_pending_entry(
     assert s_ok is not None and s_ok["status"] == "pending_entry"
 
 
+async def test_executor_sizing_uses_worker_symbol_leverage(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """以损定仓应与 Worker 实际合约杠杆一致，避免名义仓位被成倍放大。"""
+    agent_repo = AgentRepository(session_factory)
+    signal_repo = SignalRepository(session_factory)
+    await signal_repo.update_setup_config({"mode": "live"})
+    now = utc_now_ms()
+    await signal_repo.create_signal(
+        {
+            "signal_id": "sig_lev",
+            "dedup_key": "BTC-USDT:trend_pullback:long:sig_lev",
+            "symbol": "BTC-USDT",
+            "setup_type": "trend_pullback",
+            "direction": "long",
+            "regime": "TREND_UP",
+            "score": 78,
+            "entry_low": "99.5",
+            "entry_high": "100.5",
+            "suggested_entry": "100",
+            "stop_price": "98",
+            "target1": "106",
+            "target2": "110",
+            "rr_t1": "2.8",
+            "status": "candidate",
+            "features": {"4h": {"atr14": 2.0}},
+            "created_at_ms": now,
+            "valid_until_ms": now + 3 * 3_600_000,
+        }
+    )
+
+    class _LeverageBackend:
+        def __init__(self) -> None:
+            self.created_params: list[dict[str, Any]] = []
+
+        async def get_market_data(self, symbol: str) -> dict[str, Any]:
+            return {"symbol": symbol, "last_price": "100.2"}
+
+        async def get_position(self, symbol: str | None = None) -> list[dict[str, Any]]:
+            return []
+
+        async def get_account_info(self) -> dict[str, Any]:
+            return {"available": "1000", "equity": "1000", "currency": "USDT"}
+
+        async def get_strategies(self) -> list[dict[str, Any]]:
+            return []
+
+        async def get_risk_config(self) -> dict[str, Any]:
+            return {
+                "max_position_amount": "1000",
+                "max_total_position_amount": "5000",
+                "risk_per_trade_pct": "0.01",
+                "max_leverage": 10,
+                "symbol_leverages": {"BTC-USDT": 10},
+            }
+
+        async def calculate_grid(self, symbol: str, **kwargs: Any) -> dict[str, Any]:
+            return {"contract_size": "1", "min_volume": "1"}
+
+        async def check_strategy_risk(self, params: dict[str, Any]) -> dict[str, Any]:
+            return {"approved": True}
+
+        async def create_strategy(self, params: dict[str, Any]) -> dict[str, Any]:
+            self.created_params.append(dict(params))
+            return {"strategy_id": "str_lev", "status": "running"}
+
+    class _FixedWorkflow:
+        async def run(self, context: AgentContext) -> WorkflowResult:
+            return WorkflowResult(
+                decision=AgentDecision(
+                    action=AgentAction.OPEN_DIRECT,
+                    symbol="BTC-USDT",
+                    direction="long",
+                    signal_id="sig_lev",
+                    size_factor=0.5,
+                ),
+                model="test",
+            )
+
+    backend = _LeverageBackend()
+    service = AgentService(
+        agent_repo,
+        backend,  # type: ignore[arg-type]
+        _FixedWorkflow(),  # type: ignore[arg-type]
+        signal_repository=signal_repo,
+    )
+    result = await service.run_cycle(
+        ["BTC-USDT"],
+        trigger={"reason": "setup_candidate", "symbols": ["BTC-USDT"], "signal_id": "sig_lev"},
+    )
+
+    assert result.executed is True
+    created = backend.created_params[0]
+    assert created["leverage"] == 10
+    # 权益 1000 × 1% × 0.5 = 5 USDT 风险；单张亏损 ≈ 2 + 100×0.0012 = 2.12 → 2 张，
+    # 名义 200 USDT，按 Worker 实际 10x 杠杆应只占 20 USDT 保证金。
+    assert Decimal(str(created["amount"])) == Decimal("20.0000")
+
+
+async def test_executor_migrates_pending_direct_strategy_on_new_signal(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """同币种存在未成交限价挂单策略时，新候选通过复核后走迁移重挂而非重复创建。"""
+    agent_repo = AgentRepository(session_factory)
+    signal_repo = SignalRepository(session_factory)
+    await signal_repo.update_setup_config({"mode": "live"})
+    now = utc_now_ms()
+    await signal_repo.create_signal(
+        {
+            "signal_id": "sig_new",
+            "dedup_key": "BTC-USDT:trend_pullback:long:sig_new",
+            "symbol": "BTC-USDT",
+            "setup_type": "trend_pullback",
+            "direction": "long",
+            "regime": "TREND_UP",
+            "score": 78,
+            "entry_low": "99.5",
+            "entry_high": "100.5",
+            "suggested_entry": "100",
+            "stop_price": "98",
+            "target1": "106",
+            "target2": "110",
+            "rr_t1": "2.8",
+            "status": "candidate",
+            "features": {"4h": {"atr14": 2.0}},
+            "created_at_ms": now,
+            "valid_until_ms": now + 3 * 3_600_000,
+        }
+    )
+
+    class _MigrateBackend:
+        def __init__(self) -> None:
+            self.migrated: list[dict[str, Any]] = []
+
+        async def get_market_data(self, symbol: str) -> dict[str, Any]:
+            return {"symbol": symbol, "last_price": "100.2"}
+
+        async def get_position(self, symbol: str | None = None) -> list[dict[str, Any]]:
+            return []
+
+        async def get_account_info(self) -> dict[str, Any]:
+            return {"available": "1000", "equity": "1000", "currency": "USDT"}
+
+        async def get_strategies(self) -> list[dict[str, Any]]:
+            return [
+                {
+                    "strategy_id": "str_old",
+                    "symbol": "BTC-USDT",
+                    "mode": "DIRECT",
+                    "status": "pending_entry",
+                    "notional": "300",
+                }
+            ]
+
+        async def get_risk_config(self) -> dict[str, Any]:
+            return {
+                "max_position_amount": "1000",
+                "max_total_position_amount": "400",
+                "risk_per_trade_pct": "0.01",
+                "max_leverage": 10,
+                "symbol_leverages": {"BTC-USDT": 10},
+            }
+
+        async def calculate_grid(self, symbol: str, **kwargs: Any) -> dict[str, Any]:
+            return {"contract_size": "1", "min_volume": "1"}
+
+        async def check_strategy_risk(self, params: dict[str, Any]) -> dict[str, Any]:
+            return {"approved": True}
+
+        async def migrate_strategy(self, params: dict[str, Any]) -> dict[str, Any]:
+            self.migrated.append(dict(params))
+            return {"strategy_id": "str_old", "status": "pending_entry"}
+
+        async def create_strategy(self, params: dict[str, Any]) -> dict[str, Any]:
+            raise AssertionError("应走迁移重挂而不是重复创建策略")
+
+    class _FixedWorkflow:
+        async def run(self, context: AgentContext) -> WorkflowResult:
+            return WorkflowResult(
+                decision=AgentDecision(
+                    action=AgentAction.OPEN_DIRECT,
+                    symbol="BTC-USDT",
+                    direction="long",
+                    signal_id="sig_new",
+                    size_factor=0.5,
+                ),
+                model="test",
+            )
+
+    backend = _MigrateBackend()
+    service = AgentService(
+        agent_repo,
+        backend,  # type: ignore[arg-type]
+        _FixedWorkflow(),  # type: ignore[arg-type]
+        signal_repository=signal_repo,
+    )
+    result = await service.run_cycle(
+        ["BTC-USDT"],
+        trigger={"reason": "setup_candidate", "symbols": ["BTC-USDT"], "signal_id": "sig_new"},
+    )
+
+    assert result.executed is True
+    assert len(backend.migrated) == 1
+    migrated = backend.migrated[0]
+    assert migrated["strategy_id"] == "str_old"
+    assert migrated["signal_id"] == "sig_new"
+    assert migrated["entry_price"] == "100"
+    assert migrated["leverage"] == 10
+    # 旧挂单占用 300 名义在迁移时被排除，剩余总额度 400 可容纳 2 张（名义 200）。
+    assert Decimal(str(migrated["amount"])) == Decimal("20.0000")
+    signal = await signal_repo.get_signal("sig_new")
+    assert signal is not None
+    assert signal["status"] == "pending_entry"
+    assert signal["strategy_id"] == "str_old"
+
+
+async def test_direct_pending_entry_migrates_to_new_signal_price(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """验证 Worker 撤销旧限价挂单并按新信号改价重挂，旧信号标记为已被替代。"""
+    strat_repo = StrategyRepository(session_factory)
+    risk_repo = RiskRepository(session_factory)
+    signal_repo = SignalRepository(session_factory)
+    risk_mgr = RiskManager(risk_repo)
+    await risk_mgr.update_config(RiskConfig(enable_trading=True, max_position_amount=Decimal("5000")))
+
+    class _FakeMarket:
+        async def price(self, symbol: str) -> Decimal:
+            return Decimal("100.2")
+
+        async def atr(self, symbol: str, timeframe: str, period: int) -> Decimal:
+            return Decimal("2.0")
+
+    class _FakeTrading:
+        def __init__(self) -> None:
+            self.orders: dict[str, OrderSnapshot] = {}
+            self.canceled: list[str] = []
+
+        async def ensure_leverage(self, **kwargs: Any) -> bool:
+            return True
+
+        async def open_position(self, request: OrderRequest) -> OrderSnapshot:
+            oid = f"ord_{len(self.orders) + 1}"
+            snap = OrderSnapshot(
+                local_order_id=oid,
+                exchange_order_id=f"ex_{oid}",
+                client_order_id=oid,
+                idempotency_key=request.idempotency_key or oid,
+                request_id=oid,
+                symbol=request.symbol,
+                side=request.side,
+                position_side=request.position_side,
+                order_type=request.order_type,
+                status=OrderStatus.NEW,
+                margin_mode="cross",
+                time_in_force=TimeInForce.GTC,
+                volume=request.volume,
+                filled_volume=Decimal("0"),
+                price=request.price,
+                avg_price=Decimal("0"),
+                reduce_only=False,
+                strategy_id=request.strategy_id,
+                error_message="",
+                created_at_ms=0,
+                updated_at_ms=0,
+            )
+            self.orders[oid] = snap
+            return snap
+
+        async def get_order(self, local_order_id: str) -> OrderSnapshot | None:
+            return self.orders.get(local_order_id)
+
+        async def cancel(self, local_order_id: str) -> OrderSnapshot:
+            self.canceled.append(local_order_id)
+            old = self.orders[local_order_id]
+            new = replace(old, status=OrderStatus.CANCELED)
+            self.orders[local_order_id] = new
+            return new
+
+    market = _FakeMarket()
+    trading = _FakeTrading()
+    engine = DirectStrategyEngine(
+        strat_repo,
+        trading,  # type: ignore[arg-type]
+        risk_mgr,
+        market,  # type: ignore[arg-type]
+        signal_repository=signal_repo,
+    )
+    now = utc_now_ms()
+    await signal_repo.create_signal(
+        {
+            "signal_id": "sig_old",
+            "dedup_key": "BTC-USDT:trend_pullback:long:sig_old",
+            "symbol": "BTC-USDT",
+            "setup_type": "trend_pullback",
+            "direction": "long",
+            "regime": "TREND_UP",
+            "score": 78,
+            "entry_low": "100",
+            "entry_high": "101",
+            "suggested_entry": "100",
+            "stop_price": "98",
+            "target1": "106",
+            "target2": "110",
+            "rr_t1": "2.8",
+            "status": "pending_entry",
+            "created_at_ms": now,
+            "valid_until_ms": now + 3_600_000,
+        }
+    )
+    strategy = await strat_repo.create(
+        StrategyDefinition(
+            strategy_id="str_mig",
+            name="Migrate",
+            symbol="BTC-USDT",
+            mode=StrategyMode.DIRECT,
+            status=StrategyStatus.DRAFT,
+            source=StrategySource.AGENT,
+            source_execution_id="ex_mig",
+            source_decision_id="dec_mig",
+            direct=DirectConfig(
+                direction="long",
+                amount=Decimal("200"),
+                leverage=3,
+                take_profit_mode=TakeProfitMode.AGENT,
+                entry_type="limit",
+                entry_price=Decimal("100"),
+                stop_loss_price=Decimal("98"),
+                target1_price=Decimal("106"),
+                expire_at_ms=now + 3_600_000,
+                signal_id="sig_old",
+            ),
+        )
+    )
+    started = await engine.start(strategy)
+    old_order_id = started.order.local_order_id  # type: ignore[union-attr]
+    refreshed = await strat_repo.get("str_mig")
+    assert refreshed is not None
+
+    new_cfg = replace(
+        refreshed.direct,  # type: ignore[arg-type]
+        entry_price=Decimal("99.5"),
+        stop_loss_price=Decimal("97.5"),
+        target1_price=Decimal("105.5"),
+        expire_at_ms=now + 7_200_000,
+        signal_id="sig_new",
+        pending_order_id=None,
+    )
+    migrated = await engine.migrate_pending_entry(refreshed, new_cfg)
+
+    assert migrated.strategy.status is StrategyStatus.PENDING_ENTRY
+    assert migrated.order is not None
+    assert migrated.order.local_order_id != old_order_id
+    assert migrated.order.price == Decimal("99.5")
+    assert trading.canceled == [old_order_id]
+    assert trading.orders[old_order_id].status is OrderStatus.CANCELED
+    final = await strat_repo.get("str_mig")
+    assert final is not None and final.direct is not None
+    assert final.direct.entry_price == Decimal("99.5")
+    assert final.direct.stop_loss_price == Decimal("97.5")
+    assert final.direct.target1_price == Decimal("105.5")
+    assert final.direct.signal_id == "sig_new"
+    assert final.direct.pending_order_id == migrated.order.local_order_id
+    old_signal = await signal_repo.get_signal("sig_old")
+    assert old_signal is not None
+    assert old_signal["status"] == "superseded"
+    assert old_signal["reject_code"] == "STRATEGY_MIGRATED"
+    events = await strat_repo.list_executions("str_mig")
+    event_types = [item["event_type"] for item in events]
+    assert "migrated" in event_types
+    assert event_types.count("order_placed") >= 2
+
+
 async def test_direct_limit_entry_watcher_fill_and_expiry(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:

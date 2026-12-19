@@ -69,6 +69,7 @@ class StrategyEventType(StrEnum):
     FILLED = "filled"
     REPLENISHED = "replenished"
     ADJUSTED = "adjusted"
+    MIGRATED = "migrated"
     STOP_LOSS_TRIGGERED = "stop_loss_triggered"
     ERROR = "error"
 

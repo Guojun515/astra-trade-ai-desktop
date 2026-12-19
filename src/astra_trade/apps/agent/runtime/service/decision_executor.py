@@ -184,7 +184,20 @@ class DecisionExecutorMixin:
                         "risk_rejected",
                     )
                 _apply_adjusted_params(params, preflight)
-                created = await self._backend.create_strategy(params)
+                migrating_id = (
+                    await self._pending_direct_strategy_id(str(decision.symbol or ""))
+                    if decision.action is AgentAction.OPEN_DIRECT
+                    else None
+                )
+                if migrating_id:
+                    created = await self._backend.migrate_strategy(
+                        {**params, "strategy_id": migrating_id}
+                    )
+                    await self._repository.annotate_decision(
+                        decision_id, {"migrated_from_strategy_id": migrating_id}
+                    )
+                else:
+                    created = await self._backend.create_strategy(params)
                 strategy_id = str(created.get("strategy_id") or "") or None
                 status = str(created.get("status") or "")
                 if not strategy_id or status not in {"running", "pending_entry"}:
@@ -331,13 +344,20 @@ class DecisionExecutorMixin:
                 )
             )
             max_total = Decimal(str(config.get("max_total_position_amount") or 0))
-            leverage = Decimal(str(params.get("leverage") or 0))
+            leverage = Decimal(
+                str(_effective_leverage(config, symbol_key, params.get("leverage")))
+            )
+            params["leverage"] = int(leverage)
             amount = Decimal(str(params.get("amount") or 0))
         except (InvalidOperation, TypeError, ValueError):
             return None
         if max_position <= 0 or max_total <= 0 or leverage <= 0 or amount <= 0:
             return None
-        existing_symbol, existing_total = await self._position_notionals(symbol_key)
+        migrating_id = await self._pending_direct_strategy_id(symbol_key)
+        existing_symbol, existing_total = await self._position_notionals(
+            symbol_key,
+            exclude_strategy_ids={migrating_id} if migrating_id else None,
+        )
         remaining = min(
             max_position - existing_symbol,
             max_total - existing_total,
@@ -462,7 +482,12 @@ class DecisionExecutorMixin:
             logger.warning("agent.grid_quantity_limited", **fields)
         return requested, adjusted
 
-    async def _position_notionals(self, symbol: str) -> tuple[Decimal, Decimal]:
+    async def _position_notionals(
+        self,
+        symbol: str,
+        *,
+        exclude_strategy_ids: set[str] | None = None,
+    ) -> tuple[Decimal, Decimal]:
         """返回 ``(该币种持仓名义, 账户持仓与在运行策略总占用名义)``，读取失败按 0 处理。"""
         try:
             positions = await self._backend.get_position()
@@ -475,6 +500,16 @@ class DecisionExecutorMixin:
                 strategies = list(await loader() or [])
             except Exception:
                 strategies = []
+        excluded = {str(item) for item in (exclude_strategy_ids or set()) if str(item)}
+        if excluded:
+            strategies = [
+                item
+                for item in strategies
+                if not (
+                    isinstance(item, Mapping)
+                    and str(item.get("strategy_id") or "") in excluded
+                )
+            ]
         pos_by_symbol, _strat_by_symbol, grand_total = _occupied_by_symbol(
             [dict(item) for item in (positions or []) if isinstance(item, Mapping)],
             [dict(item) for item in strategies if isinstance(item, Mapping)],
@@ -563,7 +598,11 @@ class DecisionExecutorMixin:
         risk_pct = _decimal_or_none(risk_cfg.get("risk_per_trade_pct")) or Decimal("0.01")
         max_pos = _decimal_or_none(risk_cfg.get("max_position_amount")) or Decimal("1000")
         max_total = _decimal_or_none(risk_cfg.get("max_total_position_amount")) or max_pos
-        _, grand_total = await self._position_notionals(decision.symbol)
+        migrating_id = await self._pending_direct_strategy_id(decision.symbol)
+        _, grand_total = await self._position_notionals(
+            decision.symbol,
+            exclude_strategy_ids={migrating_id} if migrating_id else None,
+        )
         remaining_total = max(Decimal("0"), max_total - grand_total)
 
         contract_size = Decimal("1")
@@ -578,7 +617,7 @@ class DecisionExecutorMixin:
             except Exception:
                 pass
 
-        lev = int(decision.leverage or 3)
+        lev = _effective_leverage(risk_cfg, decision.symbol, decision.leverage)
         size_factor = Decimal(str(decision.size_factor if decision.size_factor is not None else 1.0))
         cand_reasons = [str(r) for r in (signal.get("reasons") or [])]
         if any("强制半仓" in r for r in cand_reasons):
@@ -629,6 +668,32 @@ class DecisionExecutorMixin:
         )
         return None
 
+    async def _pending_direct_strategy_id(self, symbol: str) -> str | None:
+        """查找同币种未成交的 DIRECT 限价挂单策略，用于迁移重挂。"""
+        if getattr(self._backend, "migrate_strategy", None) is None:
+            return None
+        loader = getattr(self._backend, "get_strategies", None)
+        if loader is None:
+            return None
+        try:
+            items = list(await loader() or [])
+        except Exception:
+            return None
+        wanted = str(symbol or "").strip().upper()
+        for item in items:
+            if not isinstance(item, Mapping):
+                continue
+            if str(item.get("symbol") or "").strip().upper() != wanted:
+                continue
+            if str(item.get("mode") or "").strip().upper() != "DIRECT":
+                continue
+            if str(item.get("status") or "").strip().lower() != "pending_entry":
+                continue
+            strategy_id = str(item.get("strategy_id") or "").strip()
+            if strategy_id:
+                return strategy_id
+        return None
+
     def _strategy_params(self, decision: AgentDecision) -> dict[str, object]:
         """把开仓决策转换为 Worker 创建策略参数。"""
         if decision.action is AgentAction.OPEN_DIRECT:
@@ -653,3 +718,27 @@ class DecisionExecutorMixin:
             "stop_atr_multiplier": decision.stop_atr_multiplier or 2.0,
             "auto_start": True,
         }
+
+
+def _effective_leverage(
+    risk_cfg: Mapping[str, Any],
+    symbol: str,
+    decision_leverage: Any,
+) -> int:
+    """解析 Worker 实际会使用的合约杠杆，确保以损定仓与下单名义一致。
+
+    Worker 创建 DIRECT 策略时以账户-合约杠杆覆盖调用方传入值；Agent 若按模型
+    输出或默认值定仓，再被 Worker 换高杠杆，会把名义仓位成倍放大并触发
+    「超过单策略最大名义仓位」预检拒单。优先取 Worker 返回的按币种杠杆，
+    其次取风控最大杠杆，最后才回退模型值与保守默认值。
+    """
+    raw_map = risk_cfg.get("symbol_leverages")
+    if isinstance(raw_map, Mapping):
+        wanted = str(symbol or "").strip().upper()
+        value = _decimal_or_none(raw_map.get(wanted) or raw_map.get(wanted.lower()))
+        if value is not None and value > 0:
+            return int(value)
+    max_leverage = _decimal_or_none(risk_cfg.get("max_leverage"))
+    if max_leverage is not None and max_leverage > 0:
+        return int(max_leverage)
+    return int(_decimal_or_none(decision_leverage) or 3)

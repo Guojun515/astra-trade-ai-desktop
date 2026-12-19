@@ -13,8 +13,10 @@ from astra_trade.libs.common.money import money_text
 from astra_trade.libs.common.time import utc_now_ms
 from astra_trade.libs.domain.risk import ProtectionStatus
 from astra_trade.libs.domain.strategy import (
+    DirectConfig,
     StrategyDefinition,
     StrategyEventType,
+    StrategyMode,
     StrategyStatus,
     StrategyValidationError,
     TradePlan,
@@ -462,6 +464,222 @@ class DirectStrategyEngine:
             )
         return updated
 
+    async def migrate_pending_entry(
+        self,
+        strategy: StrategyDefinition,
+        new_config: DirectConfig,
+        *,
+        reason: str = "signal_migrated",
+    ) -> DirectRunResult:
+        """撤销未成交的限价入场挂单，并按新信号参数改价重挂（保持同一策略）。
+
+        仅当旧挂单仍处于 ``PENDING_ENTRY`` 且完全未成交时允许迁移；撤单时若发生
+        成交则立即挂保护并转 ``RUNNING``，不再重挂，避免丢失已有仓位保护。
+        """
+        if strategy.mode is not StrategyMode.DIRECT or strategy.direct is None:
+            raise StrategyValidationError("仅 DIRECT 策略支持限价挂单迁移重挂")
+        if strategy.status is not StrategyStatus.PENDING_ENTRY:
+            raise StrategyValidationError("仅未成交的限价挂单策略支持迁移重挂")
+        old_cfg = strategy.direct
+        old_order_id = old_cfg.pending_order_id
+        if not old_order_id:
+            raise StrategyValidationError("旧挂单编号缺失，无法迁移重挂")
+        old_order = await self._trading.get_order(old_order_id)
+        if old_order is None:
+            raise StrategyValidationError("旧挂单不存在或已失效，无法迁移重挂")
+        if old_order.status is OrderStatus.FILLED or old_order.filled_volume > 0:
+            raise StrategyValidationError("旧挂单已成交或部分成交，不能迁移重挂")
+        if old_order.status is OrderStatus.UNKNOWN or old_order.is_uncertain:
+            raise StrategyValidationError("旧挂单状态不明确，禁止迁移重挂")
+
+        new_config = replace(new_config, entry_type="limit", pending_order_id=None)
+        if new_config.entry_price is None or new_config.entry_price <= 0:
+            raise StrategyValidationError("新信号缺少有效入场价，无法迁移重挂")
+        old_signal_id = old_cfg.signal_id
+
+        # 先完成新计划生成与启动前风控校验；失败时不触碰旧挂单，保持原策略可继续等待。
+        risk_config = await self._risk.config_for(strategy.symbol)
+        atr = await self._market.atr(
+            strategy.symbol, risk_config.atr_timeframe, risk_config.atr_period
+        )
+        price = await self._market.price(strategy.symbol)
+        plan = build_direct_plan(
+            strategy_id=strategy.strategy_id,
+            symbol=strategy.symbol,
+            config=new_config,
+            entry_price=price,
+            atr=atr,
+            atr_multiplier=risk_config.atr_multiplier,
+            atr_timeframe=risk_config.atr_timeframe,
+            atr_period=risk_config.atr_period,
+            take_profit_atr_multiplier=risk_config.take_profit_atr_multiplier,
+        )
+        await self._risk.guard_strategy_start(
+            strategy_id=strategy.strategy_id,
+            symbol=strategy.symbol,
+            position_side=plan.position_side,
+            strategy_notional=plan.notional,
+        )
+
+        if old_order.status.is_open or old_order.status in {
+            OrderStatus.CANCEL_PENDING,
+            OrderStatus.PARTIALLY_CANCELED,
+        }:
+            canceled = await self._trading.cancel(old_order_id)
+            if canceled.filled_volume > 0:
+                await self._ensure_entry_protection(strategy, old_cfg, canceled)
+                if canceled.filled_volume >= old_cfg.min_volume:
+                    await self._repository.update_status(
+                        strategy.strategy_id, StrategyStatus.RUNNING
+                    )
+                    await self._repository.append_execution(
+                        strategy.strategy_id,
+                        StrategyEventType.POSITION_OPENED,
+                        status="running",
+                        message=(
+                            "迁移撤单时成交 @ "
+                            f"{money_text(canceled.avg_price or old_cfg.entry_price or 0)}"
+                        ),
+                        payload={"local_order_id": canceled.local_order_id},
+                    )
+                    await self._sync_signal_status(old_cfg.signal_id, "filled")
+                    raise StrategyValidationError("撤销旧挂单时发生成交，已转为持仓管理，不能重挂")
+                raise StrategyValidationError("撤销旧挂单时部分成交，不能迁移重挂")
+            if canceled.is_uncertain:
+                raise StrategyValidationError("撤销旧挂单状态不明确，已暂停交易，禁止重挂")
+        elif old_order.status not in {OrderStatus.CANCELED, OrderStatus.REJECTED}:
+            raise StrategyValidationError(
+                f"旧挂单状态 {old_order.status.value} 不支持迁移重挂"
+            )
+
+        # 旧挂单已撤：切到 STARTING 避免看守重复处理，再重挂新限价单。
+        await self._repository.update_status(strategy.strategy_id, StrategyStatus.STARTING)
+        await self._repository.append_execution(
+            strategy.strategy_id,
+            StrategyEventType.MIGRATED,
+            status="migrating",
+            message=(
+                f"撤销旧挂单 @ {money_text(old_cfg.entry_price or 0)}"
+                f"（{reason}），按新信号重挂 @ {money_text(new_config.entry_price)}"
+            ),
+            payload={
+                "reason": reason,
+                "old_order_id": old_order_id,
+                "old_entry_price": str(old_cfg.entry_price),
+                "old_signal_id": old_signal_id,
+                "new_signal_id": new_config.signal_id,
+                "new_entry_price": str(new_config.entry_price),
+            },
+        )
+        key_suffix = new_config.signal_id or uuid.uuid4().hex[:8]
+        request = OrderRequest(
+            symbol=strategy.symbol,
+            side=OrderSide.BUY if plan.side == "buy" else OrderSide.SELL,
+            volume=plan.volume,
+            order_type=OrderType.LIMIT,
+            price=plan.price,
+            time_in_force=TimeInForce.GTC,
+            position_side=(
+                PositionSide.LONG if plan.position_side == "long" else PositionSide.SHORT
+            ),
+            reduce_only=False,
+            strategy_id=strategy.strategy_id,
+            idempotency_key=f"direct_migrate_{strategy.strategy_id}_{key_suffix}",
+            leverage=plan.leverage,
+            notional=plan.notional,
+            stop_loss_price=plan.stop_loss_price,
+            take_profit_price=plan.take_profit_price,
+            metadata=dict(plan.metadata),
+        )
+        try:
+            await self._trading.ensure_leverage(
+                symbol=strategy.symbol,
+                leverage=plan.leverage,
+                position_side="both",
+            )
+            order = await self._trading.open_position(request)
+        except Exception as exc:
+            await self._mark_migration_failed(
+                strategy, old_signal_id, new_config.signal_id, f"迁移重挂失败: {exc}"
+            )
+            raise
+
+        if order.status is OrderStatus.REJECTED:
+            message = order.error_message or "迁移重挂被交易所拒绝"
+            updated = await self._mark_migration_failed(
+                strategy, old_signal_id, new_config.signal_id, message, error_status=order.status.value
+            )
+            return DirectRunResult(updated, plan, order, None, "迁移重挂被拒绝")
+        if order.status is OrderStatus.UNKNOWN:
+            updated = await self._mark_migration_failed(
+                strategy,
+                old_signal_id,
+                new_config.signal_id,
+                order.error_message or "迁移重挂订单状态未知，禁止继续增加风险",
+                error_status="unknown",
+            )
+            return DirectRunResult(updated, plan, order, None, "迁移重挂状态未知")
+
+        pending_cfg = replace(new_config, pending_order_id=order.local_order_id)
+        await self._repository.update_config(strategy.strategy_id, direct=pending_cfg)
+        updated = await self._repository.update_status(
+            strategy.strategy_id, StrategyStatus.PENDING_ENTRY
+        )
+        await self._repository.append_execution(
+            strategy.strategy_id,
+            StrategyEventType.ORDER_PLACED,
+            status="pending_entry",
+            message=(
+                f"策略迁移重挂 {plan.side} {money_text(plan.volume)} @ {money_text(plan.price)}"
+                f"（原 @ {money_text(old_cfg.entry_price or 0)}）"
+            ),
+            payload={
+                "local_order_id": order.local_order_id,
+                "old_order_id": old_order_id,
+                "old_entry_price": str(old_cfg.entry_price),
+                "entry_price": str(plan.price),
+                "stop_loss_price": str(plan.stop_loss_price),
+                "signal_id": new_config.signal_id,
+                "old_signal_id": old_signal_id,
+            },
+        )
+        if old_signal_id and old_signal_id != new_config.signal_id:
+            await self._sync_signal_status(
+                old_signal_id,
+                "superseded",
+                expected_statuses=("pending_entry",),
+                reject_code="STRATEGY_MIGRATED",
+            )
+        return DirectRunResult(updated, plan, order, None, "限价挂单已按新信号重挂等待入场")
+
+    async def _mark_migration_failed(
+        self,
+        strategy: StrategyDefinition,
+        old_signal_id: str | None,
+        new_signal_id: str | None,
+        message: str,
+        *,
+        error_status: str = "migration_failed",
+    ) -> StrategyDefinition:
+        """迁移重挂失败后的收尾：标记策略异常并收口旧信号。"""
+        updated = await self._repository.update_status(
+            strategy.strategy_id, StrategyStatus.ERROR, error=message
+        )
+        await self._repository.append_execution(
+            strategy.strategy_id,
+            StrategyEventType.ERROR,
+            status=error_status,
+            message=message,
+        )
+        if old_signal_id and old_signal_id != new_signal_id:
+            await self._sync_signal_status(
+                old_signal_id,
+                "invalidated",
+                expected_statuses=("pending_entry",),
+                reject_code="STRATEGY_MIGRATED",
+            )
+        return updated
+
     async def check_pending_entries(self, *, now_ms: int | None = None) -> int:
         """入场看守（DirectEntryWatcher）：巡检全部 PENDING_ENTRY 限价单的成交、部分成交、超时与失效撤单。"""
         ts = now_ms if now_ms is not None else utc_now_ms()
@@ -591,15 +809,18 @@ class DirectStrategyEngine:
         new_status: str,
         *,
         expected_statuses: tuple[str, ...] | None = None,
+        reject_code: str | None = None,
     ) -> None:
         if not signal_id or self._signal_repository is None:
             return
+        kwargs: dict[str, Any] = {
+            "new_status": new_status,
+            "expected_statuses": expected_statuses,
+        }
+        if reject_code is not None:
+            kwargs["reject_code"] = reject_code
         try:
-            await self._signal_repository.transition_status(
-                signal_id,
-                new_status=new_status,
-                expected_statuses=expected_statuses,
-            )
+            await self._signal_repository.transition_status(signal_id, **kwargs)
         except Exception as exc:
             logger.warning("direct.signal_sync_failed", signal_id=signal_id, error=str(exc))
 
