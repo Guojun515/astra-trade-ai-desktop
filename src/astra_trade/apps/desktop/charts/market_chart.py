@@ -19,19 +19,31 @@ from typing import Any
 from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import (
     QColor,
+    QFont,
+    QFontMetrics,
     QHideEvent,
     QPainter,
+    QPalette,
     QPen,
     QResizeEvent,
     QShowEvent,
 )
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QSizePolicy,
+    QVBoxLayout,
+    QWidget,
+)
 
 from astra_trade.apps.desktop.charts.countdown import (
     PERIOD_SECONDS,
     format_countdown,
+    period_seconds,
     period_seconds_from_timestamps,
     remaining_seconds,
+    supports_countdown,
 )
 from astra_trade.apps.desktop.theme.tokens import ThemeTokens
 
@@ -51,11 +63,136 @@ _RIGHT_OFFSET = 5.0
 _LEFT_MARGIN = 0.6
 # 价签倒计时每秒刷新一次：即使期间没有新的 K 线推送也持续递减。
 _COUNTDOWN_INTERVAL_MS = 1_000
-# 最新价价签的最小宽度（像素）：防止倒计时跳字时胶囊宽度抖动。
-_LATEST_LABEL_MIN_WIDTH_PX = 100.0
+# 最新价价签的最小宽度（像素）：只兜底倒计时跳字抖动，避免卡片过宽。
+_LATEST_LABEL_MIN_WIDTH_PX = 72.0
 # 倒计时数字用等宽字体，保证 ``04:33`` 这类文本宽度恒定。
 # 字体名用单引号：style 属性本身是双引号包裹，内层再写双引号会被 HTML 解析截断。
 _MONO_DIGITS_STYLE = "font-family:'Consolas','DejaVu Sans Mono','Courier New',monospace;"
+# 悬浮详情卡片与主图边缘保持的留白，以及自动换边时的鼠标避让距离。
+_TOOLTIP_MARGIN = 10.0
+_TOOLTIP_AVOID_PAD = 28.0
+# 右侧价格轴的最小宽度；实际宽度会按标签/刻度文本动态扩展，防止数字被裁切。
+_RIGHT_AXIS_MIN_WIDTH = 112.0
+
+
+class _KlineTooltip(QWidget):
+    """K 线详情悬浮卡片：两列对齐、等宽数字右对齐、半透明圆角背景。"""
+
+    _FIELDS = ("时间", "开", "高", "低", "收", "涨跌额", "涨跌幅", "振幅", "成交量")
+
+    def __init__(self, tokens: ThemeTokens, parent: QWidget) -> None:
+        """创建悬浮卡片。"""
+        super().__init__(parent)
+        self._tokens = tokens
+        self._direction = "flat"
+        self._color_signature = ""
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+        self.setAutoFillBackground(False)
+        grid = QGridLayout(self)
+        grid.setContentsMargins(12, 10, 12, 10)
+        grid.setHorizontalSpacing(16)
+        grid.setVerticalSpacing(5)
+        self._key_labels: dict[str, QLabel] = {}
+        self._value_labels: dict[str, QLabel] = {}
+        value_font = QFont()
+        value_font.setFamilies(["Consolas", "DejaVu Sans Mono", "Courier New"])
+        value_font.setStyleHint(QFont.StyleHint.Monospace)
+        for row, name in enumerate(self._FIELDS):
+            key_label = QLabel(name, self)
+            key_label.setAlignment(
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+            )
+            key_label.setWordWrap(False)
+            key_label.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
+            value_label = QLabel("--", self)
+            value_label.setFont(value_font)
+            value_label.setAlignment(
+                Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+            )
+            value_label.setWordWrap(False)
+            value_label.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
+            self._key_labels[name] = key_label
+            self._value_labels[name] = value_label
+            grid.addWidget(key_label, row, 0)
+            grid.addWidget(value_label, row, 1)
+        self._apply_styles()
+
+    def value_font(self) -> QFont:
+        """右侧数值列使用的等宽字体，供外部测量稳定列宽。"""
+        return self._value_labels["时间"].font()
+
+    def set_value_width(self, width: float) -> None:
+        """统一右侧数值列的最小宽度，避免鼠标移动时卡片左右抖动。"""
+        minimum = max(1, int(width + 0.999))
+        for label in self._value_labels.values():
+            label.setMinimumWidth(minimum)
+        self.adjustSize()
+
+    def update_values(self, values: dict[str, str], direction: str) -> None:
+        """更新各字段文本与涨跌语义色。"""
+        for name, text in values.items():
+            label = self._value_labels.get(name)
+            if label is not None and label.text() != text:
+                label.setText(text)
+        self._direction = direction
+        self._apply_value_colors()
+        self.adjustSize()
+
+    def value_texts(self) -> dict[str, str]:
+        """返回当前各字段显示文本，供测试与无障碍读取。"""
+        return {name: label.text() for name, label in self._value_labels.items()}
+
+    def set_theme(self, tokens: ThemeTokens) -> None:
+        """主题切换后更新文字、边框与半透明底色。"""
+        self._tokens = tokens
+        self._color_signature = ""
+        self._apply_styles()
+
+    def _apply_styles(self) -> None:
+        for label in self._key_labels.values():
+            self._set_label_color(label, self._tokens.muted)
+        self._apply_value_colors()
+
+    def _apply_value_colors(self) -> None:
+        tokens = self._tokens
+        change_color = {
+            "up": tokens.up,
+            "down": tokens.down,
+            "flat": tokens.muted,
+        }.get(self._direction, tokens.text)
+        signature = f"{tokens.text}|{change_color}"
+        if signature == self._color_signature:
+            return
+        self._color_signature = signature
+        for name, label in self._value_labels.items():
+            color = change_color if name in {"涨跌额", "涨跌幅"} else tokens.text
+            self._set_label_color(label, color)
+
+    @staticmethod
+    def _set_label_color(label: QLabel, color: str) -> None:
+        """用调色板直接改文字颜色，避免主题切换时反复解析局部 QSS 造成卡顿。"""
+        palette = label.palette()
+        qcolor = QColor(color)
+        palette.setColor(QPalette.ColorRole.WindowText, qcolor)
+        palette.setColor(QPalette.ColorRole.Text, qcolor)
+        label.setPalette(palette)
+
+    def paintEvent(self, event: Any) -> None:
+        """绘制半透明圆角卡片与 1px 细边框。"""
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        background = QColor(self._tokens.elevated)
+        background.setAlpha(232 if self._tokens.name == "light" else 226)
+        border = QColor(self._tokens.border)
+        pen = QPen(border)
+        pen.setWidthF(1.0)
+        pen.setCosmetic(True)
+        painter.setPen(pen)
+        painter.setBrush(background)
+        painter.drawRoundedRect(rect, 8.0, 8.0)
 
 
 class MarketChart(QWidget):
@@ -80,6 +217,10 @@ class MarketChart(QWidget):
         self._timestamps: list[int] = []
         self._volumes: list[float] = []
         self._hover_index: int | None = None
+        self._hover_viewport_pos: Any | None = None
+        self._hover_price: float | None = None
+        self._tooltip: _KlineTooltip | None = None
+        self._right_axis_width = _RIGHT_AXIS_MIN_WIDTH
         self._legend_enabled = True
         # 用户是否已手动把视窗移离右端；为 True 时不再自动跟随最新 K 线。
         self._manual_view = False
@@ -161,7 +302,11 @@ class MarketChart(QWidget):
         self._plot.addItem(self._volume_item)
         self._candles = _CandleItem(self._tokens)
         self._plot.addItem(self._candles)
-        self._crosshair = Crosshair(self._plot, self._tokens)
+        self._crosshair = Crosshair(
+            self._plot,
+            self._tokens,
+            right_axis=self._right_axis,
+        )
         self._latest = pg.InfiniteLine(
             angle=0,
             movable=False,
@@ -172,6 +317,7 @@ class MarketChart(QWidget):
             ),
         )
         # 最新价价签显示两行（价格 + 收线倒计时），圆角略大一号更显得成一个胶囊。
+        latest_fill, latest_text = _latest_label_colors(self._tokens)
         self._latest.label = RoundedInfLineLabel(
             self._latest,
             text=" ",
@@ -179,13 +325,16 @@ class MarketChart(QWidget):
             position=0.98,
             anchors=[(0, 0.5)],
             axis=self._right_axis,
-            color=self._tokens.on_accent,
-            fill=self._tokens.accent,
-            border=pg.mkPen(self._tokens.accent),
+            color=latest_text,
+            fill=pg.mkBrush(latest_fill),
+            border=pg.mkPen(self._tokens.border_strong),
             radius_px=7.0,
             min_width_px=_LATEST_LABEL_MIN_WIDTH_PX,
         )
+        self._latest.label.setZValue(100)
         self._plot.addItem(self._latest, ignoreBounds=True)
+        self._latest.label.detach_to_scene()
+        self._latest.label.hide()
         self._latest.hide()
 
         for color in _MA_COLORS:
@@ -194,8 +343,10 @@ class MarketChart(QWidget):
             self._ma_items.append(item)
 
         self._plot.scene().sigMouseMoved.connect(self._on_mouse_moved)
-        self._plot.getViewBox().sigResized.connect(self._latest.label.updatePosition)
+        self._plot.getViewBox().sigResized.connect(self._on_view_resized)
         self._plot.viewport().installEventFilter(self)
+        self._tooltip = _KlineTooltip(self._tokens, self._plot.viewport())
+        self._tooltip.raise_()
         self._layout.addWidget(self._plot, 1)
         self._plot.hide()
 
@@ -210,26 +361,38 @@ class MarketChart(QWidget):
         return super().eventFilter(watched, event)
 
     def _on_mouse_moved(self, scene_pos: Any) -> None:
-        """把鼠标位置映射为 K 线索引并更新十字光标。"""
+        """把鼠标位置映射为 K 线索引并更新十字光标、悬浮卡片与动态价格标签。"""
         if self._plot is None or self._crosshair is None or not self._data:
             return
-        view_pos = self._plot.getViewBox().mapSceneToView(scene_pos)
+        view = self._plot.getViewBox()
+        if not view.sceneBoundingRect().contains(scene_pos):
+            self._clear_hover()
+            return
+        view_pos = view.mapSceneToView(scene_pos)
         index = round(view_pos.x())
         if not 0 <= index < len(self._data):
             self._clear_hover()
             return
         self._hover_index = index
+        self._hover_price = float(view_pos.y())
+        self._hover_viewport_pos = self._plot.mapFromScene(scene_pos)
         self._crosshair.show()
         self._crosshair.set_position(index, view_pos.y())
         self._crosshair.set_time_text(self._time_text(index))
-        self._crosshair.set_price_text(_format_price(view_pos.y()))
+        self._crosshair.set_price_html(self._cursor_price_html(self._hover_price))
         self._update_legend(index)
+        self._update_tooltip(index)
+        self._ensure_right_axis_width()
 
     def _clear_hover(self) -> None:
-        """隐藏十字光标并恢复最新一根 K 线的读数。"""
+        """隐藏十字光标、悬浮卡片与动态价格标签，并恢复最新一根 K 线的读数。"""
         if self._crosshair is not None:
             self._crosshair.hide()
+        if self._tooltip is not None:
+            self._tooltip.hide()
         self._hover_index = None
+        self._hover_viewport_pos = None
+        self._hover_price = None
         if self._data:
             self._update_legend(len(self._data) - 1)
 
@@ -239,6 +402,212 @@ class MarketChart(QWidget):
             moment = datetime.fromtimestamp(self._timestamps[index] / 1000)
             return moment.strftime("%Y-%m-%d %H:%M")
         return f"#{index}"
+
+    def _tooltip_time_text(self, index: int) -> str:
+        """悬浮卡片时间：日线及以上显示日期，日内显示 MM-DD HH:mm。"""
+        if 0 <= index < len(self._timestamps) and self._timestamps[index] > 0:
+            moment = datetime.fromtimestamp(self._timestamps[index] / 1000)
+            if self._period_seconds >= 86_400:
+                return moment.strftime("%Y-%m-%d")
+            return moment.strftime("%m-%d %H:%M")
+        return f"#{index}"
+
+    def _cursor_price_html(self, price: float) -> str:
+        """光标价格标签两行 HTML：精确价格 + 相对最新价的涨跌幅偏离。"""
+        latest = self._latest_price
+        if latest is None or latest <= 0:
+            latest = float(self._data[-1][4]) if self._data else price
+        pct = ((price - latest) / latest * 100.0) if latest else 0.0
+        sign = "+" if pct >= 0 else ""
+        pct_text = f"{sign}{pct:.2f}%"
+        if pct > 0:
+            pct_color = self._tokens.up
+        elif pct < 0:
+            pct_color = self._tokens.down
+        else:
+            pct_color = "#CBD5E1"
+        return (
+            f'<span style="font-size:10pt;">{_format_price(price)}</span>'
+            f'<br><span style="font-size:9pt; color:{pct_color}; {_MONO_DIGITS_STYLE}">'
+            f"{pct_text}</span>"
+        )
+
+    def _tooltip_values(self, index: int) -> tuple[dict[str, str], str]:
+        """生成悬浮卡片各字段文本与涨跌方向。"""
+        _, open_d, high_d, low_d, close_d = self._data[index]
+        open_value = float(open_d)
+        high_value = float(high_d)
+        low_value = float(low_d)
+        close_value = float(close_d)
+        change = close_value - open_value
+        change_pct = (change / open_value * 100.0) if open_value else 0.0
+        amplitude = ((high_value - low_value) / open_value * 100.0) if open_value else 0.0
+        change_sign = "+" if change >= 0 else "-"
+        pct_sign = "+" if change_pct >= 0 else ""
+        volume = self._volumes[index] if index < len(self._volumes) else 0.0
+        direction = "up" if close_value >= open_value else "down"
+        values = {
+            "时间": self._tooltip_time_text(index),
+            "开": _format_price(open_value),
+            "高": _format_price(high_value),
+            "低": _format_price(low_value),
+            "收": _format_price(close_value),
+            "涨跌额": f"{change_sign}{_format_price(abs(change))}",
+            "涨跌幅": f"{pct_sign}{change_pct:.2f}%",
+            "振幅": f"{amplitude:.2f}%",
+            "成交量": _compact(volume),
+        }
+        return values, direction
+
+    def _update_tooltip(self, index: int) -> None:
+        """刷新并显示悬浮卡片，自动避开鼠标所在区域与画布边界。"""
+        if self._tooltip is None:
+            return
+        values, direction = self._tooltip_values(index)
+        self._tooltip.update_values(values, direction)
+        self._tooltip.adjustSize()
+        self._position_tooltip()
+        self._tooltip.show()
+        self._tooltip.raise_()
+
+    def _plot_viewport_rect(self) -> QRectF:
+        """主图绘图区在当前视口坐标中的矩形。"""
+        if self._plot is None:
+            return QRectF()
+        view = self._plot.getViewBox()
+        scene_rect = view.sceneBoundingRect()
+        top_left = self._plot.mapFromScene(scene_rect.topLeft())
+        bottom_right = self._plot.mapFromScene(scene_rect.bottomRight())
+        return QRectF(
+            min(top_left.x(), bottom_right.x()),
+            min(top_left.y(), bottom_right.y()),
+            abs(bottom_right.x() - top_left.x()),
+            abs(bottom_right.y() - top_left.y()),
+        )
+
+    def _position_tooltip(self) -> None:
+        """默认停靠左上角；鼠标进入左半区靠近卡片时切到右上角，并钳制在画布内。"""
+        if self._tooltip is None or self._plot is None:
+            return
+        rect = self._plot_viewport_rect()
+        if rect.width() <= 0 or rect.height() <= 0:
+            return
+        self._tooltip.adjustSize()
+        width = float(self._tooltip.width())
+        height = float(self._tooltip.height())
+        margin = _TOOLTIP_MARGIN
+        top_y = rect.top() + margin
+        left_x = rect.left() + margin
+        right_x = rect.right() - width - margin
+        x = left_x
+        cursor = self._hover_viewport_pos
+        if cursor is not None:
+            mx = float(cursor.x())
+            my = float(cursor.y())
+            near_left_card = (
+                mx <= rect.center().x()
+                and mx >= left_x - _TOOLTIP_AVOID_PAD
+                and mx <= left_x + width + _TOOLTIP_AVOID_PAD
+                and my <= top_y + height + _TOOLTIP_AVOID_PAD
+            )
+            if near_left_card:
+                x = right_x
+        min_x = rect.left() + 2.0
+        max_x = max(min_x, rect.right() - width - 2.0)
+        min_y = rect.top() + 2.0
+        max_y = max(min_y, rect.bottom() - height - 2.0)
+        x = min(max(x, min_x), max_x)
+        y = min(max(top_y, min_y), max_y)
+        self._tooltip.move(round(x), round(y))
+
+    def _refresh_tooltip_widths(self) -> None:
+        """按当前字体与数据范围预先算好悬浮卡片数值列宽，避免移动时抖动。"""
+        if self._tooltip is None:
+            return
+        metrics = QFontMetrics(self._tooltip.value_font())
+        time_sample = "0000-00-00" if self._period_seconds >= 86_400 else "00-00 00:00"
+        widths = {"时间": float(metrics.horizontalAdvance(time_sample))}
+        if self._data:
+            prices: list[float] = []
+            max_change = 0.0
+            max_pct = 0.0
+            max_amplitude = 0.0
+            for _, open_d, high_d, low_d, close_d in self._data:
+                open_value = float(open_d)
+                high_value = float(high_d)
+                low_value = float(low_d)
+                close_value = float(close_d)
+                prices.extend((open_value, high_value, low_value, close_value))
+                change = abs(close_value - open_value)
+                max_change = max(max_change, change)
+                if open_value:
+                    max_pct = max(max_pct, abs(change / open_value * 100.0))
+                    max_amplitude = max(
+                        max_amplitude,
+                        abs(high_value - low_value) / open_value * 100.0,
+                    )
+            price_samples = [_format_price(min(prices)), _format_price(max(prices))]
+            price_width = max(metrics.horizontalAdvance(text) for text in price_samples)
+            widths["开"] = float(price_width)
+            widths["高"] = float(price_width)
+            widths["低"] = float(price_width)
+            widths["收"] = float(price_width)
+            widths["涨跌额"] = float(
+                metrics.horizontalAdvance("+" + _format_price(max_change))
+            )
+            widths["涨跌幅"] = float(metrics.horizontalAdvance(f"+{max_pct:.2f}%"))
+            widths["振幅"] = float(metrics.horizontalAdvance(f"{max_amplitude:.2f}%"))
+            max_volume = max(self._volumes, default=0.0)
+            widths["成交量"] = float(metrics.horizontalAdvance(_compact(max_volume)))
+        else:
+            price_width = next(iter(widths.values()), 0.0)
+            for name in ("开", "高", "低", "收", "涨跌额", "涨跌幅", "振幅", "成交量"):
+                widths[name] = price_width
+        self._tooltip.set_value_width(max(widths.values(), default=0.0) + 2.0)
+
+    def _ensure_right_axis_width(self) -> None:
+        """确保右轴宽度足以容纳最新价/倒计时、光标双行价签与刻度文本。"""
+        if self._plot is None or self._right_axis is None:
+            return
+        required = _RIGHT_AXIS_MIN_WIDTH
+        if self._latest is not None:
+            required = max(
+                required,
+                float(self._latest.label.boundingRect().width()) + 12.0,
+            )
+        if self._crosshair is not None:
+            cursor_label = self._crosshair.hline.label
+            if cursor_label.isVisible():
+                required = max(
+                    required,
+                    float(cursor_label.boundingRect().width()) + 12.0,
+                )
+        samples: list[float] = []
+        if self._data:
+            samples.append(float(self._data[-1][4]))
+        if self._latest_price is not None:
+            samples.append(self._latest_price)
+        low, high = self._plot.getViewBox().viewRange()[1]
+        samples.extend((low, high))
+        if samples:
+            metrics = QFontMetrics(self._right_axis.font())
+            tick_width = max(metrics.horizontalAdvance(_format_price(v)) for v in samples)
+            required = max(required, float(tick_width) + 18.0)
+        width = int(required + 0.999)
+        if width != self._right_axis_width:
+            self._right_axis_width = width
+            self._right_axis.setWidth(width)
+
+    def _on_view_resized(self, *_args: Any) -> None:
+        """绘图区尺寸变化时同步右轴标签位置、轴宽与悬浮卡片边界。"""
+        if self._latest is not None:
+            self._latest.label.updatePosition()
+        if self._crosshair is not None:
+            self._crosshair.vline.label.updatePosition()
+            self._crosshair.hline.label.updatePosition()
+        self._ensure_right_axis_width()
+        if self._tooltip is not None and self._tooltip.isVisible():
+            self._position_tooltip()
 
     def _update_legend(self, index: int) -> None:
         """在主图左上角更新当前光标的 MA5 / MA10 / MA20 数值。"""
@@ -354,6 +723,7 @@ class MarketChart(QWidget):
             self._time_axis.set_timestamps(self._timestamps)
 
         self._refresh_period()
+        self._refresh_tooltip_widths()
         self._candles.set_data(self._data)
         self._volume_item.set_data(self._data, self._volumes)
         self._refresh_ma()
@@ -361,9 +731,10 @@ class MarketChart(QWidget):
             self._apply_default_window()
         else:
             self._restore_view(old_low, old_high, old_count)
-        self._hover_index = None
+        self._clear_hover()
         self._set_latest_price(float(self._data[-1][4]))
         self._update_legend(len(self._data) - 1)
+        self._ensure_right_axis_width()
 
     def update_last_bar(self, data: dict[str, Any]) -> None:
         """用实时推送增量更新（或追加）最后一根 K 线。
@@ -408,10 +779,14 @@ class MarketChart(QWidget):
         if self._time_axis is not None:
             self._time_axis.set_timestamps(self._timestamps)
         self._refresh_period()
+        if open_time > last_time:
+            self._refresh_tooltip_widths()
         # 视窗贴着右端时跟随新 K 线；用户已左移浏览历史则保持不动。
         self._restore_view(old_low, old_high, old_count)
         self._set_latest_price(float(row[3]))
         self._update_legend(len(self._data) - 1)
+        if self._hover_index is not None:
+            self._update_tooltip(self._hover_index)
 
     def _refresh_ma(self) -> None:
         """重算并绘制 MA 均线。"""
@@ -486,7 +861,7 @@ class MarketChart(QWidget):
         self._hint.setVisible(self.width() >= 700 and bool(self._data))
 
     def resizeEvent(self, event: QResizeEvent) -> None:
-        """窗口尺寸变化时重新适配视窗、图例与提示。"""
+        """窗口尺寸变化时重新适配视窗、图例、提示与悬浮层边界。"""
         super().resizeEvent(event)
         self._sync_hint_visibility()
         if self._data:
@@ -495,6 +870,9 @@ class MarketChart(QWidget):
             if not self._manual_view:
                 # 子控件宽度在本次事件后才更新，延后一帧再按新宽度适配。
                 QTimer.singleShot(0, self._apply_default_window)
+        if self._tooltip is not None and self._tooltip.isVisible():
+            self._position_tooltip()
+        self._ensure_right_axis_width()
 
     def _reset_view(self) -> None:
         """双击复位到默认视窗。"""
@@ -535,15 +913,22 @@ class MarketChart(QWidget):
         self._latest_price = value
         if not self._latest.isVisible():
             self._latest.show()
+        if not self._latest.label.isVisible():
+            self._latest.label.show()
         self._latest.setPos(value)
-        # ``setPos`` 会让标签按模板重写成单行纯文本，这里强制重绘两行 HTML。
+        # ``setPos`` 会让标签按模板重写成单行纯文本，这里强制重绘 HTML。
         self._latest_html = ""
         self._refresh_latest_label()
         self._start_countdown()
+        if self._hover_price is not None and self._hover_index is not None:
+            self._crosshair.set_price_html(self._cursor_price_html(self._hover_price))
 
     def _start_countdown(self) -> None:
-        """启动每秒倒计时刷新；图表不可见时不启动，避免后台空转。"""
-        if self.isVisible() and not self._countdown_timer.isActive():
+        """启动每秒倒计时刷新；超日线周期或图表不可见时不启动。"""
+        if not supports_countdown(self._period_seconds):
+            self._stop_countdown()
+            return
+        if self.isVisible() and self._latest_price is not None and not self._countdown_timer.isActive():
             self._countdown_timer.start()
 
     def _stop_countdown(self) -> None:
@@ -552,42 +937,56 @@ class MarketChart(QWidget):
 
     def set_period(self, interval: str) -> None:
         """切换周期时立即更新倒计时，无需等待新的 K 线快照。"""
-        seconds = PERIOD_SECONDS.get(interval)
-        if seconds is None:
+        raw = str(interval).strip()
+        if raw not in PERIOD_SECONDS and raw.lower() not in PERIOD_SECONDS:
             return
+        seconds = period_seconds(raw)
         self._period_seconds = seconds
-        self._interval = interval
+        self._interval = raw
         self._latest_html = ""
-        self._refresh_latest_label()
+        self._refresh_tooltip_widths()
+        if supports_countdown(seconds):
+            self._refresh_latest_label()
+            self._start_countdown()
+        else:
+            self._stop_countdown()
+            self._refresh_latest_label()
 
     def _refresh_period(self) -> None:
         """按当前 K 线时间戳重算周期秒数（切换周期/交易对时立即生效）。"""
-        self._period_seconds = (
-            PERIOD_SECONDS[self._interval]
-            if self._interval in PERIOD_SECONDS
-            else period_seconds_from_timestamps(self._timestamps)
-        )
+        if self._interval is not None:
+            self._period_seconds = period_seconds(self._interval)
+        else:
+            self._period_seconds = period_seconds_from_timestamps(self._timestamps)
 
     def _refresh_latest_label(self) -> None:
-        """把价签重绘为两行：最新价 + 当前 K 线的收线倒计时。
+        """把价签重绘为最新价 + 收线倒计时；超日线周期只显示单行最新价。
 
         ``InfLineLabel`` 只接受单行模板文本，而且 ``setPos`` 会按模板重写
         标签，所以这里直接设 HTML；文本未变化时跳过，避免每秒重复排版。
         """
         if self._latest is None or self._latest_price is None:
             return
-        html = (
-            f'<span style="font-size:10px;">{_format_price(self._latest_price)}</span>'
-            f'<br><span style="font-size:9pt;{_MONO_DIGITS_STYLE}">'
-            f"{self._countdown_text()}</span>"
-        )
+        price_span = f'<span style="font-size:10px;">{_format_price(self._latest_price)}</span>'
+        if supports_countdown(self._period_seconds):
+            html = (
+                f"{price_span}"
+                f'<br><span style="font-size:9pt;{_MONO_DIGITS_STYLE}">'
+                f"{self._countdown_text()}</span>"
+            )
+        else:
+            html = price_span
         if html == self._latest_html:
             return
         self._latest_html = html
         self._latest.label.setHtml(html)
+        self._latest.label.updatePosition()
+        self._ensure_right_axis_width()
 
     def _countdown_text(self) -> str:
-        """价签第二行：距离当前 K 线收线的倒计时（对齐 HTX / TradingView）。"""
+        """价签第二行：距离当前 K 线收线的倒计时（超日线周期不显示）。"""
+        if not supports_countdown(self._period_seconds):
+            return ""
         return format_countdown(self._remaining_seconds(), self._period_seconds)
 
     def _remaining_seconds(self) -> int:
@@ -602,8 +1001,9 @@ class MarketChart(QWidget):
             self._start_countdown()
 
     def hideEvent(self, event: QHideEvent) -> None:
-        """图表隐藏时停表，避免后台每秒空转。"""
+        """图表隐藏时停表并清理悬浮层，避免后台空转与残留。"""
         self._stop_countdown()
+        self._clear_hover()
         super().hideEvent(event)
 
     def _show_empty(self) -> None:
@@ -616,13 +1016,19 @@ class MarketChart(QWidget):
         self._latest_html = ""
         if self._latest is not None:
             self._latest.hide()
+            self._latest.label.hide()
         if self._crosshair is not None:
             self._crosshair.hide()
+        if self._tooltip is not None:
+            self._tooltip.hide()
+        self._hover_index = None
+        self._hover_viewport_pos = None
+        self._hover_price = None
         self._placeholder.setText("暂无行情数据")
         self._placeholder.show()
 
     def apply_theme(self, tokens: ThemeTokens) -> None:
-        """主题切换时更新图表背景、坐标轴与自绘元素。"""
+        """主题切换时更新图表背景、坐标轴、悬浮卡片与自绘元素。"""
         self._tokens = tokens
         if self._plot is None or self._candles is None or self._volume_item is None:
             return
@@ -640,16 +1046,31 @@ class MarketChart(QWidget):
             item.setPen(pg.mkPen(_MA_COLORS[index], width=1.2))
         if self._crosshair is not None:
             self._crosshair.apply_theme(tokens)
+        if self._tooltip is not None:
+            self._tooltip.set_theme(tokens)
         if self._latest is not None:
             self._latest.setPen(pg.mkPen(tokens.accent, width=1, style=Qt.PenStyle.DashLine))
-            self._latest.label.setColor(tokens.on_accent)
-            self._latest.label.fill = pg.mkBrush(tokens.accent)
-            self._latest.label.border = pg.mkPen(tokens.accent)
+            latest_fill, latest_text = _latest_label_colors(tokens)
+            self._latest.label.setColor(latest_text)
+            self._latest.label.fill = pg.mkBrush(latest_fill)
+            self._latest.label.border = pg.mkPen(tokens.border_strong)
             self._latest.label.update()
         self._placeholder.setStyleSheet(f"color: {tokens.muted};")
         if self._data:
             index = self._hover_index if self._hover_index is not None else len(self._data) - 1
             self._update_legend(index)
+        if self._hover_index is not None and self._hover_price is not None:
+            self._update_tooltip(self._hover_index)
+            if self._crosshair is not None:
+                self._crosshair.set_price_html(self._cursor_price_html(self._hover_price))
+        self._ensure_right_axis_width()
+
+
+def _latest_label_colors(tokens: ThemeTokens) -> tuple[str, str]:
+    """实时价格卡片配色：浅色主题黑字白底，深色主题白字黑底。"""
+    if tokens.name == "light":
+        return "#FFFFFF", "#0F172A"
+    return "#000000", "#FFFFFF"
 
 
 def _format_price(value: float) -> str:

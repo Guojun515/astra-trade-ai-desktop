@@ -1100,6 +1100,41 @@ def test_market_chart_labels_use_rounded_background() -> None:
     importlib.util.find_spec("PySide6") is None or importlib.util.find_spec("pyqtgraph") is None,
     reason="未安装 PySide6 / pyqtgraph（uv sync --extra ui）",
 )
+def test_market_page_defers_theme_apply_until_visible() -> None:
+    """隐藏页面的图表主题刷新应延后到重新显示，避免切主题时阻塞界面。"""
+    from PySide6.QtWidgets import QApplication
+
+    from astra_trade.apps.desktop.theme.theme_manager import ThemeName
+    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
+    from astra_trade.apps.desktop.views.market import MarketPage
+
+    app = QApplication.instance() or QApplication([])
+    context = DesktopContext()
+    context.account_id = 1
+    context.token = ""
+    context.client = None
+    page = MarketPage(context)
+    assert page.chart._tokens.name == "light"
+
+    context.theme.set_theme(ThemeName.DARK)
+    app.processEvents()
+    # 页面不可见时不立即刷新图表；切到行情页显示时再补做。
+    assert page.chart._tokens.name == "light"
+
+    page.resize(1000, 800)
+    page.show()
+    app.processEvents()
+    assert page.chart._tokens.name == "dark"
+
+    page.deleteLater()
+    context.close()
+    app.processEvents()
+
+
+@pytest.mark.skipif(
+    importlib.util.find_spec("PySide6") is None or importlib.util.find_spec("pyqtgraph") is None,
+    reason="未安装 PySide6 / pyqtgraph（uv sync --extra ui）",
+)
 def test_base_page_scope_callback_sees_fresh_availability() -> None:
     """作用域回调必须读到刷新后的 ``_blocked``，而不是上一个账户的旧值。"""
     from PySide6.QtWidgets import QApplication

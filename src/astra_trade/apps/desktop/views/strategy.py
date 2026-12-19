@@ -420,8 +420,12 @@ class StrategyPage(BasePage):
             level="success",
         )
 
-    def _apply_theme(self, _tokens: Any) -> None:
-        """主题切换后重建行卡片，刷新颜色。"""
+    def _apply_theme(self, tokens: Any) -> None:
+        """主题切换后重建行卡片；页面隐藏时延后到重新显示再执行。"""
+        self._run_theme_update(tokens, self._refresh_theme_rows)
+
+    def _refresh_theme_rows(self, _tokens: Any) -> None:
+        """按当前主题重建策略行卡片。"""
         self._rebuild_rows()
 
     def _on_row_action(self, key: str) -> None:

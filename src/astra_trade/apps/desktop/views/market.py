@@ -418,10 +418,7 @@ class MarketPage(BasePage):
         self.content.addLayout(body, 67)
         self.content.addWidget(self.sentiment_panel, 33)
 
-        context.theme.add_listener(self.chart.apply_theme)
-        context.theme.add_listener(self.depth_panel.apply_theme)
-        context.theme.add_listener(self.trade_panel.apply_theme)
-        context.theme.add_listener(self.sentiment_panel.apply_theme)
+        context.theme.add_listener(self._on_theme_changed)
         # 盘口配色是独立于主题的偏好，切换后由上下文广播到这里重绘。
         context.add_depth_color_listener(self._on_depth_color_changed)
         context.add_kline_session_listener(self._on_kline_session_changed)
@@ -433,6 +430,17 @@ class MarketPage(BasePage):
         self._fallback_timer.setInterval(_FALLBACK_REFRESH_MS)
         self._fallback_timer.timeout.connect(self._poll_fallback)
         self._apply_market_mode()
+
+    def _on_theme_changed(self, tokens: Any) -> None:
+        """主题切换时刷新行情子组件；页面隐藏时延后到重新显示再刷新。"""
+        self._run_theme_update(tokens, self._apply_theme_to_children)
+
+    def _apply_theme_to_children(self, tokens: Any) -> None:
+        """把主题令牌应用到 K 线图、盘口、成交与舆情面板。"""
+        self.chart.apply_theme(tokens)
+        self.depth_panel.apply_theme(tokens)
+        self.trade_panel.apply_theme(tokens)
+        self.sentiment_panel.apply_theme(tokens)
 
     def _bar_limit(self, timeframe: str) -> int:
         """按周期请求约 30 天历史，供缩放与平移使用。"""

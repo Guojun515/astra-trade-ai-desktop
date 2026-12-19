@@ -53,8 +53,8 @@ def test_latest_label_lives_in_right_axis_and_candles_have_padding() -> None:
     label = chart._latest.label
     axis_rect = axis.mapRectToScene(axis.rect())
     label_rect = label.mapRectToScene(label.boundingRect())
-    assert label_rect.left() >= axis_rect.left() - 1
-    assert label_rect.right() <= axis_rect.right() + 1
+    assert label_rect.left() >= axis_rect.left() + 3
+    assert label_rect.right() <= axis_rect.right() - 2
     low, high = view.viewRange()[0]
     bar_spacing = (axis_rect.left() - view.mapViewToScene(pg.Point(0, 0)).x()) / (high - low)
     candle_right = view.mapViewToScene(pg.Point(len(chart._data) - 1, 0)).x()
@@ -256,6 +256,228 @@ def test_low_price_candles_stay_within_price_range_and_render_doji() -> None:
     ]
     assert any(doji_hits)
 
+    chart.deleteLater()
+    app.processEvents()
+
+
+def test_kline_tooltip_fields_formatting_and_auto_avoidance() -> None:
+    """悬浮卡片展示完整 OHLC/涨跌/振幅/成交量，并在左半区自动避让到右上角。"""
+    import pyqtgraph as pg
+    from PySide6.QtCore import QPointF, Qt
+
+    from astra_trade.apps.desktop.charts.market_chart import MarketChart
+    from astra_trade.apps.desktop.theme.tokens import LIGHT_TOKENS
+
+    app = _app()
+    chart = MarketChart(LIGHT_TOKENS)
+    chart.resize(900, 520)
+    chart.set_klines(_bars(), reset_view=True)
+    chart.set_period("15m")
+    chart.show()
+    app.processEvents()
+
+    view = chart._plot.getViewBox()
+    chart._on_mouse_moved(view.mapViewToScene(pg.Point(30, 48070)))
+    app.processEvents()
+
+    tooltip = chart._tooltip
+    assert tooltip is not None and tooltip.isVisible()
+    assert tooltip.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+    values = tooltip.value_texts()
+    assert values["开"] == "48,000.00"
+    assert values["高"] == "48,130.00"
+    assert values["低"] == "47,900.00"
+    assert values["收"] == "48,080.00"
+    assert values["涨跌额"] == "+80.00"
+    assert values["涨跌幅"] == "+0.17%"
+    assert values["振幅"] == "0.48%"
+    assert values["成交量"] == "12.00"
+    # 日内周期时间显示 MM-DD HH:mm。
+    assert len(values["时间"]) == 11 and values["时间"][2] == "-" and values["时间"][5] == " "
+
+    plot_rect = chart._plot_viewport_rect()
+    geometry = tooltip.geometry()
+    assert plot_rect.contains(geometry.topLeft())
+    assert plot_rect.contains(geometry.bottomRight())
+
+    # 光标进入左上角卡片附近时，卡片自动避让到右上角。
+    chart._hover_viewport_pos = QPointF(plot_rect.left() + 20, plot_rect.top() + 20)
+    chart._position_tooltip()
+    moved = tooltip.geometry()
+    assert moved.left() > geometry.left()
+    assert moved.top() == geometry.top()
+    assert plot_rect.contains(moved.topLeft())
+    assert plot_rect.contains(moved.bottomRight())
+
+    # 鼠标离开 K 线区域（如移到坐标轴外侧）时自动隐藏。
+    chart._on_mouse_moved(view.mapViewToScene(pg.Point(30, 999999)))
+    assert not tooltip.isVisible()
+    chart.deleteLater()
+    app.processEvents()
+
+
+def test_cursor_price_label_two_lines_clamped_and_higher_z() -> None:
+    """光标价格标签双行显示精确价格与偏离，钳制在右轴内且层级高于最新价。"""
+    import pyqtgraph as pg
+
+    from astra_trade.apps.desktop.charts.market_chart import MarketChart
+    from astra_trade.apps.desktop.theme.tokens import LIGHT_TOKENS
+
+    app = _app()
+    chart = MarketChart(LIGHT_TOKENS)
+    chart.resize(900, 520)
+    chart.set_klines(_bars(), reset_view=True)
+    chart.set_period("15m")
+    chart.show()
+    app.processEvents()
+
+    view = chart._plot.getViewBox()
+    low, high = view.viewRange()[1]
+    cursor_label = chart._crosshair.hline.label
+    assert cursor_label.zValue() > chart._latest.label.zValue()
+
+    for y in (low + (high - low) * 0.01, high - (high - low) * 0.01):
+        chart._on_mouse_moved(view.mapViewToScene(pg.Point(30, y)))
+        app.processEvents()
+        html = cursor_label.toHtml()
+        assert "<br" in html.lower()
+        assert "%" in html
+        axis_rect = chart._right_axis.mapRectToScene(chart._right_axis.rect())
+        label_rect = cursor_label.mapRectToScene(cursor_label.boundingRect())
+        assert label_rect.top() >= axis_rect.top() - 1
+        assert label_rect.bottom() <= axis_rect.bottom() + 1
+        assert label_rect.left() >= axis_rect.left() + 3
+        assert label_rect.right() <= axis_rect.right() - 2
+        assert chart._right_axis.width() >= label_rect.width() + 8
+
+    chart._clear_hover()
+    assert not chart._crosshair.hline.isVisible()
+    chart.deleteLater()
+    app.processEvents()
+
+
+def test_weekly_period_hides_countdown_and_daily_tooltip_uses_date() -> None:
+    """周线隐藏倒计时仅显示最新价；日线悬浮时间显示完整日期。"""
+    import pyqtgraph as pg
+
+    from astra_trade.apps.desktop.charts.market_chart import MarketChart
+    from astra_trade.apps.desktop.theme.tokens import DARK_TOKENS
+
+    app = _app()
+    chart = MarketChart(DARK_TOKENS)
+    chart.resize(900, 520)
+    chart.set_klines(_bars(), reset_view=True)
+    chart.show()
+    app.processEvents()
+    chart.set_period("1w")
+    app.processEvents()
+    assert chart._countdown_text() == ""
+    assert not chart._countdown_timer.isActive()
+    assert "<br" not in chart._latest.label.toHtml().lower()
+
+    chart.set_period("1h")
+    app.processEvents()
+    assert chart._countdown_timer.isActive()
+    assert chart._countdown_text().count(":") == 2
+    assert "<br" in chart._latest.label.toHtml().lower()
+
+    chart.set_period("1d")
+    view = chart._plot.getViewBox()
+    chart._on_mouse_moved(view.mapViewToScene(pg.Point(30, 48070)))
+    app.processEvents()
+    time_text = chart._tooltip.value_texts()["时间"]
+    assert len(time_text) == 10 and time_text.count("-") == 2
+
+    chart.deleteLater()
+    app.processEvents()
+
+
+def test_latest_price_card_uses_theme_colors_and_compact_width() -> None:
+    """实时价卡片浅色主题黑字白底、深色主题白字黑底，并缩短最小宽度。"""
+    from astra_trade.apps.desktop.charts.market_chart import (
+        _LATEST_LABEL_MIN_WIDTH_PX,
+        MarketChart,
+    )
+    from astra_trade.apps.desktop.theme.tokens import DARK_TOKENS, LIGHT_TOKENS
+
+    app = _app()
+    chart = MarketChart(LIGHT_TOKENS)
+    chart.resize(900, 520)
+    chart.set_klines(_bars(), reset_view=True)
+    chart.set_period("15m")
+    chart.show()
+    app.processEvents()
+    label = chart._latest.label
+    assert label.color.name().lower() == "#0f172a"
+    assert label.fill.color().name().lower() == "#ffffff"
+    assert _LATEST_LABEL_MIN_WIDTH_PX <= 80
+    assert label.boundingRect().width() < 96
+
+    chart.apply_theme(DARK_TOKENS)
+    app.processEvents()
+    assert label.color.name().lower() == "#ffffff"
+    assert label.fill.color().name().lower() == "#000000"
+
+    chart.deleteLater()
+    app.processEvents()
+
+
+def test_right_axis_labels_are_painted_not_clipped_by_viewbox() -> None:
+    """最新价与光标价签必须真正绘制在右轴区域，不能被 ViewBox 裁掉。"""
+    import pyqtgraph as pg
+    from PySide6.QtGui import QColor
+
+    from astra_trade.apps.desktop.charts.market_chart import MarketChart
+    from astra_trade.apps.desktop.theme.tokens import LIGHT_TOKENS
+
+    app = _app()
+    chart = MarketChart(LIGHT_TOKENS)
+    chart.resize(900, 520)
+    chart.set_klines(_bars(), reset_view=True)
+    chart.set_period("15m")
+    chart.show()
+    app.processEvents()
+    view = chart._plot.getViewBox()
+    chart._on_mouse_moved(view.mapViewToScene(pg.Point(30, 48070)))
+    app.processEvents()
+
+    viewport = chart._plot.viewport()
+    pixmap = viewport.grab()
+    image = pixmap.toImage()
+    dpr = pixmap.devicePixelRatio()
+    axis = chart._right_axis
+    axis_rect = axis.mapRectToScene(axis.rect())
+    top_left = chart._plot.mapFromScene(axis_rect.topLeft())
+    bottom_right = chart._plot.mapFromScene(axis_rect.bottomRight())
+    border = QColor(LIGHT_TOKENS.border_strong)
+    dark = QColor("#0F172A")
+    border_hits = 0
+    dark_hits = 0
+    x0 = max(0, int(top_left.x() * dpr))
+    x1 = min(image.width(), int(bottom_right.x() * dpr))
+    y0 = max(0, int(top_left.y() * dpr))
+    y1 = min(image.height(), int(bottom_right.y() * dpr))
+    for y in range(y0, y1):
+        for x in range(x0, x1):
+            color = image.pixelColor(x, y)
+            if (
+                abs(color.red() - border.red()) < 15
+                and abs(color.green() - border.green()) < 15
+                and abs(color.blue() - border.blue()) < 15
+            ):
+                border_hits += 1
+            if (
+                abs(color.red() - dark.red()) < 15
+                and abs(color.green() - dark.green()) < 15
+                and abs(color.blue() - dark.blue()) < 15
+            ):
+                dark_hits += 1
+    # 最新价卡片的白底边框与光标价签的深色底都必须真实绘制在右轴区域。
+    assert border_hits > 0
+    assert dark_hits > 0
+
+    chart._clear_hover()
+    app.processEvents()
     chart.deleteLater()
     app.processEvents()
 

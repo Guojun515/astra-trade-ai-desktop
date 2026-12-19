@@ -49,6 +49,13 @@ _MAX_TIME_TICKS = 400
 _LABEL_RADIUS_PX = 5.0
 # 文字与背景边缘的留白（像素），避免数字贴着圆角。
 _LABEL_PADDING_PX = 6
+# 右轴标签相对坐标轴左边缘的内缩：比刻度文字略靠左一点，既不完全贴住 K 线
+# 绘图区边框，也不显得离价格轴太远。
+_AXIS_LABEL_INSET = 6.0
+# 光标价格标签固定采用高对比深色底白字，避免与红绿蜡烛/持仓线混在一起。
+_CURSOR_LABEL_FILL = "#0F172A"
+_CURSOR_LABEL_BORDER = "#475569"
+_CURSOR_LABEL_TEXT = "#FFFFFF"
 
 
 def price_decimals(values: list[float], spacing: float) -> int:
@@ -252,11 +259,28 @@ class RoundedInfLineLabel(pg.InfLineLabel):  # type: ignore[misc]
                 默认宽度不足时向左撑宽以保持右边缘不动，锚定轴时向右撑宽。
         """
         self._axis: Any | None = kwargs.pop("axis", None)
+        self._detached = False
         self.radius_px = float(kwargs.pop("radius_px", _LABEL_RADIUS_PX))
         self.min_width_px = float(kwargs.pop("min_width_px", 0.0))
         padding = int(kwargs.pop("padding", _LABEL_PADDING_PX))
         super().__init__(line, text=text, **kwargs)
         self.textItem.document().setDocumentMargin(padding)
+
+    def detach_to_scene(self) -> None:
+        """挂到价格轴时改为场景顶层项，避免被 ViewBox 裁剪掉轴区域标签。"""
+        if self._axis is None or self._detached:
+            return
+        scene = self.scene()
+        if scene is None:
+            parent = self.parentItem()
+            if parent is not None:
+                scene = parent.scene()
+        if scene is None:
+            return
+        self.setParentItem(None)
+        scene.addItem(self)
+        self._detached = True
+        self.updatePosition()
 
     def _label_rect(self) -> Any:
         """标签背景矩形；宽度不足 ``min_width_px`` 时向左撑宽。"""
@@ -283,10 +307,20 @@ class RoundedInfLineLabel(pg.InfLineLabel):  # type: ignore[misc]
         x_range = view.viewRange()[0]
         price_y = view.mapViewToScene(pg.Point(x_range[0], self.line.value())).y()
         # 轴内上下各留半个标签高度，避免价格贴近视窗边缘时标签越出坐标轴。
-        half_height = max(self.textItem.boundingRect().height(), 36.0) / 2
+        label_height = max(
+            self.boundingRect().height(),
+            self.textItem.boundingRect().height(),
+            24.0,
+        )
+        half_height = label_height / 2
         y = min(max(price_y, axis_rect.top() + half_height), axis_rect.bottom() - half_height)
-        point = self.line.mapFromScene(pg.Point(axis_rect.left() + 2, y))
-        self.setPos(point)
+        if self._detached:
+            self.setPos(axis_rect.left() + _AXIS_LABEL_INSET, y)
+        else:
+            point = self.line.mapFromScene(
+                pg.Point(axis_rect.left() + _AXIS_LABEL_INSET, y)
+            )
+            self.setPos(point)
         self.setAnchor((0, 0.5))
 
     def boundingRect(self) -> Any:
@@ -324,7 +358,13 @@ class RoundedInfLineLabel(pg.InfLineLabel):  # type: ignore[misc]
 class Crosshair:
     """主图上的十字光标与时间/价格标签。"""
 
-    def __init__(self, plot: pg.PlotWidget, tokens: ThemeTokens) -> None:
+    def __init__(
+        self,
+        plot: pg.PlotWidget,
+        tokens: ThemeTokens,
+        *,
+        right_axis: Any | None = None,
+    ) -> None:
         """创建十字光标。"""
         self._plot = plot
         self._tokens = tokens
@@ -339,11 +379,23 @@ class Crosshair:
         # 坐标轴上的时间/价格框改用圆角标签；构造 InfiniteLine 时不传 label，
         # 避免默认的直角标签作为子项重复绘制。
         self.vline.label = RoundedInfLineLabel(self.vline, text=" ", **label_opts)
-        self.hline.label = RoundedInfLineLabel(
-            self.hline, text=" ", **{**label_opts, "position": 0.97}
-        )
+        price_opts: dict[str, Any] = {
+            "position": 0.97,
+            "color": _CURSOR_LABEL_TEXT,
+            "fill": pg.mkBrush(_CURSOR_LABEL_FILL),
+            "border": pg.mkPen(_CURSOR_LABEL_BORDER),
+            "radius_px": 5.0,
+            "anchors": [(0, 0.5)],
+        }
+        if right_axis is not None:
+            price_opts["axis"] = right_axis
+        self.hline.label = RoundedInfLineLabel(self.hline, text=" ", **price_opts)
         plot.addItem(self.vline, ignoreBounds=True)
         plot.addItem(self.hline, ignoreBounds=True)
+        self.hline.label.detach_to_scene()
+        # 光标价格标签需要压在最新价价签及持仓/挂单价标签之上。
+        self.vline.label.setZValue(900)
+        self.hline.label.setZValue(1_000)
         self.hide()
 
     def set_position(self, x: float, y: float) -> None:
@@ -359,15 +411,24 @@ class Crosshair:
         """更新横线右侧的价格标签。"""
         self.hline.label.setFormat(text)
 
+    def set_price_html(self, html: str) -> None:
+        """用两行 HTML（精确价格 + 相对最新价偏离）更新光标价格标签。"""
+        self.hline.label.setHtml(html)
+        self.hline.label.updatePosition()
+
     def show(self) -> None:
         """显示十字光标。"""
         self.vline.show()
         self.hline.show()
+        self.vline.label.show()
+        self.hline.label.show()
 
     def hide(self) -> None:
         """隐藏十字光标。"""
         self.vline.hide()
         self.hline.hide()
+        self.vline.label.hide()
+        self.hline.label.hide()
 
     def apply_theme(self, tokens: ThemeTokens) -> None:
         """主题切换后刷新线色与标签底色。"""
@@ -375,10 +436,15 @@ class Crosshair:
         pen = dash_pen(tokens)
         for line in (self.vline, self.hline):
             line.setPen(pen)
-            line.label.setColor(tokens.text)
-            line.label.fill = pg.mkBrush(tokens.surface_alt)
-            line.label.border = pg.mkPen(tokens.border)
-            line.label.update()
+        self.vline.label.setColor(tokens.text)
+        self.vline.label.fill = pg.mkBrush(tokens.surface_alt)
+        self.vline.label.border = pg.mkPen(tokens.border)
+        self.vline.label.update()
+        # 光标价格标签始终保持深底白字的高对比样式，不随主题变浅。
+        self.hline.label.setColor(_CURSOR_LABEL_TEXT)
+        self.hline.label.fill = pg.mkBrush(_CURSOR_LABEL_FILL)
+        self.hline.label.border = pg.mkPen(_CURSOR_LABEL_BORDER)
+        self.hline.label.update()
 
 
 __all__ = [

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import gc
+import time
 from datetime import datetime
 from typing import Any
 
@@ -50,6 +51,8 @@ _PROCESS_ACTION_LABELS = {"start": "启动", "stop": "停止", "restart": "重�
 
 _ROW_MIN_HEIGHT = 34
 _FORM_SPACING = 13
+# 主题切换涉及全局 QSS 重刷，至少保留一小段可见加载时间，让旋转指示器真正转起来。
+_THEME_MIN_LOADING_MS = 450
 
 # K 线历史保留天数选项；长期回测才需要更久的盘面，默认 90 天。
 _KEEP_DAYS_CHOICES = (30, 90, 180, 365)
@@ -348,7 +351,12 @@ class SettingsPage(BasePage):
         self.tabs.set_current(name, emit=True)
 
     def _persist_ui_settings(
-        self, payload: dict[str, Any], ok_message: str, fail_message: str
+        self,
+        payload: dict[str, Any],
+        ok_message: str,
+        fail_message: str,
+        *,
+        min_visible_ms: int = 0,
     ) -> None:
         """异步持久化 UI 设置：请求在途展示遮罩，返回后提示结果。
 
@@ -356,7 +364,17 @@ class SettingsPage(BasePage):
             payload: 待写入 ``ui_settings`` 的键值。
             ok_message: 保存成功的文案。
             fail_message: 后台拒绝写入时的文案（本地已生效）。
+            min_visible_ms: 遮罩至少保持可见的毫秒数，确保加载指示器有可见旋转帧。
         """
+        self._ui_overlay.show_overlay()
+        visible_since = time.monotonic()
+
+        def finish(callback: Any) -> None:
+            remaining = min_visible_ms - int((time.monotonic() - visible_since) * 1000)
+            if remaining > 0:
+                QTimer.singleShot(remaining, callback)
+            else:
+                callback()
 
         def done(result: Any) -> None:
             self._ui_overlay.hide_overlay()
@@ -374,8 +392,11 @@ class SettingsPage(BasePage):
                 level="error",
             )
 
-        self._ui_overlay.show_overlay()
-        self.context.fetch_async(lambda client: client.update_ui_settings(payload), done, failed)
+        self.context.fetch_async(
+            lambda client: client.update_ui_settings(payload),
+            lambda result: finish(lambda: done(result)),
+            lambda message: finish(lambda: failed(message)),
+        )
 
     def change_theme(self, index: int) -> None:
         """切换并应用主题；本地即时生效，持久化异步并展示 loading。
@@ -396,17 +417,27 @@ class SettingsPage(BasePage):
             app = QApplication.instance()
             if app is not None:
                 self.context.theme.apply(app)
+            # 主题切换后让遮罩与旋转指示器立即恢复绘制，再发起异步持久化。
+            self._ui_overlay.show_overlay("正在切换主题…")
+            self._ui_overlay.repaint()
             self.theme.setEnabled(True)
+            remaining_ms = max(
+                0,
+                _THEME_MIN_LOADING_MS
+                - int((time.monotonic() - theme_started_at) * 1000),
+            )
             self._persist_ui_settings(
                 {"theme": name},
                 f"主题已保存：{label}",
                 "主题已应用，但写入 SQLite 失败，请检查后台连接",
+                min_visible_ms=remaining_ms,
             )
 
         self._ui_overlay.show_overlay("正在切换主题…")
         # 强制立即重绘一帧，让遮罩与指示器先出现在重活之前。
         self._ui_overlay.repaint()
         QApplication.processEvents()
+        theme_started_at = time.monotonic()
         QTimer.singleShot(0, apply_and_persist)
 
     def change_depth_color(self, index: int) -> None:

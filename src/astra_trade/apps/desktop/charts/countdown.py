@@ -18,15 +18,20 @@ import itertools
 import time
 from collections.abc import Sequence
 
-# 行情中心支持的 K 线周期及其秒数。
+# 行情中心支持的 K 线周期及其秒数（含小时级与周/月线；月线按 30 天近似）。
 PERIOD_SECONDS: dict[str, int] = {
     "1m": 60,
     "5m": 300,
     "15m": 900,
     "30m": 1_800,
     "1h": 3_600,
+    "2h": 7_200,
     "4h": 14_400,
+    "6h": 21_600,
+    "12h": 43_200,
     "1d": 86_400,
+    "1w": 604_800,
+    "1M": 2_592_000,
 }
 
 # 数据不足两根 K 线时的兜底周期。
@@ -40,12 +45,21 @@ def period_seconds(interval: str) -> int:
     """把周期标识换算为秒数。
 
     Args:
-        interval: 周期标识，例如 ``15m``；大小写与首尾空格不敏感。
+        interval: 周期标识，例如 ``15m``；分时周期大小写不敏感，
+            月线 ``1M`` 与分钟 ``1m`` 区分大小写。
 
     Returns:
         该周期的秒数；未知标识回退为 60 秒。
     """
-    return PERIOD_SECONDS.get(str(interval).strip().lower(), _DEFAULT_PERIOD_SECONDS)
+    raw = str(interval).strip()
+    if raw in PERIOD_SECONDS:
+        return PERIOD_SECONDS[raw]
+    return PERIOD_SECONDS.get(raw.lower(), _DEFAULT_PERIOD_SECONDS)
+
+
+def supports_countdown(period: int) -> bool:
+    """周期是否需要显示收线倒计时（超过日线隐藏倒计时）。"""
+    return 0 < int(period) <= _DAY_SECONDS
 
 
 def period_seconds_from_timestamps(timestamps: Sequence[int]) -> int:
@@ -138,4 +152,5 @@ __all__ = [
     "period_seconds",
     "period_seconds_from_timestamps",
     "remaining_seconds",
+    "supports_countdown",
 ]

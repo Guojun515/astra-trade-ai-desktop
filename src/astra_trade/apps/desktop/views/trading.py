@@ -422,7 +422,11 @@ class TradingPage(BasePage):
         self.symbol_filter.setEnabled(self.tabs.widget(index) is not self.analysis)
 
     def _apply_theme(self, tokens: Any) -> None:
-        """主题切换后刷新盈亏分析 KPI 图标与图表颜色。"""
+        """主题切换后刷新盈亏分析；页面隐藏时延后到重新显示再执行。"""
+        self._run_theme_update(tokens, self._refresh_theme_widgets)
+
+    def _refresh_theme_widgets(self, tokens: Any) -> None:
+        """刷新盈亏分析 KPI 图标、图表颜色与行卡片。"""
         for card in self.pnl_cards.values():
             card.apply_theme(tokens)
         self.realized_sparkline.apply_theme(tokens)
