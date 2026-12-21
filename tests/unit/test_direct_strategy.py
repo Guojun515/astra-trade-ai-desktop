@@ -10,9 +10,11 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from astra_trade.apps.worker.backend import WorkerToolBackend
 from astra_trade.libs.common.time import utc_now_ms
-from astra_trade.libs.domain.risk import RiskConfig, RiskRecordType
+from astra_trade.libs.domain.risk import RiskConfig, RiskRecordType, TakeProfitMode
 from astra_trade.libs.domain.strategy import (
     DirectConfig,
+    GridConfig,
+    GridMode,
     StrategyDefinition,
     StrategyMode,
     StrategyStatus,
@@ -57,8 +59,8 @@ async def build_services(
         RiskConfig(
             enable_trading=True,
             max_leverage=10,
-            max_order_amount=Decimal("1000"),
             max_position_amount=Decimal("5000"),
+            max_total_position_amount=Decimal("10000"),
             atr_timeframe="1h",
             atr_period=14,
             atr_multiplier=Decimal("2"),
@@ -424,7 +426,7 @@ async def test_worker_create_strategy_keeps_account_scope(
 async def test_worker_preflight_reports_margin_limits(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    """预检超限时降到单笔上限，并返回按杠杆换算后的最大保证金。"""
+    """预检不再按单笔降额，并返回单策略仓位与总名义额度换算的保证金上限。"""
     strategies, trading_repo, risk, trading, market = await build_services(session_factory)
     direct = DirectStrategyEngine(strategies, trading, risk, market)
     grid = GridStrategyEngine(strategies, EngineGridPort(trading), risk, market)
@@ -441,8 +443,8 @@ async def test_worker_preflight_reports_margin_limits(
         RiskConfig(
             enable_trading=True,
             max_leverage=10,
-            max_order_amount=Decimal("100"),
-            max_position_amount=Decimal("5000"),
+            max_position_amount=Decimal("500"),
+            max_total_position_amount=Decimal("1000"),
         )
     )
     await trading.refresh_account()
@@ -458,13 +460,14 @@ async def test_worker_preflight_reports_margin_limits(
     )
 
     assert result["approved"] is True
-    assert result["plan"]["notional"] == "100"
-    assert result["plan"]["volume"] == "1"
-    assert result["plan"]["requested_notional"] == "300"
-    assert result["adjusted"]["amount"] == "33.33333333"
+    assert result["plan"]["notional"] == "300"
+    assert result["plan"]["volume"] == "3"
+    assert "adjusted" not in result
     assert result["limits"]["leverage"] == 3
-    assert result["limits"]["max_margin"] == "33.33333333"
-    assert result["limits"]["max_margin_by_leverage"]["3"] == "33.33333333"
+    assert result["limits"]["max_position_amount"] == "500.00000000"
+    assert result["limits"]["max_total_position_amount"] == "1000.00000000"
+    assert result["limits"]["max_margin"] == "166.66666666"
+    assert result["limits"]["max_margin_by_leverage"]["3"] == "166.66666666"
     assert "min_margin" in result["limits"]
 
 
@@ -519,8 +522,8 @@ async def test_worker_preflight_market_renew_failure_guides_retry(
         RiskConfig(
             enable_trading=True,
             max_leverage=10,
-            max_order_amount=Decimal("100"),
-            max_position_amount=Decimal("5000"),
+            max_position_amount=Decimal("100"),
+            max_total_position_amount=Decimal("5000"),
         )
     )
     await trading.refresh_account()
@@ -549,8 +552,9 @@ async def test_worker_preflight_market_renew_failure_guides_retry(
     assert Decimal(preflight["stop_loss_price"]) == Decimal(result["plan"]["stop_loss_price"])
     assert preflight["payload"]["reason"] == result["reason"]
     assert preflight["payload"]["market"]["renewed"] is False
-    # 降额结果同步落进审计 plan。
-    assert preflight["payload"]["plan"]["adjusted"] == result["adjusted"]
+    # 删除单笔上限后预检不再产生降额结果。
+    assert "adjusted" not in result
+    assert "adjusted" not in preflight["payload"]["plan"]
 
 
 async def test_risk_record_zero_decimals_serialize_without_exponent(
@@ -658,12 +662,11 @@ async def test_worker_calculate_grid_derives_band_without_prices(
 async def test_worker_calculate_grid_suggests_quantity_from_risk_limits(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    """反算建议张数：单笔上限与仓位上限取较小值，避免永远只挂 1 张。
+    """反算建议张数：按单策略最大名义仓位与总名义剩余额度取允许值。
 
     价格 100、ATR 5、默认 2×ATR ⇒ 区间 90~110、10 格、面值 1。
-    单侧 5 格敞口 ≈ 5×100 = 500，单笔最贵 ≈ 110；风控 1000 / 5000。
-    单笔上限允许 1000/110 = 9.09 张，仓位上限允许 5000/500 = 10 张，
-    取较小者向下取整 ⇒ 9 张。
+    单侧 5 格敞口略高于 500（约 555）；风控单策略 5000 / 总额度 10000，
+    可用者向下取整 ⇒ 9 张。
     """
     strategies, trading_repo, risk, trading, market = await build_services(session_factory)
     backend = _worker_backend(market, risk, trading, strategies, trading_repo)
@@ -671,8 +674,9 @@ async def test_worker_calculate_grid_suggests_quantity_from_risk_limits(
     preview = await backend.calculate_grid("BTC-USDT")
 
     assert preview["suggested_quantity_per_grid"] == "9"
-    assert Decimal(preview["max_order_amount"]) == Decimal("1000")
-    # 建议值不能把计划撑爆：按建议张数重算仍在仓位上限内。
+    assert Decimal(preview["max_position_amount"]) == Decimal("5000")
+    assert Decimal(preview["max_total_position_amount"]) == Decimal("10000")
+    # 建议值不能把计划撑爆：按建议张数重算仍在单策略仓位上限内。
     applied = await backend.calculate_grid("BTC-USDT", quantity_per_grid="9")
     assert Decimal(applied["max_exposure"]) <= Decimal("5000")
 
@@ -706,8 +710,8 @@ async def test_worker_grid_preflight_uses_both_side_margin(
         RiskConfig(
             enable_trading=True,
             max_leverage=10,
-            max_order_amount=Decimal("100000"),
-            max_position_amount=Decimal("1000000"),
+            max_position_amount=Decimal("100000"),
+            max_total_position_amount=Decimal("1000000"),
         )
     )
     await trading.refresh_account()
@@ -752,8 +756,8 @@ async def test_worker_grid_preflight_reports_margin_limits_by_leverage(
         RiskConfig(
             enable_trading=True,
             max_leverage=10,
-            max_order_amount=Decimal("1000"),
-            max_position_amount=Decimal("5000"),
+            max_position_amount=Decimal("1000"),
+            max_total_position_amount=Decimal("5000"),
         )
     )
     await trading.refresh_account()
@@ -794,8 +798,8 @@ async def test_worker_grid_preflight_limits_share_position_cap(
         RiskConfig(
             enable_trading=True,
             max_leverage=10,
-            max_order_amount=Decimal("5000"),
             max_position_amount=Decimal("5000"),
+            max_total_position_amount=Decimal("5000"),
         )
     )
     await trading_repo.replace_positions(
@@ -849,8 +853,8 @@ async def test_worker_grid_preflight_rejects_when_both_side_margin_short(
         RiskConfig(
             enable_trading=True,
             max_leverage=10,
-            max_order_amount=Decimal("100000"),
-            max_position_amount=Decimal("1000000"),
+            max_position_amount=Decimal("100000"),
+            max_total_position_amount=Decimal("1000000"),
         )
     )
     await trading.refresh_account()
@@ -1162,3 +1166,155 @@ async def test_worker_edit_strategy_rejects_open_position(
 
     with pytest.raises(StrategyValidationError, match="仍有持仓"):
         await backend.edit_strategy({"strategy_id": strategy.strategy_id, "name": "不能修改"})
+
+
+async def test_grid_close_all_avoids_idempotency_conflict_across_closes(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """网格策略再次平仓/停止时不应与历史平仓幂等键冲突。"""
+    strategies, trading_repo, _, trading, _ = await build_services(session_factory)
+    strategy = await strategies.create(
+        StrategyDefinition(
+            strategy_id="str_grid_close_twice",
+            name="BTC 网格",
+            symbol="BTC-USDT",
+            mode=StrategyMode.GRID,
+            status=StrategyStatus.RUNNING,
+            grid=GridConfig(
+                grid_mode=GridMode.SHORT,
+                lower_price=Decimal("90"),
+                upper_price=Decimal("110"),
+                grid_count=5,
+                quantity_per_grid=Decimal("1"),
+                contract_size=Decimal("1"),
+                price_tick=Decimal("0.01"),
+                stop_atr_multiplier=Decimal("2"),
+                max_position_amount=Decimal("10000"),
+            ),
+            created_at_ms=utc_now_ms(),
+            updated_at_ms=utc_now_ms(),
+        )
+    )
+    port = EngineGridPort(trading)
+
+    await trading_repo.replace_positions(
+        [
+            PositionSnapshot(
+                symbol="BTC-USDT",
+                position_side=PositionSide.SHORT,
+                margin_mode="cross",
+                volume=Decimal("5"),
+                available=Decimal("5"),
+                entry_price=Decimal("100"),
+                mark_price=Decimal("100"),
+                unrealized_pnl=Decimal("0"),
+                leverage=2,
+            )
+        ]
+    )
+    first_orders = await port.close_all(strategy, reason="early_exit")
+    assert len(first_orders) == 1
+
+    await trading_repo.replace_positions(
+        [
+            PositionSnapshot(
+                symbol="BTC-USDT",
+                position_side=PositionSide.SHORT,
+                margin_mode="cross",
+                volume=Decimal("3"),
+                available=Decimal("3"),
+                entry_price=Decimal("100"),
+                mark_price=Decimal("100"),
+                unrealized_pnl=Decimal("0"),
+                leverage=2,
+            )
+        ]
+    )
+    second_orders = await port.close_all(strategy, reason="stop:manual")
+    assert len(second_orders) == 1
+    assert second_orders[0].local_order_id != first_orders[0].local_order_id
+    assert second_orders[0].volume == Decimal("3")
+
+
+async def test_direct_close_avoids_idempotency_conflict_across_closes(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """DIRECT 策略再次平仓时不应与历史平仓幂等键冲突。"""
+    strategies, trading_repo, risk, trading, market = await build_services(session_factory)
+    strategy = await strategies.create(direct_strategy())
+    engine = DirectStrategyEngine(strategies, trading, risk, market)
+    await engine.start(strategy)
+
+    await trading_repo.replace_positions(
+        [
+            PositionSnapshot(
+                symbol="BTC-USDT",
+                position_side=PositionSide.LONG,
+                margin_mode="cross",
+                volume=Decimal("2"),
+                available=Decimal("2"),
+                entry_price=Decimal("100"),
+                mark_price=Decimal("105"),
+                unrealized_pnl=Decimal("10"),
+                leverage=2,
+            )
+        ]
+    )
+    first_order = await engine.close(await strategies.get(strategy.strategy_id), reason="first")
+    assert first_order is not None
+
+    await trading_repo.replace_positions(
+        [
+            PositionSnapshot(
+                symbol="BTC-USDT",
+                position_side=PositionSide.LONG,
+                margin_mode="cross",
+                volume=Decimal("1"),
+                available=Decimal("1"),
+                entry_price=Decimal("100"),
+                mark_price=Decimal("105"),
+                unrealized_pnl=Decimal("5"),
+                leverage=2,
+            )
+        ]
+    )
+    second_order = await engine.close(await strategies.get(strategy.strategy_id), reason="second")
+    assert second_order is not None
+    assert second_order.local_order_id != first_order.local_order_id
+    assert second_order.volume == Decimal("1")
+    latest = await strategies.get(strategy.strategy_id)
+    assert latest is not None
+    assert latest.status is StrategyStatus.STOPPED
+
+
+async def test_direct_agent_mode_sets_default_atr_take_profit(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """AGENT 模式下默认按 take_profit_atr_multiplier（4.0×ATR）生成上限止盈价，且 NONE 不生成。"""
+    strategies, _, risk, trading, market = await build_services(session_factory)
+    agent_strategy = StrategyDefinition(
+        strategy_id="str_direct_agent_tp",
+        name="BTC AGENT 止盈",
+        symbol="BTC-USDT",
+        mode=StrategyMode.DIRECT,
+        status=StrategyStatus.DRAFT,
+        direct=DirectConfig(
+            direction="long",
+            amount=Decimal("100"),
+            leverage=2,
+            contract_size=Decimal("1"),
+            price_tick=Decimal("0.01"),
+            take_profit_mode=TakeProfitMode.AGENT,
+        ),
+        created_at_ms=utc_now_ms(),
+        updated_at_ms=utc_now_ms(),
+    )
+    created = await strategies.create(agent_strategy)
+    engine = DirectStrategyEngine(strategies, trading, risk, market)
+    result = await engine.start(created)
+
+    # entry=100, atr=5, take_profit_atr_multiplier=4.0 -> take_profit_price=120.00
+    assert result.plan.take_profit_price == Decimal("120.00")
+    protection = await risk.latest_protection(created.strategy_id)
+    assert protection is not None
+    assert protection.take_profit_price == Decimal("120.00")

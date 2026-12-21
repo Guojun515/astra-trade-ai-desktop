@@ -5,6 +5,7 @@ from __future__ import annotations
 from decimal import ROUND_DOWN, ROUND_UP, Decimal
 
 from astra_trade.libs.common.money import clean_decimal, money_text
+from astra_trade.libs.domain.risk import TakeProfitMode
 from astra_trade.libs.domain.strategy import (
     DirectConfig,
     StrategyValidationError,
@@ -32,6 +33,7 @@ def build_direct_plan(
     atr_multiplier: Decimal,
     atr_timeframe: str = "1h",
     atr_period: int = 14,
+    take_profit_atr_multiplier: Decimal | None = None,
 ) -> TradePlan:
     """根据 DIRECT 配置、当前价格与 ATR 生成交易计划。
 
@@ -44,6 +46,7 @@ def build_direct_plan(
         atr_multiplier: ATR 倍数。
         atr_timeframe: ATR 周期。
         atr_period: ATR 计算周期。
+        take_profit_atr_multiplier: AGENT 模式下默认的 ATR 止盈倍数；为空时不设上限。
 
     Returns:
         包含数量、止损价与名义金额的交易计划。
@@ -57,37 +60,59 @@ def build_direct_plan(
         raise StrategyValidationError("ATR 必须大于 0")
 
     position_side = config.direction
+    planned_entry = (
+        _round_price(config.entry_price, config.price_tick, up=position_side == "short")
+        if config.entry_type == "limit" and config.entry_price is not None
+        else entry_price
+    )
     notional = config.amount * Decimal(config.leverage)
-    raw_volume = notional / (entry_price * config.contract_size)
+    raw_volume = notional / (planned_entry * config.contract_size)
     volume = raw_volume.to_integral_value(rounding=ROUND_DOWN)
     if volume < config.min_volume:
         raise StrategyValidationError(
             f"按金额计算的持仓量 {money_text(volume)} 低于最小下单量 "
             f"{money_text(config.min_volume)}"
         )
-    actual_notional = volume * entry_price * config.contract_size
+    actual_notional = volume * planned_entry * config.contract_size
 
-    try:
-        raw_stop = stop_loss_price(
-            entry_price=entry_price,
-            atr=atr,
-            multiplier=atr_multiplier,
-            position_side=position_side,
-        )
-    except ValueError as exc:
-        raise StrategyValidationError(f"止损价计算失败: {exc}") from exc
+    if config.stop_loss_price is not None:
+        raw_stop = config.stop_loss_price
+    else:
+        try:
+            raw_stop = stop_loss_price(
+                entry_price=planned_entry,
+                atr=atr,
+                multiplier=atr_multiplier,
+                position_side=position_side,
+            )
+        except ValueError as exc:
+            raise StrategyValidationError(f"止损价计算失败: {exc}") from exc
     stop = _round_price(raw_stop, config.price_tick, up=position_side == "short")
-    if position_side == "long" and stop >= entry_price:
+    if position_side == "long" and stop >= planned_entry:
         raise StrategyValidationError("多单止损价必须低于开仓价")
-    if position_side == "short" and stop <= entry_price:
+    if position_side == "short" and stop <= planned_entry:
         raise StrategyValidationError("空单止损价必须高于开仓价")
 
-    take_profit: Decimal | None = None
+    tp_distance: Decimal | None = None
     if config.take_profit_distance is not None:
+        tp_distance = config.take_profit_distance
+    elif (
+        config.take_profit_mode is TakeProfitMode.AGENT
+        and take_profit_atr_multiplier is not None
+        and take_profit_atr_multiplier > 0
+    ):
+        tp_distance = atr * take_profit_atr_multiplier
+
+    take_profit: Decimal | None = None
+    if config.target1_price is not None:
+        take_profit = _round_price(
+            config.target1_price, config.price_tick, up=position_side == "long"
+        )
+    elif tp_distance is not None:
         take_profit = _round_price(
             take_profit_price(
-                entry_price=entry_price,
-                distance=config.take_profit_distance,
+                entry_price=planned_entry,
+                distance=tp_distance,
                 position_side=position_side,
             ),
             config.price_tick,
@@ -99,13 +124,13 @@ def build_direct_plan(
         symbol=symbol,
         side="buy" if position_side == "long" else "sell",
         position_side=position_side,
-        price=entry_price,
+        price=planned_entry,
         volume=volume,
         leverage=config.leverage,
         stop_loss_price=stop,
         take_profit_price=take_profit,
         notional=actual_notional,
-        reason="direct_atr",
+        reason="direct_structure" if config.stop_loss_price is not None else "direct_atr",
         metadata={
             "atr": str(atr),
             "atr_timeframe": atr_timeframe,
@@ -113,6 +138,18 @@ def build_direct_plan(
             "atr_multiplier": str(atr_multiplier),
             "contract_size": str(config.contract_size),
             "min_volume": str(config.min_volume),
+            "entry_type": config.entry_type,
+            **(
+                {"target1_price": str(config.target1_price)}
+                if config.target1_price is not None
+                else {}
+            ),
+            **(
+                {"target2_price": str(config.target2_price)}
+                if config.target2_price is not None
+                else {}
+            ),
+            **({"signal_id": config.signal_id} if config.signal_id else {}),
         },
     )
 

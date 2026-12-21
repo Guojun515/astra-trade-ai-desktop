@@ -1,4 +1,4 @@
-"""独立舆情库（``intel.db``）分级保留与清理任务。
+"""独立舆情库（``astra_intel.db``）分级保留与清理任务。
 
 默认策略：
 - ``raw_content``（完整新闻正文）：保留 3 天，到期置空释放存储；
@@ -42,7 +42,7 @@ async def cleanup_intel_data(
     metric_days: int = 365,
     now_ms: int | None = None,
 ) -> RetentionCleanupResult:
-    """按保留期清理 ``intel.db`` 历史数据。"""
+    """按保留期清理 ``astra_intel.db`` 历史数据。"""
     ts = now_ms if now_ms is not None else utc_now_ms()
     raw_cutoff = ts - max(1, raw_days) * 86_400_000
     summary_cutoff = ts - max(1, summary_days) * 86_400_000

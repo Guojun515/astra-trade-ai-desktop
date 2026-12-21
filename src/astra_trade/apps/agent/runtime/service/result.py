@@ -17,6 +17,9 @@ class AgentRunResult:
     executed: bool = False
     error: str = ""
     stage: str = "observed"
+    symbol: str = ""
+    # 监控与扫描分离后一轮可能包含多个币种子运行；单币种时 results 也包含该子运行。
+    results: tuple[AgentRunResult, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

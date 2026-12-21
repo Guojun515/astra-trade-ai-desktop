@@ -12,6 +12,7 @@ from typing import Any, Protocol
 
 from astra_trade.libs.common.tools import ToolDefinition, ToolError, ToolRegistry
 from astra_trade.libs.domain.agent import AgentTradeMode
+from astra_trade.libs.market.indicators.summary import summarize_klines
 
 
 class WorkerToolHostBackend(Protocol):
@@ -65,6 +66,10 @@ class WorkerToolHostBackend(Protocol):
         """创建策略。"""
         ...
 
+    async def migrate_strategy(self, params: Mapping[str, Any]) -> dict[str, Any]:
+        """迁移未成交限价挂单策略：撤销旧挂单并按新信号改价重挂。"""
+        ...
+
     async def update_strategy(self, params: Mapping[str, Any]) -> dict[str, Any]:
         """调整策略。"""
         ...
@@ -100,10 +105,12 @@ def build_worker_tool_registry(
         symbol = str(args.get("symbol") or "BTC-USDT")
         timeframe = str(args.get("timeframe") or "1h")
         limit = int(args.get("limit") or 100)
+        items = await backend.get_kline(symbol, timeframe, limit)
         return {
             "symbol": symbol,
             "timeframe": timeframe,
-            "items": await backend.get_kline(symbol, timeframe, limit),
+            "indicators": summarize_klines(items, timeframe=timeframe),
+            "items": items,
         }
 
     async def get_account_info(_: Mapping[str, Any]) -> dict[str, Any]:
@@ -161,6 +168,9 @@ def build_worker_tool_registry(
             params.update(adjusted)
         return await backend.create_strategy(params)
 
+    async def migrate_strategy(args: Mapping[str, Any]) -> dict[str, Any]:
+        return await backend.migrate_strategy(args)
+
     async def update_strategy(args: Mapping[str, Any]) -> dict[str, Any]:
         return await backend.update_strategy(args)
 
@@ -193,7 +203,7 @@ def build_worker_tool_registry(
                 "type": "object",
                 "properties": {
                     "symbol": {"type": "string"},
-                    "timeframe": {"type": "string", "enum": ["15m", "1h", "4h"]},
+                    "timeframe": {"type": "string", "enum": ["15m", "1h", "4h", "1d", "1w"]},
                     "limit": {"type": "integer", "minimum": 1, "maximum": 500},
                 },
                 "required": ["symbol"],
@@ -260,7 +270,7 @@ def build_worker_tool_registry(
                 "type": "object",
                 "properties": {
                     "symbol": {"type": "string"},
-                    "timeframe": {"type": "string", "enum": ["15m", "1h", "4h"]},
+                    "timeframe": {"type": "string", "enum": ["15m", "1h", "4h", "1d", "1w"]},
                     "period": {"type": "integer", "minimum": 2, "maximum": 200},
                 },
             },
@@ -270,9 +280,8 @@ def build_worker_tool_registry(
         ToolDefinition(
             "calculate_grid",
             "按网格区间计算上下限、格数、间距、每格方向与整体止损，并返回合约面值与价格步长；"
-            "只传 symbol 时返回按当前价 ± N×ATR 的建议区间（band_source=derived）。"
-            "另返回 suggested_quantity_per_grid：按单笔上限与仓位上限反算的每格建议张数，"
-            "可直接作为 create_grid 的 quantity_per_grid。",
+            "未传区间参数（lower_price/upper_price）时返回按当前价 ± N×ATR 的建议区间（band_source=derived）；"
+            "quantity_per_grid 为必填参数，可先传估算张数再按返回的 suggested_quantity_per_grid 校准。",
             calculate_grid,
             schema=_calculate_grid_schema(),
         )
@@ -292,6 +301,15 @@ def build_worker_tool_registry(
             "创建 DIRECT 或 GRID 策略草稿。",
             create_strategy,
             write=True,
+        )
+    )
+    registry.register(
+        ToolDefinition(
+            "migrate_strategy",
+            "迁移未成交的 DIRECT 限价挂单策略：撤销旧挂单并按新信号参数改价重挂。",
+            migrate_strategy,
+            write=True,
+            requires_strategy=True,
         )
     )
     registry.register(

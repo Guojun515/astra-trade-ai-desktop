@@ -6,14 +6,20 @@ from collections.abc import Mapping
 from typing import Any
 
 from astra_trade.apps.agent.tools.backend import ToolBackend
+from astra_trade.apps.intel.tools import IntelToolBackend, build_intel_tool_registry
 from astra_trade.libs.common.tools import ToolDefinition, ToolError, ToolRegistry
 from astra_trade.libs.domain.agent import AgentTradeMode
+from astra_trade.libs.market.features.bundle import BarFrame, normalize_timeframe
+from astra_trade.libs.market.indicators.summary import summarize_klines
 
 
 def build_tool_registry(
-    backend: ToolBackend, *, trade_mode: AgentTradeMode = AgentTradeMode.AUTO
+    backend: ToolBackend,
+    *,
+    trade_mode: AgentTradeMode = AgentTradeMode.AUTO,
+    intel_backend: IntelToolBackend | None = None,
 ) -> ToolRegistry:
-    """注册第一阶段全部 MCP 工具，并限制模型可直接创建的模式。"""
+    """注册全部 MCP 工具，并限制模型可直接创建的模式；可选挂载 Intel 舆情只读工具。"""
     registry = ToolRegistry()
 
     async def get_market_data(args: Mapping[str, Any]) -> dict[str, Any]:
@@ -22,12 +28,16 @@ def build_tool_registry(
 
     async def get_kline(args: Mapping[str, Any]) -> dict[str, Any]:
         symbol = str(args.get("symbol") or "BTC-USDT")
-        timeframe = str(args.get("timeframe") or "1h")
+        timeframe = normalize_timeframe(str(args.get("timeframe") or "1h"))
         limit = int(args.get("limit") or 100)
+        items = await backend.get_kline(symbol, timeframe, limit)
+        frame = BarFrame.from_klines(items, symbol=symbol, timeframe=timeframe)
         return {
             "symbol": symbol,
             "timeframe": timeframe,
-            "items": await backend.get_kline(symbol, timeframe, limit),
+            "closed_bars_used": len(frame),
+            "indicators": summarize_klines(items, timeframe=timeframe),
+            "items": frame.tail_records(10),
         }
 
     async def get_account_info(_: Mapping[str, Any]) -> dict[str, Any]:
@@ -60,6 +70,10 @@ def build_tool_registry(
         symbol = str(args.get("symbol") or "BTC-USDT")
         params = {key: value for key, value in args.items() if key != "symbol"}
         return await backend.calculate_grid(symbol, **params)
+
+    async def get_derivatives_sentiment(args: Mapping[str, Any]) -> dict[str, Any]:
+        symbol = str(args.get("symbol") or "BTC-USDT")
+        return await backend.get_derivatives_sentiment(symbol)
 
     async def create_strategy(args: Mapping[str, Any]) -> dict[str, Any]:
         mode = AgentTradeMode.normalize(args.get("mode") or AgentTradeMode.DIRECT.value)
@@ -114,7 +128,7 @@ def build_tool_registry(
                 "type": "object",
                 "properties": {
                     "symbol": {"type": "string"},
-                    "timeframe": {"type": "string", "enum": ["15m", "1h", "4h"]},
+                    "timeframe": {"type": "string", "enum": ["15m", "1h", "4h", "1d", "1w"]},
                     "limit": {"type": "integer", "minimum": 20, "maximum": 500},
                 },
             },
@@ -126,7 +140,7 @@ def build_tool_registry(
     registry.register(
         ToolDefinition(
             "get_risk_config",
-            "获取最大杠杆、单笔与持仓上限、止损等风控配置；amount 是保证金，单笔上限是名义金额。",
+            "获取最大杠杆、单策略最大名义仓位、总名义额度、止损等风控配置；amount 是保证金。",
             get_risk_config,
         )
     )
@@ -177,7 +191,7 @@ def build_tool_registry(
                 "type": "object",
                 "properties": {
                     "symbol": {"type": "string"},
-                    "timeframe": {"type": "string", "enum": ["15m", "1h", "4h"]},
+                    "timeframe": {"type": "string", "enum": ["15m", "1h", "4h", "1d", "1w"]},
                     "period": {"type": "integer", "minimum": 2, "maximum": 200},
                 },
             },
@@ -187,11 +201,19 @@ def build_tool_registry(
         ToolDefinition(
             "calculate_grid",
             "按网格区间计算上下限、格数、间距、每格方向与整体止损，并返回合约面值与价格步长；"
-            "只传 symbol 时返回按当前价 ± N×ATR 的建议区间（band_source=derived）。"
-            "另返回 suggested_quantity_per_grid：按单笔上限与仓位上限反算的每格建议张数，"
-            "可直接作为 create_grid 的 quantity_per_grid。",
+            "未传区间参数（lower_price/upper_price）时返回按当前价 ± N×ATR 的建议区间（band_source=derived）；"
+            "quantity_per_grid 为必填参数，可先传估算张数再按返回的 suggested_quantity_per_grid 校准。",
             calculate_grid,
             schema=_calculate_grid_schema(),
+        )
+    )
+    registry.register(
+        ToolDefinition(
+            "get_derivatives_sentiment",
+            "获取指定交易对的 HTX 衍生品情绪指标（资金费率、持仓量 OI、精英账户/持仓多空比、"
+            "24 小时变化及 30 天历史分位）。",
+            get_derivatives_sentiment,
+            schema=_symbol_schema(),
         )
     )
     registry.register(
@@ -247,6 +269,9 @@ def build_tool_registry(
             requires_strategy=True,
         )
     )
+    if intel_backend is not None:
+        for tool in build_intel_tool_registry(intel_backend).definitions():
+            registry.register(tool)
     return registry
 
 

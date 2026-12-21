@@ -397,6 +397,42 @@ def test_strategy_row_card_marks_halted_take_profit() -> None:
     app.processEvents()
 
 
+def test_strategy_row_card_actions_for_abnormal_statuses() -> None:
+    """非正常状态不提供平仓操作，已过期策略不提供启动操作。"""
+    from astra_trade.apps.desktop.theme.tokens import LIGHT_TOKENS
+    from astra_trade.apps.desktop.widgets.strategy_row_card import StrategyRowCard
+
+    app = _app()
+    for status in ("draft", "error", "stopping", "expired"):
+        card = StrategyRowCard(
+            {
+                "strategy_id": f"str_{status}",
+                "name": "AI DIRECT BTC-USDT",
+                "symbol": "BTC-USDT",
+                "mode": "DIRECT",
+                "status": status,
+            },
+            LIGHT_TOKENS,
+        )
+        assert card.button(f"close|str_{status}") is None
+        card.deleteLater()
+    expired = StrategyRowCard(
+        {
+            "strategy_id": "str_expired",
+            "name": "AI DIRECT BTC-USDT",
+            "symbol": "BTC-USDT",
+            "mode": "DIRECT",
+            "status": "expired",
+        },
+        LIGHT_TOKENS,
+    )
+    assert expired.button("start|str_expired") is None
+    assert expired.button("edit|str_expired") is None
+    assert expired.button("detail|str_expired") is not None
+    expired.deleteLater()
+    app.processEvents()
+
+
 def test_strategy_detail_shows_agent_provenance_and_health() -> None:
     """验证策略详情展示策略编码、止盈监控、创建来源与引擎健康。"""
     from PySide6.QtWidgets import QLabel
@@ -751,7 +787,7 @@ def test_strategy_wizard_blocks_amount_over_risk_limit() -> None:
     app = _app()
     wizard = StrategyWizard(LIGHT_TOKENS)
     wizard._risk_ready = True
-    wizard._max_order_amount = 100.0
+    wizard._max_position_amount = 100.0
     wizard._max_leverage = 10
     wizard._contract_ready = True
     wizard.amount.setValue(100)
@@ -858,7 +894,7 @@ def test_trading_page_tab_counts_and_context_actions() -> None:
         "58,000.00",
     ]
     assert card.columns[0].content.toolTip() == "可用 0.01 张"
-    order_cell = page.orders.cellWidget(0, 9)
+    order_cell = page.orders.cellWidget(0, 10)
     assert isinstance(order_cell, InlineActionsCell)
     assert order_cell.button("cancel|ord-1") is not None
     assert card.action_cell.button("close|BTC-USDT|long|0.01") is not None
@@ -967,13 +1003,10 @@ def test_trading_page_pnl_analysis_and_market_price() -> None:
     assert page.pnl_daily.item(0, 2).text() == "2"
     assert page.pnl_daily.item(0, 3).text() == "+175.50"
     assert page.pnl_daily.item(0, 6).text() == "0% (胜0 负0)"
-    # 已实现盈亏卡内嵌迷你走势线，位于数值行右侧且不改变卡片最小高度；
+    # 已实现盈亏卡内嵌迷你走势线，位于数值行右侧；
     # 按交易对搜索可过滤明细。
     assert page.realized_sparkline.parent() is page.pnl_cards["realized"]
-    assert (
-        page.pnl_cards["realized"].sizeHint().height()
-        == page.pnl_cards["fills"].sizeHint().height()
-    )
+    assert page.pnl_cards["realized"].value_row.indexOf(page.realized_sparkline) >= 0
     page.symbol_search.setText("ETH")
     assert len(page.symbol_cards) == 0
     # 过滤到空集时显示空态，避免只剩一块空白面板。

@@ -25,6 +25,8 @@ class AgentContext(BaseModel):
     sections: dict[str, object] = Field(default_factory=dict)
     # 本轮触发元信息（reason / symbols / event_ids 等）。
     trigger: dict[str, object] = Field(default_factory=dict)
+    # 规则引擎与 12 项硬闸门预筛后的候选信号（仅 setup_candidate 复核轮次注入）。
+    candidate: dict[str, object] | None = None
 
 
 __all__ = ["AgentContext"]

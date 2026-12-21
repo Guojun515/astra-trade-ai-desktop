@@ -25,7 +25,6 @@ from astra_trade.libs.storage.models.risk import RiskConfigRow, RiskRecord, Risk
 
 # 币种覆盖允许的字段；其他字段（开关、杠杆）只能账户级。
 OVERRIDE_FIELDS: tuple[str, ...] = (
-    "max_order_amount",
     "max_position_amount",
     "atr_timeframe",
     "atr_period",
@@ -34,7 +33,6 @@ OVERRIDE_FIELDS: tuple[str, ...] = (
     "take_profit",
 )
 _DECIMAL_OVERRIDE_FIELDS = (
-    "max_order_amount",
     "max_position_amount",
     "atr_multiplier",
     "take_profit",
@@ -49,8 +47,8 @@ def _to_config(row: RiskConfigRow) -> RiskConfig:
         take_profit_mode = TakeProfitMode.AGENT
     return RiskConfig(
         max_leverage=row.max_leverage,
-        max_order_amount=row.max_order_amount,
         max_position_amount=row.max_position_amount,
+        max_total_position_amount=row.max_total_position_amount,
         stop_loss_enabled=row.stop_loss_enabled,
         atr_timeframe=row.atr_timeframe,
         atr_period=row.atr_period,
@@ -66,6 +64,34 @@ def _to_config(row: RiskConfigRow) -> RiskConfig:
             else Decimal("0.6")
         ),
         reverse_cooldown_seconds=int(row.reverse_cooldown_seconds or 0),
+        trailing_stop_enabled=(
+            True if row.trailing_stop_enabled is None else bool(row.trailing_stop_enabled)
+        ),
+        breakeven_trigger_atr=(
+            to_decimal(row.breakeven_trigger_atr)
+            if row.breakeven_trigger_atr is not None
+            else Decimal("1.0")
+        ),
+        breakeven_fee_buffer=(
+            to_decimal(row.breakeven_fee_buffer)
+            if row.breakeven_fee_buffer is not None
+            else Decimal("0.001")
+        ),
+        trailing_stop_atr=(
+            to_decimal(row.trailing_stop_atr)
+            if row.trailing_stop_atr is not None
+            else Decimal("1.0")
+        ),
+        take_profit_atr_multiplier=(
+            to_decimal(row.take_profit_atr_multiplier)
+            if row.take_profit_atr_multiplier is not None
+            else None
+        ),
+        risk_per_trade_pct=(
+            to_decimal(row.risk_per_trade_pct)
+            if getattr(row, "risk_per_trade_pct", None) is not None
+            else Decimal("0.01")
+        ),
     )
 
 
@@ -73,6 +99,13 @@ def _to_protection(row: RiskRecord) -> StopProtection | None:
     """把保护记录转换为领域对象。"""
     if row.record_type != RiskRecordType.PROTECTION.value:
         return None
+    try:
+        payload = json.loads(row.payload_json or "{}")
+    except json.JSONDecodeError:
+        payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+    raw_t2 = payload.get("target2_price")
     return StopProtection(
         protection_id=row.record_id,
         strategy_id=row.strategy_id or "",
@@ -85,6 +118,18 @@ def _to_protection(row: RiskRecord) -> StopProtection | None:
         atr_multiplier=row.atr_multiplier,
         stop_loss_price=row.stop_loss_price,
         take_profit_price=row.take_profit_price,
+        target2_price=to_decimal(raw_t2) if raw_t2 is not None else None,
+        t1_triggered=bool(payload.get("t1_triggered", False)),
+        partial_ratio=(
+            to_decimal(payload["partial_ratio"])
+            if payload.get("partial_ratio") is not None
+            else Decimal("0.5")
+        ),
+        min_volume=(
+            to_decimal(payload["min_volume"])
+            if payload.get("min_volume") is not None
+            else Decimal("1")
+        ),
         status=ProtectionStatus(row.status),
         source=ProtectionSource(row.source),
         note=row.reason,
@@ -130,8 +175,8 @@ class RiskRepository:
                 row = RiskConfigRow(exchange_id=self.exchange_id, account_id=self.account_id)
                 session.add(row)
             row.max_leverage = config.max_leverage
-            row.max_order_amount = config.max_order_amount
             row.max_position_amount = config.max_position_amount
+            row.max_total_position_amount = config.max_total_position_amount
             row.stop_loss_enabled = config.stop_loss_enabled
             row.atr_timeframe = config.atr_timeframe
             row.atr_period = config.atr_period
@@ -143,6 +188,12 @@ class RiskRepository:
             row.reverse_probe_enabled = config.reverse_probe_enabled
             row.reverse_min_confidence = config.reverse_min_confidence
             row.reverse_cooldown_seconds = config.reverse_cooldown_seconds
+            row.trailing_stop_enabled = config.trailing_stop_enabled
+            row.breakeven_trigger_atr = config.breakeven_trigger_atr
+            row.breakeven_fee_buffer = config.breakeven_fee_buffer
+            row.trailing_stop_atr = config.trailing_stop_atr
+            row.take_profit_atr_multiplier = config.take_profit_atr_multiplier
+            row.risk_per_trade_pct = config.risk_per_trade_pct
             row.updated_by = updated_by
             row.updated_at_ms = utc_now_ms()
             await session.commit()
@@ -183,7 +234,7 @@ class RiskRepository:
 
         Raises:
             ValueError: 交易对为空。
-            RiskConfigError: 合并后的配置非法（如单笔上限超过仓位上限）。
+            RiskConfigError: 合并后的配置非法（如单策略最大名义仓位超过总名义额度）。
         """
         normalized = str(symbol or "").strip().upper()
         if not normalized:
@@ -308,7 +359,14 @@ class RiskRepository:
         return resolved_id
 
     async def add_protection(self, protection: StopProtection) -> StopProtection:
-        """持久化止损保护。"""
+        """持久化止损保护（含 T1/T2 分批止盈元数据）。"""
+        payload: dict[str, Any] = {
+            "t1_triggered": protection.t1_triggered,
+            "partial_ratio": str(protection.partial_ratio),
+            "min_volume": str(protection.min_volume),
+        }
+        if protection.target2_price is not None:
+            payload["target2_price"] = str(protection.target2_price)
         await self.add_record(
             RiskRecordType.PROTECTION,
             record_id=protection.protection_id,
@@ -325,6 +383,7 @@ class RiskRepository:
             stop_loss_price=protection.stop_loss_price,
             take_profit_price=protection.take_profit_price,
             source=protection.source,
+            payload=payload,
         )
         return protection
 
@@ -335,8 +394,11 @@ class RiskRepository:
         *,
         reason: str | None = None,
         stop_loss_price: Decimal | None = None,
+        take_profit_price: Decimal | None = None,
+        update_take_profit: bool = False,
+        payload_updates: Mapping[str, Any] | None = None,
     ) -> None:
-        """更新风控记录状态。"""
+        """更新风控记录状态、止损/止盈价与扩展元数据。"""
         async with self._session_factory() as session:
             row = await session.scalar(select(RiskRecord).where(RiskRecord.record_id == record_id))
             if row is None:
@@ -346,6 +408,17 @@ class RiskRepository:
                 row.reason = reason
             if stop_loss_price is not None:
                 row.stop_loss_price = stop_loss_price
+            if update_take_profit:
+                row.take_profit_price = take_profit_price
+            if payload_updates:
+                try:
+                    existing = json.loads(row.payload_json or "{}")
+                except json.JSONDecodeError:
+                    existing = {}
+                if not isinstance(existing, dict):
+                    existing = {}
+                existing.update(dict(payload_updates))
+                row.payload_json = json.dumps(existing, ensure_ascii=False, default=str)
             row.updated_at_ms = utc_now_ms()
             await session.commit()
 

@@ -63,7 +63,7 @@ class _DummyBackend:
         return []
 
     async def get_risk_config(self) -> dict[str, Any]:
-        return {"max_order_amount": "500", "max_position_amount": "1000", "max_leverage": 5}
+        return {"max_position_amount": "500", "max_total_position_amount": "1000", "max_leverage": 5}
 
     def __getattr__(self, name: str) -> Any:
         raise NotImplementedError(name)
@@ -71,7 +71,7 @@ class _DummyBackend:
 
 async def test_anomaly_detector_triggers_agent_with_cooldown(tmp_path: Path) -> None:
     """高重要度新闻触发 Agent 唤醒并记录日志，冷却期内不再重复触发。"""
-    db_path = tmp_path / "intel.db"
+    db_path = tmp_path / "astra_intel.db"
     engine = create_async_engine(f"sqlite+aiosqlite:///{db_path.as_posix()}", future=True)
     await init_intel_db(engine)
     sf = async_sessionmaker(bind=engine, expire_on_commit=False, autoflush=False)
@@ -188,3 +188,28 @@ async def test_agent_execution_persists_sentiment_refs_snapshot(
         assert refs[0]["symbol"] == "BTC-USDT"
         assert "受监管传闻影响" in refs[0]["narrative"]
         assert refs[0]["events"][0]["id"] == "n_1"
+
+
+def test_compact_event_includes_published_at_and_age_hours() -> None:
+    """舆情事件摘要应附带 published_at 与 age_hours，便于识别滞后旧闻。"""
+    from astra_trade.apps.agent.capabilities.sentiment import _compact_event
+
+    now_ms = 1_700_000_000_000
+    ev = _compact_event(
+        {
+            "item_id": "n_old",
+            "title": "Old news",
+            "ai_summary": "12 小时前的利好",
+            "importance": 4,
+            "sentiment": "0.8",
+            "published_at_ms": now_ms - 12 * 3_600_000,
+        },
+        now_ms,
+    )
+    assert ev["id"] == "n_old"
+    assert ev["age_hours"] == 12.0
+    assert ev["published_at"].endswith("Z")
+
+    no_ts = _compact_event({"item_id": "n_no_ts", "title": "No ts"}, now_ms)
+    assert "age_hours" not in no_ts
+    assert "published_at" not in no_ts

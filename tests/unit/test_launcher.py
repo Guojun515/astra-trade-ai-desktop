@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from astra_trade import __version__
 from astra_trade.apps.launcher.main import main
 
 # 非 Windows 平台没有该常量，用 0 表示“不校验脱离标志”。
@@ -17,7 +18,7 @@ _DETACHED = getattr(subprocess, "DETACHED_PROCESS", 0)
 def test_launcher_version(capsys: pytest.CaptureFixture[str]) -> None:
     """验证 --version 参数输出当前版本号并返回成功退出码。"""
     assert main(["--version"]) == 0
-    assert capsys.readouterr().out.strip() == "0.1.0"
+    assert capsys.readouterr().out.strip() == __version__
 
 
 def _capture_supervisor_spawn(

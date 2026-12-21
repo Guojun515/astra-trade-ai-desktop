@@ -112,3 +112,45 @@ def test_take_profit_price() -> None:
     assert take_profit_price(
         entry_price=Decimal("100"), distance=Decimal("10"), position_side="short"
     ) == Decimal("90")
+
+
+def test_summarize_klines_computes_trend_rsi_and_range_position() -> None:
+    """验证 K 线技术指标摘要能准确识别趋势、超买高位与超卖低位。"""
+    from astra_trade.libs.market.indicators.summary import summarize_klines
+
+    assert summarize_klines([]) == {}
+
+    uptrend = [
+        {
+            "open_time_ms": i * 3_600_000,
+            "open": str(100 + i),
+            "high": str(101 + i),
+            "low": str(99 + i),
+            "close": str(100.5 + i),
+            "volume": str(1000 if i < 59 else 2000),
+        }
+        for i in range(60)
+    ]
+    up = summarize_klines(uptrend)
+    assert up["trend"] == "bullish"
+    assert up["rsi14"] > 70
+    assert up["range_position_pct"] > 90
+    assert up["ema20_deviation_atr"] > 1.5
+    assert up["volume_ratio"] > 1.5
+
+    downtrend = [
+        {
+            "open_time_ms": i * 3_600_000,
+            "open": str(200 - i),
+            "high": str(201 - i),
+            "low": str(199 - i),
+            "close": str(199.5 - i),
+            "volume": "1000",
+        }
+        for i in range(60)
+    ]
+    down = summarize_klines(downtrend)
+    assert down["trend"] == "bearish"
+    assert down["rsi14"] < 30
+    assert down["range_position_pct"] < 10
+    assert down["ema20_deviation_atr"] < -1.5

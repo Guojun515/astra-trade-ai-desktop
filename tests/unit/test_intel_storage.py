@@ -1,4 +1,4 @@
-"""双库存储（主库衍生品/数据源配置 + intel.db 舆情隔离与分级清理）测试。"""
+"""双库存储（主库衍生品/数据源配置 + astra_intel.db 舆情隔离与分级清理）测试。"""
 
 from __future__ import annotations
 
@@ -88,8 +88,8 @@ async def test_sentiment_source_repository_encryption_and_defaults(
 
 
 async def test_intel_db_dedup_snapshot_and_tiered_retention(tmp_path: Path) -> None:
-    """intel.db 支持内容去重、快照简报存取及 3天清正文 / 30天删摘要。"""
-    db_path = tmp_path / "intel.db"
+    """astra_intel.db 支持内容去重、快照简报存取及 3天清正文 / 30天删摘要。"""
+    db_path = tmp_path / "astra_intel.db"
     engine = create_async_engine(f"sqlite+aiosqlite:///{db_path.as_posix()}", future=True)
     await init_intel_db(engine)
     sf = async_sessionmaker(bind=engine, expire_on_commit=False, autoflush=False)

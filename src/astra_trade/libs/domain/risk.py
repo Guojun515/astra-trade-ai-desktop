@@ -67,8 +67,8 @@ class RiskConfig:
 
     Attributes:
         max_leverage: 最大杠杆倍数。
-        max_order_amount: 单笔最大下单名义金额（USDT）。
-        max_position_amount: 单策略/单交易对最大持仓名义金额。
+        max_position_amount: 单策略/单币种最大名义仓位（USDT）。
+        max_total_position_amount: 账户总名义额度仓位（USDT），所有币种持仓名义合计上限。
         stop_loss_enabled: 强制止损开关；运行策略必须为 True。
         atr_timeframe: ATR 周期，支持 15m / 1h / 4h。
         atr_period: ATR 计算周期。
@@ -83,8 +83,8 @@ class RiskConfig:
     """
 
     max_leverage: int = 10
-    max_order_amount: Decimal = Decimal("1000")
-    max_position_amount: Decimal = Decimal("5000")
+    max_position_amount: Decimal = Decimal("1000")
+    max_total_position_amount: Decimal = Decimal("5000")
     stop_loss_enabled: bool = True
     atr_timeframe: str = "1h"
     atr_period: int = 14
@@ -96,6 +96,12 @@ class RiskConfig:
     reverse_probe_enabled: bool = False
     reverse_min_confidence: Decimal = Decimal("0.6")
     reverse_cooldown_seconds: int = 900
+    trailing_stop_enabled: bool = True
+    breakeven_trigger_atr: Decimal = Decimal("1.0")
+    breakeven_fee_buffer: Decimal = Decimal("0.001")
+    trailing_stop_atr: Decimal = Decimal("1.0")
+    take_profit_atr_multiplier: Decimal | None = Decimal("4.0")
+    risk_per_trade_pct: Decimal = Decimal("0.01")
 
     def __post_init__(self) -> None:
         """校验关键参数范围。
@@ -105,12 +111,12 @@ class RiskConfig:
         """
         if self.max_leverage <= 0 or self.max_leverage > 125:
             raise RiskConfigError("max_leverage 必须在 1..125 之间")
-        if self.max_order_amount <= 0:
-            raise RiskConfigError("max_order_amount 必须大于 0")
         if self.max_position_amount <= 0:
             raise RiskConfigError("max_position_amount 必须大于 0")
-        if self.max_order_amount > self.max_position_amount:
-            raise RiskConfigError("max_order_amount 不能大于 max_position_amount")
+        if self.max_total_position_amount <= 0:
+            raise RiskConfigError("max_total_position_amount 必须大于 0")
+        if self.max_position_amount > self.max_total_position_amount:
+            raise RiskConfigError("max_position_amount 不能大于 max_total_position_amount")
         if self.atr_timeframe not in SUPPORTED_ATR_TIMEFRAMES:
             raise RiskConfigError(f"atr_timeframe 必须是 {SUPPORTED_ATR_TIMEFRAMES}")
         if self.atr_period < 2 or self.atr_period > 200:
@@ -127,6 +133,16 @@ class RiskConfig:
             raise RiskConfigError("reverse_min_confidence 必须在 0..1 之间")
         if self.reverse_cooldown_seconds < 0:
             raise RiskConfigError("reverse_cooldown_seconds 不能为负数")
+        if self.breakeven_trigger_atr <= 0:
+            raise RiskConfigError("breakeven_trigger_atr 必须大于 0")
+        if self.breakeven_fee_buffer < 0 or self.breakeven_fee_buffer >= Decimal("0.1"):
+            raise RiskConfigError("breakeven_fee_buffer 必须在 0..0.1 之间")
+        if self.trailing_stop_atr <= 0:
+            raise RiskConfigError("trailing_stop_atr 必须大于 0")
+        if self.take_profit_atr_multiplier is not None and self.take_profit_atr_multiplier <= 0:
+            raise RiskConfigError("take_profit_atr_multiplier 必须大于 0")
+        if self.risk_per_trade_pct <= 0 or self.risk_per_trade_pct > Decimal("0.1"):
+            raise RiskConfigError("risk_per_trade_pct 必须在 0..0.1 之间")
 
     def with_changes(self, **changes: Any) -> RiskConfig:
         """返回修改后的新配置。
@@ -145,27 +161,39 @@ class RiskConfig:
         ):
             changes["take_profit_mode"] = TakeProfitMode(str(changes["take_profit_mode"]).upper())
         for key in (
-            "max_order_amount",
             "max_position_amount",
+            "max_total_position_amount",
             "atr_multiplier",
             "take_profit",
             "reverse_min_confidence",
+            "breakeven_trigger_atr",
+            "breakeven_fee_buffer",
+            "trailing_stop_atr",
+            "take_profit_atr_multiplier",
+            "risk_per_trade_pct",
         ):
             if key in changes and changes[key] is not None:
                 changes[key] = to_decimal(changes[key])
         if changes.get("reverse_cooldown_seconds") is not None:
             changes["reverse_cooldown_seconds"] = int(changes["reverse_cooldown_seconds"])
+        if "trailing_stop_enabled" in changes:
+            changes["trailing_stop_enabled"] = _to_bool(changes["trailing_stop_enabled"])
         return replace(self, **changes)
 
     def to_dict(self) -> dict[str, Any]:
         """转换为可 JSON 序列化的字典。"""
         payload = asdict(self)
         for key in (
-            "max_order_amount",
             "max_position_amount",
+            "max_total_position_amount",
             "atr_multiplier",
             "take_profit",
             "reverse_min_confidence",
+            "breakeven_trigger_atr",
+            "breakeven_fee_buffer",
+            "trailing_stop_atr",
+            "take_profit_atr_multiplier",
+            "risk_per_trade_pct",
         ):
             value = payload[key]
             payload[key] = str(value) if value is not None else None
@@ -184,8 +212,8 @@ class RiskConfig:
         """
         allowed = {
             "max_leverage",
-            "max_order_amount",
             "max_position_amount",
+            "max_total_position_amount",
             "stop_loss_enabled",
             "atr_timeframe",
             "atr_period",
@@ -197,14 +225,25 @@ class RiskConfig:
             "reverse_probe_enabled",
             "reverse_min_confidence",
             "reverse_cooldown_seconds",
+            "trailing_stop_enabled",
+            "breakeven_trigger_atr",
+            "breakeven_fee_buffer",
+            "trailing_stop_atr",
+            "take_profit_atr_multiplier",
+            "risk_per_trade_pct",
         }
         data = {key: payload[key] for key in allowed if key in payload}
         for key in (
-            "max_order_amount",
             "max_position_amount",
+            "max_total_position_amount",
             "atr_multiplier",
             "take_profit",
             "reverse_min_confidence",
+            "breakeven_trigger_atr",
+            "breakeven_fee_buffer",
+            "trailing_stop_atr",
+            "take_profit_atr_multiplier",
+            "risk_per_trade_pct",
         ):
             if key in data and data[key] is not None:
                 data[key] = to_decimal(data[key])
@@ -212,6 +251,8 @@ class RiskConfig:
             data["take_profit_mode"] = TakeProfitMode(str(data["take_profit_mode"]).upper())
         if "reverse_probe_enabled" in data:
             data["reverse_probe_enabled"] = _to_bool(data["reverse_probe_enabled"])
+        if "trailing_stop_enabled" in data:
+            data["trailing_stop_enabled"] = _to_bool(data["trailing_stop_enabled"])
         if data.get("reverse_cooldown_seconds") is not None:
             data["reverse_cooldown_seconds"] = int(data["reverse_cooldown_seconds"])
         return cls(**data)
@@ -232,7 +273,7 @@ class RiskDecision:
         approved: 是否通过。
         reason: 拒绝原因；通过时为空。
         checks: 已执行的检查项及结果。
-        adjusted_request: 单笔金额超限被自动降额后的下单请求；未降额时为空。
+        adjusted_request: 保留字段（当前风控不再对单笔降额，通常为 None）。
     """
 
     approved: bool
@@ -273,6 +314,10 @@ class StopProtection:
     atr_multiplier: Decimal
     stop_loss_price: Decimal
     take_profit_price: Decimal | None = None
+    target2_price: Decimal | None = None
+    t1_triggered: bool = False
+    partial_ratio: Decimal = Decimal("0.5")
+    min_volume: Decimal = Decimal("1")
     status: ProtectionStatus = ProtectionStatus.PENDING
     source: ProtectionSource = ProtectionSource.LOCAL
     note: str = ""
@@ -309,6 +354,38 @@ class StopProtection:
             return mark_price <= self.take_profit_price
         return False
 
+    def trailing_stop_candidate(
+        self,
+        mark_price: Decimal,
+        *,
+        breakeven_trigger_atr: Decimal,
+        breakeven_fee_buffer: Decimal,
+        trailing_stop_atr: Decimal,
+    ) -> Decimal | None:
+        """计算保本与移动追踪止损候选价；仅在严格收紧现有止损时返回。
+
+        网格整体止损记录不做保本/移动收紧，避免正常区间震荡被误平。
+        """
+        if self.atr <= 0 or self.entry_price <= 0:
+            return None
+        if "网格" in self.note or "grid" in self.note.lower():
+            return None
+        if self.position_side == "long":
+            if mark_price < self.entry_price + self.atr * breakeven_trigger_atr:
+                return None
+            breakeven_stop = self.entry_price * (Decimal("1") + breakeven_fee_buffer)
+            trailing_stop = mark_price - self.atr * trailing_stop_atr
+            candidate = max(breakeven_stop, trailing_stop)
+            return candidate if candidate > self.stop_loss_price else None
+        if self.position_side == "short":
+            if mark_price > self.entry_price - self.atr * breakeven_trigger_atr:
+                return None
+            breakeven_stop = self.entry_price * (Decimal("1") - breakeven_fee_buffer)
+            trailing_stop = mark_price + self.atr * trailing_stop_atr
+            candidate = min(breakeven_stop, trailing_stop)
+            return candidate if candidate < self.stop_loss_price else None
+        return None
+
 
 # 常见杠杆档位；Agent 上下文只展示这些档位，避免把 1..125 全部写进提示词。
 MARGIN_LEVERAGES: tuple[int, ...] = (1, 2, 3, 5, 10)
@@ -334,16 +411,18 @@ def margin_cap(
     leverage: int,
     *,
     existing_notional: Decimal = Decimal("0"),
+    existing_total_notional: Decimal = Decimal("0"),
     available_margin: Decimal | None = None,
 ) -> Decimal:
     """计算指定杠杆下允许的最大保证金。
 
-    上限同时受单笔名义金额、剩余持仓额度和账户可用保证金约束。
+    上限同时受单币种剩余仓位额度、账户总名义剩余额度和可用保证金约束。
 
     Args:
         config: 当前账户风控配置。
         leverage: 用户或 Agent 选择的杠杆倍数。
         existing_notional: 同一交易对已有持仓的名义金额。
+        existing_total_notional: 账户下全部持仓的名义金额合计。
         available_margin: 账户可用保证金；为空时不做约束。
 
     Returns:
@@ -352,52 +431,18 @@ def margin_cap(
     if leverage <= 0:
         return Decimal("0")
     remaining_position = config.max_position_amount - existing_notional
-    notional_cap = min(config.max_order_amount, remaining_position)
+    remaining_total = config.max_total_position_amount - existing_total_notional
+    notional_cap = min(remaining_position, remaining_total)
     if available_margin is not None:
         notional_cap = min(notional_cap, available_margin * Decimal(leverage))
     return max(notional_cap, Decimal("0")) / Decimal(leverage)
-
-
-def reduce_to_order_cap(
-    *,
-    volume: Decimal,
-    notional: Decimal,
-    cap: Decimal,
-    min_volume: Decimal = Decimal("1"),
-) -> tuple[Decimal, Decimal] | None:
-    """把下单数量与名义金额压到单笔名义上限以内。
-
-    超限时按 ``名义金额 / 数量`` 反推单张名义金额，再向下取整到整数张，
-    保证降额后的名义金额不超过上限；数量按张取整，不做四舍五入。
-
-    Args:
-        volume: 原下单数量（张）。
-        notional: 原名义金额（USDT）。
-        cap: 单笔名义金额上限（USDT）。
-        min_volume: 最小下单张数；默认 1。
-
-    Returns:
-        ``(数量, 名义金额)``；未超限时返回原值，降额后不足最小下单量时返回 None。
-    """
-    if volume <= 0 or notional <= 0 or cap <= 0:
-        return None
-    if notional <= cap:
-        return volume, notional
-    unit = notional / volume
-    if unit <= 0:
-        return None
-    reduced = (cap / unit).to_integral_value(rounding=ROUND_DOWN)
-    while reduced > 0 and unit * reduced > cap:
-        reduced -= Decimal("1")
-    if reduced <= 0 or reduced < min_volume:
-        return None
-    return reduced, unit * reduced
 
 
 def margins_by_leverage(
     config: RiskConfig,
     *,
     existing_notional: Decimal = Decimal("0"),
+    existing_total_notional: Decimal = Decimal("0"),
     available_margin: Decimal | None = None,
 ) -> dict[str, str]:
     """列出常见杠杆档位下的最大保证金。
@@ -405,6 +450,7 @@ def margins_by_leverage(
     Args:
         config: 当前账户风控配置。
         existing_notional: 同一交易对已有持仓的名义金额。
+        existing_total_notional: 账户下全部持仓的名义金额合计。
         available_margin: 账户可用保证金；为空时不做约束。
 
     Returns:
@@ -419,11 +465,36 @@ def margins_by_leverage(
                 config,
                 leverage,
                 existing_notional=existing_notional,
+                existing_total_notional=existing_total_notional,
                 available_margin=available_margin,
             )
         )
         for leverage in sorted(leverages)
     }
+
+
+def total_occupied_notional(
+    position_by_symbol: Mapping[str, Decimal],
+    strategy_by_symbol: Mapping[str, Decimal],
+) -> Decimal:
+    """按交易对合并持仓与在运行策略的名义占用，避免同币种重复计数。
+
+    同一币种取 ``max(持仓名义, 在运行策略名义)``：
+    - 策略刚启动尚未成交时，按策略计划/预算占用总额度；
+    - 策略成交后持仓与策略额度重合，不会翻倍占用；
+    - 无策略归属的孤立持仓仍计入账户总占用。
+    """
+    all_symbols = set(position_by_symbol) | set(strategy_by_symbol)
+    return sum(
+        (
+            max(
+                position_by_symbol.get(sym, Decimal("0")),
+                strategy_by_symbol.get(sym, Decimal("0")),
+            )
+            for sym in all_symbols
+        ),
+        Decimal("0"),
+    )
 
 
 __all__ = [
@@ -440,5 +511,5 @@ __all__ = [
     "amount_text",
     "margin_cap",
     "margins_by_leverage",
-    "reduce_to_order_cap",
+    "total_occupied_notional",
 ]

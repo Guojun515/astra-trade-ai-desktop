@@ -35,6 +35,10 @@ class ToolBackend(Protocol):
         """获取策略运行与止损监控状态。"""
         ...
 
+    async def migrate_strategy(self, params: Mapping[str, Any]) -> dict[str, Any]:
+        """迁移未成交的 DIRECT 限价挂单策略（撤旧挂单并按新信号重挂）。"""
+        ...
+
     async def check_strategy_risk(self, params: Mapping[str, Any]) -> dict[str, Any]:
         """预检策略计划，不创建策略或下单。"""
         ...
@@ -53,6 +57,10 @@ class ToolBackend(Protocol):
 
     async def calculate_grid(self, symbol: str, **params: Any) -> dict[str, Any]:
         """计算网格参数。"""
+        ...
+
+    async def get_derivatives_sentiment(self, symbol: str) -> dict[str, Any]:
+        """获取衍生品情绪指标（资金费率、持仓量、精英多空比及 30 天分位）。"""
         ...
 
     async def create_strategy(self, params: Mapping[str, Any]) -> dict[str, Any]:

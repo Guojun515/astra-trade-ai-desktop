@@ -7,10 +7,14 @@ from typing import Any
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtWidgets import (
     QApplication,
+    QDoubleSpinBox,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QPlainTextEdit,
     QPushButton,
+    QScrollArea,
+    QSizePolicy,
     QSpinBox,
     QStackedWidget,
     QVBoxLayout,
@@ -35,6 +39,7 @@ from astra_trade.apps.desktop.widgets.tag_input import TagInput
 from astra_trade.apps.desktop.widgets.toast import show_toast
 from astra_trade.apps.desktop.widgets.underline_tabs import UnderlineTabs
 from astra_trade.libs.common.symbols import DEFAULT_EXCHANGE_SYMBOLS
+from astra_trade.libs.domain.agent import AgentTradeMode
 from astra_trade.libs.prompts import PromptRegistry
 
 _TAB_NAMES = ("运行与绑定", "提示词与 Skill", "工具与 MCP", "舆情与数据源")
@@ -62,9 +67,9 @@ def _load_default_prompts() -> tuple[tuple[str, str, str, str, str, str], ...]:
 
 _AGENT_PROMPTS: tuple[tuple[str, str, str, str, str, str], ...] = _load_default_prompts()
 _TRADE_MODES = (
-    ("auto", "自动选择"),
-    ("direct", "直接交易"),
-    ("grid", "网格交易"),
+    (AgentTradeMode.AUTO.value, "自动选择"),
+    (AgentTradeMode.DIRECT.value, "直接交易"),
+    (AgentTradeMode.GRID.value, "网格交易"),
 )
 _BUILTIN_TOOLS = (
     ("get_market_data", "读取实时行情快照", "只读"),
@@ -93,6 +98,7 @@ class AgentConfigPage(BasePage):
         )
         tokens = context.theme.tokens
         self._agent_config: dict[str, Any] = {}
+        self._setup_config: dict[str, Any] = {}
         self._tasks: list[dict[str, Any]] = []
         self._models: list[dict[str, Any]] = []
         self._task_combos: dict[str, ComboBox] = {}
@@ -123,6 +129,7 @@ class AgentConfigPage(BasePage):
         self._build_skill_tab()
         self._build_mcp_tab()
         self._build_sentiment_tab()
+        self._sync_stack_size_policies(0)
 
     def _build_runtime_tab(self) -> None:
         """构建页签 1：运行与绑定（调度参数 + 任务模型绑定）。"""
@@ -227,6 +234,75 @@ class AgentConfigPage(BasePage):
         self.schedule_panel.add_layout(sched_footer)
         layout.addWidget(self.schedule_panel)
 
+        # 中卡：机会发现与扫盘配置（控制规则扫描模式、日内/波段/中长线周期与硬闸门门槛）
+        self.setup_panel = Panel(
+            "机会发现与扫盘配置",
+            "控制确定性形态扫描模式与扫盘周期预设；记录与 12 项闸门明细在「交易 → 机会信号」查看",
+            tab,
+        )
+        setup_grid = FieldGrid(columns=3, parent=self.setup_panel)
+        self.setup_mode_combo = ComboBox(self.setup_panel)
+        self.setup_mode_combo.setFixedHeight(36)
+        self.setup_mode_combo.addItem("影子观察 (shadow)", "shadow")
+        self.setup_mode_combo.addItem("实盘复核 (live)", "live")
+        self.setup_mode_combo.addItem("关闭 (off)", "off")
+        setup_grid.add(Field("机会引擎模式", self.setup_mode_combo, width=0, parent=self.setup_panel))
+
+        self.setup_profile_combo = ComboBox(self.setup_panel)
+        self.setup_profile_combo.setFixedHeight(36)
+        self.setup_profile_combo.addItem("波段 (1d/4h/1h)", "swing")
+        self.setup_profile_combo.addItem("日内 (4h/1h/15m)", "intraday")
+        self.setup_profile_combo.addItem("中长线 (1w/1d/4h)", "position")
+        setup_grid.add(Field("扫盘周期预设", self.setup_profile_combo, width=0, parent=self.setup_panel))
+
+        self.setup_min_score = QSpinBox(self.setup_panel)
+        self.setup_min_score.setRange(0, 100)
+        self.setup_min_score.setValue(60)
+        self.setup_min_score.setFixedHeight(36)
+        setup_grid.add(Field("最低准入评分", self.setup_min_score, width=0, parent=self.setup_panel))
+
+        self.setup_min_rr = QDoubleSpinBox(self.setup_panel)
+        self.setup_min_rr.setRange(1.0, 10.0)
+        self.setup_min_rr.setSingleStep(0.1)
+        self.setup_min_rr.setValue(2.0)
+        self.setup_min_rr.setFixedHeight(36)
+        setup_grid.add(Field("最低扣费净 RR", self.setup_min_rr, width=0, parent=self.setup_panel))
+
+        self.setup_max_same_dir = QSpinBox(self.setup_panel)
+        self.setup_max_same_dir.setRange(1, 10)
+        self.setup_max_same_dir.setValue(2)
+        self.setup_max_same_dir.setFixedHeight(36)
+        setup_grid.add(
+            Field("同向并发上限", self.setup_max_same_dir, width=0, parent=self.setup_panel)
+        )
+
+        self.setup_min_headroom_r = QDoubleSpinBox(self.setup_panel)
+        self.setup_min_headroom_r.setRange(0.5, 5.0)
+        self.setup_min_headroom_r.setDecimals(2)
+        self.setup_min_headroom_r.setSingleStep(0.1)
+        self.setup_min_headroom_r.setValue(1.5)
+        self.setup_min_headroom_r.setSuffix(" R")
+        self.setup_min_headroom_r.setFixedHeight(36)
+        setup_grid.add(
+            Field("前方结构空间 (G6)", self.setup_min_headroom_r, width=0, parent=self.setup_panel)
+        )
+        self.setup_panel.add_widget(setup_grid)
+
+        setup_footer = QHBoxLayout()
+        setup_footer.setContentsMargins(0, 0, 0, 0)
+        self.setup_hint = QLabel("默认波段影子模式（仅记录信号，禁止旧链路追单开仓）", self.setup_panel)
+        self.setup_hint.setObjectName("Muted")
+        setup_footer.addWidget(self.setup_hint, 1)
+        self.save_setup_btn = LoadingButton(
+            "保存扫盘配置", self.setup_panel, color=self.context.theme.tokens.on_accent
+        )
+        self.save_setup_btn.setObjectName("Primary")
+        self.save_setup_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.save_setup_btn.clicked.connect(self.save_setup_config)
+        setup_footer.addWidget(self.save_setup_btn)
+        self.setup_panel.add_layout(setup_footer)
+        layout.addWidget(self.setup_panel)
+
         # 下卡：任务模型绑定
         self.tasks_panel = Panel(
             "任务模型绑定",
@@ -282,20 +358,34 @@ class AgentConfigPage(BasePage):
         row.setSpacing(14)
 
         left = Panel("系统提示词", "当前 Agent 实际生效的内置提示词", tab)
-        left.setFixedWidth(280)
+        left.setFixedWidth(330)
+        left.setMaximumHeight(640)
+        prompt_scroll = QScrollArea(left)
+        prompt_scroll.setWidgetResizable(True)
+        prompt_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        prompt_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        prompt_list_box = QWidget(prompt_scroll)
+        prompt_list_layout = QVBoxLayout(prompt_list_box)
+        prompt_list_layout.setContentsMargins(0, 0, 4, 0)
+        prompt_list_layout.setSpacing(6)
         for key, title, badge, tone, _desc, _content in _AGENT_PROMPTS:
-            item = MasterListItem(key, title, left)
+            item = MasterListItem(key, title, prompt_list_box)
+            item.setMinimumHeight(44)
+            item.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
             item.title_label.setStyleSheet("font-size: 12px; font-weight: 600;")
             item.title_label.setWordWrap(True)
-            item.setToolTip(title)
+            item.setToolTip(f"{title} ({key})")
             item.set_status(badge, tone)
             item.clicked.connect(self._select_prompt)
-            left.add_widget(item)
+            prompt_list_layout.addWidget(item)
             self._prompt_items[key] = item
-        left.add_stretch(1)
+        prompt_list_layout.addStretch(1)
+        prompt_scroll.setWidget(prompt_list_box)
+        left.add_widget(prompt_scroll, 1)
         row.addWidget(left)
 
         self.prompt_panel = Panel("提示词内容", "", tab)
+        self.prompt_panel.setMaximumHeight(640)
         self.prompt_panel.subtitle_label.setWordWrap(True)
         self._prompt_records: dict[str, dict[str, Any]] = {
             key: {
@@ -494,10 +584,27 @@ class AgentConfigPage(BasePage):
         """程序化切换到指定页签。"""
         self.tabs.set_current(name, emit=True)
 
+    def _sync_stack_size_policies(self, active_index: int) -> None:
+        """只按当前页签计算高度，避免高页签把提示词页拉出视口底部导致内容被隐藏。"""
+        for idx in range(self.stack.count()):
+            widget = self.stack.widget(idx)
+            if widget is None:
+                continue
+            policy = (
+                QSizePolicy.Policy.Expanding
+                if idx == active_index
+                else QSizePolicy.Policy.Ignored
+            )
+            widget.setSizePolicy(policy, policy)
+            widget.adjustSize()
+        self.stack.adjustSize()
+
     def _switch_tab(self, name: str) -> None:
         """按页签名称切换。"""
         if name in _TAB_NAMES:
-            self.stack.setCurrentIndex(_TAB_NAMES.index(name))
+            idx = _TAB_NAMES.index(name)
+            self.stack.setCurrentIndex(idx)
+            self._sync_stack_size_policies(idx)
 
     def _mark_agent_dirty(self, *_args: Any) -> None:
         """标记调度表单未保存。"""
@@ -523,8 +630,13 @@ class AgentConfigPage(BasePage):
             prompts = client.agent_prompts()
         except Exception:
             prompts = []
+        try:
+            setup_cfg = client.setup_config()
+        except Exception:
+            setup_cfg = {}
         return {
             "agent_config": client.agent_config(),
+            "setup_config": setup_cfg,
             "tasks": client.ai_tasks(),
             "models": client.ai_models(),
             "exchanges": client.exchanges(),
@@ -538,6 +650,10 @@ class AgentConfigPage(BasePage):
             return
         cfg = data.get("agent_config")
         self._agent_config = cfg if isinstance(cfg, dict) else {}
+        scfg = data.get("setup_config")
+        if isinstance(scfg, dict) and scfg:
+            self._setup_config = scfg
+            self._apply_setup_form()
         self._tasks = [item for item in (data.get("tasks") or []) if isinstance(item, dict)]
         self._models = [item for item in (data.get("models") or []) if isinstance(item, dict)]
         exchanges = [item for item in (data.get("exchanges") or []) if isinstance(item, dict)]
@@ -648,7 +764,8 @@ class AgentConfigPage(BasePage):
         self._applying = True
         self.enabled_toggle.setChecked(bool(self._agent_config.get("enabled")))
         self.interval_seconds.setValue(int(self._agent_config.get("interval_seconds") or 300))
-        idx = self.trade_mode.findData(str(self._agent_config.get("trade_mode") or "auto"))
+        trade_mode = AgentTradeMode.normalize(self._agent_config.get("trade_mode")).value
+        idx = self.trade_mode.findData(trade_mode)
         self.trade_mode.setCurrentIndex(max(idx, 0))
         self.max_tool_calls.setValue(int(self._agent_config.get("max_tool_calls") or 8))
         raw_symbols = self._agent_config.get("symbols") or []
@@ -698,6 +815,66 @@ class AgentConfigPage(BasePage):
         self.tasks_hint.setText("绑定变更保存后对下次 Agent 运行生效")
         self._applying = False
 
+    def _apply_setup_form(self) -> None:
+        """回填机会发现与扫盘配置表单。"""
+        mode = str(self._setup_config.get("mode") or "shadow")
+        m_idx = self.setup_mode_combo.findData(mode)
+        if m_idx >= 0:
+            self.setup_mode_combo.setCurrentIndex(m_idx)
+        prof = str(self._setup_config.get("scan_profile") or "swing")
+        p_idx = self.setup_profile_combo.findData(prof)
+        if p_idx >= 0:
+            self.setup_profile_combo.setCurrentIndex(p_idx)
+        if self._setup_config.get("min_score") is not None:
+            self.setup_min_score.setValue(int(self._setup_config["min_score"]))
+        if self._setup_config.get("min_rr") is not None:
+            self.setup_min_rr.setValue(float(self._setup_config["min_rr"]))
+        if self._setup_config.get("max_same_direction") is not None:
+            self.setup_max_same_dir.setValue(int(self._setup_config["max_same_direction"]))
+        gate_ov = self._setup_config.get("gate_overrides")
+        headroom = gate_ov.get("min_headroom_r") if isinstance(gate_ov, dict) else None
+        self.setup_min_headroom_r.setValue(
+            float(headroom) if headroom not in (None, "") else 1.50
+        )
+
+    def save_setup_config(self) -> None:
+        """保存机会发现与扫盘预设配置。"""
+        profile_tfs = {
+            "intraday": ("4h", "1h", "15m"),
+            "swing": ("1d", "4h", "1h"),
+            "position": ("1w", "1d", "4h"),
+        }
+        prof = str(self.setup_profile_combo.currentData() or "swing")
+        trend_tf, struct_tf, trig_tf = profile_tfs.get(prof, ("1d", "4h", "1h"))
+        existing_ov = self._setup_config.get("gate_overrides")
+        merged_ov = dict(existing_ov) if isinstance(existing_ov, dict) else {}
+        merged_ov["min_headroom_r"] = round(float(self.setup_min_headroom_r.value()), 2)
+        payload = {
+            "mode": str(self.setup_mode_combo.currentData() or "shadow"),
+            "scan_profile": prof,
+            "trend_timeframe": trend_tf,
+            "structure_timeframe": struct_tf,
+            "trigger_timeframe": trig_tf,
+            "min_score": int(self.setup_min_score.value()),
+            "min_rr": f"{self.setup_min_rr.value():.2f}",
+            "max_same_direction": int(self.setup_max_same_dir.value()),
+            "gate_overrides": merged_ov,
+        }
+        self.save_setup_btn.set_loading(True)
+
+        def done(result: Any) -> None:
+            self.save_setup_btn.set_loading(False)
+            if isinstance(result, dict):
+                self._setup_config = result
+                self._apply_setup_form()
+            show_toast(self, "扫盘与机会发现配置已保存", self.context.theme.tokens, level="success")
+
+        def failed(message: str) -> None:
+            self.save_setup_btn.set_loading(False)
+            show_toast(self, f"保存失败: {message}", self.context.theme.tokens, level="error")
+
+        self.context.fetch_async(lambda client: client.update_setup_config(payload), done, failed)
+
     def save_agent_config(self) -> None:
         """保存 Agent 调度配置。"""
         symbols = self._normalized_symbols(self.symbols_input.values())
@@ -718,7 +895,7 @@ class AgentConfigPage(BasePage):
             **self._agent_config,
             "enabled": self.enabled_toggle.isChecked(),
             "interval_seconds": self.interval_seconds.value(),
-            "trade_mode": str(self.trade_mode.currentData() or "auto"),
+            "trade_mode": str(self.trade_mode.currentData() or AgentTradeMode.AUTO.value),
             "max_tool_calls": self.max_tool_calls.value(),
             "symbols": symbols,
         }

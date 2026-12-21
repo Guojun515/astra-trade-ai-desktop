@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any, ClassVar
 
 from PySide6.QtCore import Qt, Signal
@@ -55,6 +56,7 @@ class BasePage(QWidget):
         self._account_scope = ""
         # 业务页在“没有任何可用账户”时进入空态，跳过后台取数。
         self._blocked = False
+        self._pending_theme_update: tuple[Any, Callable[[Any], None]] | None = None
         self.page_layout = QVBoxLayout(self)
         self.page_layout.setContentsMargins(24, 20, 24, 18)
         self.page_layout.setSpacing(14)
@@ -112,6 +114,23 @@ class BasePage(QWidget):
         self.trading_required.hide()
         self.page_layout.insertWidget(2, self.trading_required, 1)
         self._apply_availability()
+
+    def showEvent(self, event: Any) -> None:
+        """页面重新可见时补做隐藏期间延后的主题刷新。"""
+        super().showEvent(event)
+        pending = self._pending_theme_update
+        if pending is not None:
+            self._pending_theme_update = None
+            tokens, callback = pending
+            callback(tokens)
+
+    def _run_theme_update(self, tokens: Any, callback: Callable[[Any], None]) -> None:
+        """页面可见时立即刷新主题；不可见时只记录最后一次刷新，避免切主题卡顿。"""
+        if self.isVisible():
+            self._pending_theme_update = None
+            callback(tokens)
+            return
+        self._pending_theme_update = (tokens, callback)
 
     def add_header_action(self, widget: QWidget) -> None:
         """在页头右侧添加操作控件。"""

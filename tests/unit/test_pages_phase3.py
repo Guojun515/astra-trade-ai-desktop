@@ -943,8 +943,8 @@ def test_risk_page_suffixes_filter_and_stop_badge() -> None:
         {
             "config": {
                 "max_leverage": 10,
-                "max_order_amount": "1000",
-                "max_position_amount": "5000",
+                "max_position_amount": "1000",
+                "max_total_position_amount": "5000",
                 "atr_timeframe": "1h",
                 "atr_period": 14,
                 "atr_multiplier": "2",
@@ -977,7 +977,8 @@ def test_risk_page_suffixes_filter_and_stop_badge() -> None:
     from astra_trade.apps.desktop.views.trade_logs import TradeLogsPage
 
     assert page.max_leverage.suffix() == " x"
-    assert page.max_order_amount.suffix() == " USDT"
+    assert page.max_position_amount.suffix() == " USDT"
+    assert page.max_total_position_amount.suffix() == " USDT"
     assert page.atr_multiplier.suffix() == " ×"
     assert isinstance(page.global_stop_state, StatusBadge)
     assert page.tabs.current == "全局风控"
@@ -1351,6 +1352,8 @@ def test_settings_theme_switch_persists_async_with_overlay() -> None:
     page.show()
     app.processEvents()
     assert not page._ui_overlay.isVisibleTo(page)
+    updates_during_theme: list[bool] = []
+    context.theme.add_listener(lambda _tokens: updates_during_theme.append(page.updatesEnabled()))
 
     page.theme.setCurrentIndex(max(page.theme.findData("dark"), 0))
     app.processEvents()
@@ -1359,9 +1362,19 @@ def test_settings_theme_switch_persists_async_with_overlay() -> None:
     assert context.theme.theme is ThemeName.DARK
     assert len(pending) == 1
     assert page._ui_overlay.isVisibleTo(page)
+    # 主题切换期间不能冻结窗口重绘或停掉加载指示器，否则遮罩只会静止卡住。
+    assert updates_during_theme and all(updates_during_theme)
+    assert page.updatesEnabled()
+    assert page._ui_overlay._spinner.is_running()
+    from PySide6.QtTest import QTest
+
+    angle_before = page._ui_overlay._spinner._angle
+    QTest.qWait(120)
+    assert page._ui_overlay._spinner._angle != angle_before
 
     _, save_ok, _ = pending[0]
     save_ok({"theme": "dark"})  # type: ignore[operator]
+    QTest.qWait(500)
     app.processEvents()
     assert not page._ui_overlay.isVisibleTo(page)
 

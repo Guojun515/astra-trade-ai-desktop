@@ -29,12 +29,14 @@ def test_builtin_prompts_compose_regular_and_reverse_probe() -> None:
     assert "安全边界（不可违反）" in regular.content
     assert "只读工具说明（JSON Schema）：\n[]" in regular.content
     assert "平仓后的反向研判" not in regular.content
+    assert "range_position_pct > 80" not in regular.content
     assert len(regular.prompt_hash) == 16
     assert {v["key"] for v in regular.versions} == {
         "decision.role",
         "decision.safety",
         "decision.strategy",
         "decision.output",
+        "scenario.position_monitor",
     }
 
     reverse = composer.compose(
@@ -84,7 +86,7 @@ def test_when_matcher_and_override_validation() -> None:
         "decision.role", "附加一条规则", mode=PromptEditableMode.APPEND
     )
     assert updated.customized is True
-    assert updated.version == 2
+    assert updated.version == 3
     assert "附加一条规则" in updated.template
 
 

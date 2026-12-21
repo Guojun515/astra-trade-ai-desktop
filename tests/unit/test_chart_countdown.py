@@ -9,6 +9,7 @@ from astra_trade.apps.desktop.charts.countdown import (
     period_seconds,
     period_seconds_from_timestamps,
     remaining_seconds,
+    supports_countdown,
 )
 
 
@@ -24,6 +25,20 @@ def test_period_seconds_follows_htx_table() -> None:
     # 大小写与首尾空格不敏感。
     assert period_seconds(" 15M ") == 900
     assert period_seconds("unknown") == 60
+
+
+def test_period_seconds_supports_traditional_and_extended_periods() -> None:
+    """新增小时级、周线与月线周期，并明确哪些周期展示倒计时。"""
+    assert period_seconds("2h") == 7_200
+    assert period_seconds("6h") == 21_600
+    assert period_seconds("12h") == 43_200
+    assert period_seconds("1w") == 604_800
+    assert period_seconds("1M") == 2_592_000
+    assert period_seconds(" 1m ") == 60
+    assert supports_countdown(900) is True
+    assert supports_countdown(86_400) is True
+    assert supports_countdown(604_800) is False
+    assert supports_countdown(2_592_000) is False
 
 
 def test_period_seconds_from_timestamps_uses_median_step() -> None:

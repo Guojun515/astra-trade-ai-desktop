@@ -183,7 +183,11 @@ class DashboardPage(BasePage):
         return client.dashboard(**self.account_args(), start_ms=self._range_start_ms())
 
     def _apply_theme(self, tokens: Any) -> None:
-        """主题切换后同步 KPI 图标颜色。"""
+        """主题切换后同步 KPI 图标颜色；页面隐藏时延后刷新。"""
+        self._run_theme_update(tokens, self._refresh_theme_cards)
+
+    def _refresh_theme_cards(self, tokens: Any) -> None:
+        """按当前主题刷新 KPI 卡片。"""
         for card in self.cards.values():
             card.apply_theme(tokens)
 

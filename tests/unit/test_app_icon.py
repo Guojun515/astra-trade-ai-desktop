@@ -76,7 +76,7 @@ def test_frozen_mode_resolves_assets_from_meipass(
     """验证 PyInstaller 冻结模式从 sys._MEIPASS 下读取图标。"""
     from astra_trade.apps.desktop.theme import app_icon
 
-    assets = tmp_path / "src" / "astra_trade" / "desktop" / "assets"
+    assets = tmp_path / "src" / "astra_trade" / "apps" / "desktop" / "assets"
     assets.mkdir(parents=True)
     icon = assets / "app_icon.ico"
     icon.write_bytes(b"ico")

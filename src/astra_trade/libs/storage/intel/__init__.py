@@ -1,4 +1,4 @@
-"""独立舆情 SQLite 库（``data/intel.db``）包。"""
+"""独立舆情 SQLite 库（``data/astra_intel.db``）包。"""
 
 from __future__ import annotations
 

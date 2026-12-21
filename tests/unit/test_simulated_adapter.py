@@ -88,9 +88,10 @@ async def test_market_order_fills_at_current_price(
     assert positions[0].unrealized_pnl == Decimal("0")
 
     snapshot = await adapter.get_balance()
-    assert snapshot.equity == Decimal("1000")
+    # 市价 Taker 手续费 = 1000 × 1 × 0.05% = 0.5 USDT。
+    assert snapshot.equity == Decimal("999.50000000")
     assert snapshot.margin == Decimal("100")
-    assert snapshot.available == Decimal("900")
+    assert snapshot.available == Decimal("899.50000000")
     assert snapshot.account_id == account_id
     assert snapshot.exchange_id == exchange_id
 
@@ -142,8 +143,9 @@ async def test_contract_size_scales_notional_and_pnl(
         client_order_id="cs-close",
     )
     assert await adapter.get_positions() == []
-    # 已实现 = (1100 - 1000) × 10 × 0.001 = 1；equity = 1000 本金 + 1。
-    assert (await adapter.get_balance()).equity == Decimal("1001")
+    # 已实现 = (1100 - 1000) × 10 × 0.001 = 1；
+    # 开仓 Taker 手续费 = 10 × 0.05% = 0.005，平仓 = 11 × 0.05% = 0.0055。
+    assert (await adapter.get_balance()).equity == Decimal("1000.98950000")
 
 
 async def test_limit_order_waits_until_price_crosses(
@@ -228,10 +230,11 @@ async def test_reduce_only_requires_matching_position(
     assert await adapter.get_positions() == []
 
     snapshot = await adapter.get_balance()
-    # 已实现盈亏 = (1100 - 1000) × 2，平仓后不再占用保证金。
-    assert snapshot.equity == Decimal("1200")
+    # 已实现盈亏 = (1100 - 1000) × 2 = 200；
+    # Taker 手续费 = 2000 × 0.05% + 2200 × 0.05% = 1.0 + 1.1 = 2.1。
+    assert snapshot.equity == Decimal("1197.90000000")
     assert snapshot.margin == Decimal("0")
-    assert snapshot.available == Decimal("1200")
+    assert snapshot.available == Decimal("1197.90000000")
 
 
 async def test_increase_position_averages_entry_price(
@@ -353,6 +356,7 @@ async def test_get_fills_derives_from_filled_order(
     open_fills = await adapter.get_fills(symbol=SYMBOL, order_id=opened.exchange_order_id)
     assert len(open_fills) == 1
     assert open_fills[0].volume == Decimal("1")
+    assert open_fills[0].fee == Decimal("0.50000000")
     assert open_fills[0].realized_pnl == Decimal("0")
 
     market.set_price(SYMBOL, "1100")
@@ -362,5 +366,34 @@ async def test_get_fills_derives_from_filled_order(
     closed_fills = await adapter.get_fills(symbol=SYMBOL, order_id=closed.exchange_order_id)
 
     assert len(closed_fills) == 1
+    assert closed_fills[0].fee == Decimal("0.55000000")
     assert closed_fills[0].realized_pnl == Decimal("100")
     assert closed_fills[0].price == Decimal("1100")
+
+
+async def test_maker_limit_fill_charges_maker_fee_and_persists(
+    session_factory: async_sessionmaker[AsyncSession], tmp_path: Path
+) -> None:
+    """挂单等待成交按 HTX Maker 0.02% 计费，并在重启恢复后保留已扣手续费。"""
+    _, account_id = await _simulated_account(session_factory, balance="1000")
+    state_path = tmp_path / "demo" / f"account_{account_id}.json"
+    market = FakeMarketData("1000")
+    adapter = SimulatedTradingAdapter(
+        market, session_factory, account_id=account_id, state_path=state_path
+    )
+
+    order = await adapter.place_order(_limit_buy("900", "2"), client_order_id="maker-1")
+    assert order.status is OrderStatus.NEW
+
+    market.set_price(SYMBOL, "890")
+    await adapter.poll_fills()
+    market.set_price(SYMBOL, "900")
+    fills = await adapter.get_fills(symbol=SYMBOL, order_id=order.exchange_order_id)
+    # Maker 手续费 = 900 × 2 × 0.02% = 0.36 USDT。
+    assert fills[0].fee == Decimal("0.36000000")
+    assert (await adapter.get_balance()).equity == Decimal("999.64000000")
+
+    reloaded = SimulatedTradingAdapter(
+        market, session_factory, account_id=account_id, state_path=state_path
+    )
+    assert (await reloaded.get_balance()).equity == Decimal("999.64000000")

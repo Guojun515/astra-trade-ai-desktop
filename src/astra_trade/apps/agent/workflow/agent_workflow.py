@@ -1,6 +1,7 @@
 """线性 Agent 工作流实现。
 
-实现 AgentService 使用的工作流运行器契约。"""
+实现 AgentService 使用的工作流运行器契约。
+"""
 
 from __future__ import annotations
 
@@ -25,7 +26,7 @@ from astra_trade.apps.agent.workflow.helpers import (
 from astra_trade.apps.agent.workflow.invocation import ToolInvocation
 from astra_trade.apps.agent.workflow.json_parser import parse_json_objects
 from astra_trade.apps.agent.workflow.result import WorkflowResult
-from astra_trade.libs.common.tools import ToolError, ToolRegistry
+from astra_trade.libs.common.tools import ToolError
 from astra_trade.libs.llm.client import LlmClient
 from astra_trade.libs.llm.errors import LlmError, LlmInvalidResponse
 from astra_trade.libs.llm.model_response import ModelResponse
@@ -176,7 +177,10 @@ class AgentWorkflow:
 
             # 非工具输出即候选决策：最终决策必须由策略决策模型产出。
             payload = payloads[0]
+            decision_task = task
+            decision_messages: Sequence[Mapping[str, str]] = messages
             if self._router.client_for(TASK_STRATEGY_DECISION) is not self._router.client_for(task):
+                decision_task = TASK_STRATEGY_DECISION
                 decision_messages = [*messages, {"role": "user", "content": FINAL_DECISION_HINT}]
                 for _ in range(2):
                     response = await self._complete(TASK_STRATEGY_DECISION, decision_messages)
@@ -196,7 +200,7 @@ class AgentWorkflow:
                     decision_tools = [p for p in payloads if isinstance(p.get("tool"), str)]
                     if decision_tools and len(calls) < self._max_tool_calls:
                         # 决策模型补充请求工具且仍在额度内：代为执行后再强制收敛到最终决策。
-                        decision_messages.append({"role": "assistant", "content": response.content})
+                        decision_messages = [*decision_messages, {"role": "assistant", "content": response.content}]
                         extra_results: list[dict[str, Any]] = []
                         for tp in decision_tools:
                             if len(calls) >= self._max_tool_calls:
@@ -216,14 +220,15 @@ class AgentWorkflow:
                                 res = {"error": str(exc)}
                             extra_results.append(res)
                         merged_extra = extra_results[0] if len(extra_results) == 1 else extra_results
-                        decision_messages.append(
+                        decision_messages = [
+                            *decision_messages,
                             {
                                 "role": "user",
                                 "content": "工具结果："
                                 + json.dumps(merged_extra, ensure_ascii=False, default=str)
                                 + "\n请基于以上全部信息直接输出最终 JSON 决策，禁止再调用任何工具。",
-                            }
-                        )
+                            },
+                        ]
                         continue
                     break
                 if any(isinstance(p.get("tool"), str) for p in payloads):
@@ -237,7 +242,21 @@ class AgentWorkflow:
             try:
                 decision = AgentDecision.model_validate(payload)
             except ValidationError as exc:
-                raise WorkflowError(f"AI 决策不合法：{format_decision_error(exc)}") from exc
+                response, payload = await self._repair_decision_response(
+                    decision_task, decision_messages, response, exc
+                )
+                prompt_tokens += response.prompt_tokens
+                completion_tokens += response.completion_tokens
+                latency_ms += response.latency_ms
+                task_models[decision_task] = response.model
+                payload = _fill_strategy_id(payload, context.strategies)
+                payload = _fill_strategy_symbol(payload, context.strategies)
+                try:
+                    decision = AgentDecision.model_validate(payload)
+                except ValidationError as retry_exc:
+                    raise WorkflowError(
+                        f"AI 决策不合法：{format_decision_error(retry_exc)}"
+                    ) from retry_exc
             return WorkflowResult(
                 decision=decision,
                 tool_calls=tuple(calls),
@@ -284,6 +303,31 @@ class AgentWorkflow:
             ]
         retried = await self._complete(task, repair_messages, max_tokens=retry_max_tokens)
         return retried, parse_json_objects(retried.content)
+
+    async def _repair_decision_response(
+        self,
+        task: str,
+        messages: Sequence[Mapping[str, str]],
+        response: ModelResponse,
+        exc: ValidationError,
+    ) -> tuple[ModelResponse, dict[str, Any]]:
+        """当模型输出了 JSON 但字段校验不通过时，把具体错误反馈给模型做一次纠错重试。"""
+        err_text = format_decision_error(exc)
+        hint = (
+            f"你的上一条决策 JSON 校验失败：{err_text}。"
+            "请删除不允许的多余字段（如 stop_loss_price、timeframe、period 等），"
+            "补全当前动作必需字段，只输出一个合法 JSON 决策对象，不要输出多余解释。"
+        )
+        repair_messages = [
+            *messages,
+            {"role": "assistant", "content": response.content},
+            {"role": "user", "content": hint},
+        ]
+        retried = await self._complete(task, repair_messages)
+        payloads = parse_json_objects(retried.content)
+        if not payloads:
+            raise WorkflowError(f"AI 决策不合法：{err_text}") from exc
+        return retried, payloads[0]
 
     async def _complete(
         self,

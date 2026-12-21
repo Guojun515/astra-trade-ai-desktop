@@ -15,11 +15,10 @@ from astra_trade.libs.common.ipc.health import TOKEN_HEADER
 from astra_trade.libs.common.tools import ToolError
 
 
-class RemoteToolBackend:
-    """通过 Worker HTTP API 实现的 Remote ToolBackend。
+class _RemoteHttpToolClient:
+    """通过内部 HTTP ``POST /api/tools/{name}`` 调用远端工具的基础客户端。"""
 
-    实现 `ToolBackend`。
-    """
+    _service_label: str = "Remote"
 
     def __init__(
         self,
@@ -29,10 +28,10 @@ class RemoteToolBackend:
         timeout_seconds: float = 10.0,
         client: httpx.AsyncClient | None = None,
     ) -> None:
-        """创建远程后端。
+        """创建远程工具 HTTP 客户端。
 
         Args:
-            base_url: Worker API 根地址，例如 ``http://127.0.0.1:8767``。
+            base_url: 目标服务 API 根地址，例如 ``http://127.0.0.1:8767``。
             token: 内部访问令牌。
             timeout_seconds: 请求超时。
             client: 可注入的 httpx 客户端。
@@ -43,7 +42,7 @@ class RemoteToolBackend:
         self._client = client
 
     async def _call_tool(self, name: str, arguments: Mapping[str, Any]) -> dict[str, Any]:
-        """POST 到 Worker 工具接口。"""
+        """POST 到目标服务工具接口。"""
         payload = dict(arguments)
         try:
             if self._client is not None:
@@ -64,13 +63,24 @@ class RemoteToolBackend:
                         headers={TOKEN_HEADER: self._token},
                     )
         except httpx.HTTPError as exc:
-            raise ToolError(f"Worker 不可用: {exc}") from exc
+            raise ToolError(f"{self._service_label} 不可用: {exc}") from exc
         if response.status_code >= 400:
-            raise ToolError(f"Worker 工具 {name} 失败: {response.text[:500]}")
+            raise ToolError(
+                f"{self._service_label} 工具 {name} 失败: {response.text[:500]}"
+            )
         data = response.json()
         if not isinstance(data, dict):
-            raise ToolError(f"Worker 工具 {name} 返回非对象")
+            raise ToolError(f"{self._service_label} 工具 {name} 返回非对象")
         return data
+
+
+class RemoteToolBackend(_RemoteHttpToolClient):
+    """通过 Worker HTTP API 实现的 Remote ToolBackend。
+
+    实现 `ToolBackend`。
+    """
+
+    _service_label = "Worker"
 
     async def get_market_data(self, symbol: str) -> dict[str, Any]:
         """获取实时行情。"""
@@ -157,9 +167,17 @@ class RemoteToolBackend:
         payload.pop("symbol", None)
         return await self._call_tool("calculate_grid", {"symbol": symbol, **payload})
 
+    async def get_derivatives_sentiment(self, symbol: str) -> dict[str, Any]:
+        """获取衍生品情绪指标。"""
+        return await self._call_tool("get_derivatives_sentiment", {"symbol": symbol})
+
     async def create_strategy(self, params: Mapping[str, Any]) -> dict[str, Any]:
         """创建策略。"""
         return await self._call_tool("create_strategy", params)
+
+    async def migrate_strategy(self, params: Mapping[str, Any]) -> dict[str, Any]:
+        """迁移未成交的 DIRECT 限价挂单策略。"""
+        return await self._call_tool("migrate_strategy", params)
 
     async def update_strategy(self, params: Mapping[str, Any]) -> dict[str, Any]:
         """调整策略。"""
@@ -180,6 +198,61 @@ class RemoteToolBackend:
     async def close_position(self, params: Mapping[str, Any]) -> dict[str, Any]:
         """请求平仓。"""
         return await self._call_tool("close_position", params)
+
+
+class RemoteIntelBackend(_RemoteHttpToolClient):
+    """通过 Intel HTTP API 实现的远端舆情工具后端（实现 ``IntelToolBackend``）。"""
+
+    _service_label = "Intel"
+
+    async def get_sentiment_snapshot(self, symbol: str) -> dict[str, Any]:
+        """获取指定币种的聚合舆情快照。"""
+        return await self._call_tool("get_sentiment_snapshot", {"symbol": symbol})
+
+    async def get_sentiment_history(self, symbol: str, metric: str, window: str) -> dict[str, Any]:
+        """获取情绪指标时间序列。"""
+        return await self._call_tool(
+            "get_sentiment_history",
+            {"symbol": symbol, "metric": metric, "window": window},
+        )
+
+    async def get_news(
+        self,
+        *,
+        symbol: str | None = None,
+        since_hours: int = 6,
+        min_importance: int = 0,
+        lang: str | None = None,
+        limit: int = 20,
+    ) -> dict[str, Any]:
+        """查询轻量新闻摘要列表。"""
+        args: dict[str, Any] = {
+            "since_hours": since_hours,
+            "min_importance": min_importance,
+            "limit": limit,
+        }
+        if symbol is not None:
+            args["symbol"] = symbol
+        if lang is not None:
+            args["lang"] = lang
+        return await self._call_tool("get_news", args)
+
+    async def get_news_detail(self, item_id: str) -> dict[str, Any]:
+        """按 ID 读取新闻详情。"""
+        return await self._call_tool("get_news_detail", {"item_id": item_id})
+
+    async def search_news(
+        self,
+        query: str,
+        *,
+        since_hours: int = 6,
+        limit: int = 10,
+    ) -> dict[str, Any]:
+        """按需调用实时外部搜索。"""
+        return await self._call_tool(
+            "search_news",
+            {"query": query, "since_hours": since_hours, "limit": limit},
+        )
 
 
 def _scope_from_status(status: Mapping[str, Any]) -> dict[str, Any]:
@@ -218,4 +291,4 @@ def _scope_from_status(status: Mapping[str, Any]) -> dict[str, Any]:
     return {"exchange_id": exchange_id, "account_id": account_id, "account_label": label}
 
 
-__all__ = ["RemoteToolBackend"]
+__all__ = ["RemoteIntelBackend", "RemoteToolBackend"]

@@ -105,6 +105,7 @@ class GridStrategyEngine:
             strategy_id=strategy.strategy_id,
             symbol=strategy.symbol,
             position_side=_stop_side(strategy.grid.grid_mode),
+            strategy_notional=strategy.grid.max_position_amount,
         )
         risk_config = await self._risk.config_for(strategy.symbol)
         atr = await self._market.atr(

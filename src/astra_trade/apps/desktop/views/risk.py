@@ -130,7 +130,7 @@ class RiskPage(BasePage):
         # 左卡：仓位与限额
         self.params_panel = Panel(
             "仓位与限额",
-            "单笔上限按名义金额（保证金 × 杠杆）计算，修改会立即影响后续下单。",
+            "名义金额 = 保证金 × 杠杆；单策略仓位控制单币种敞口，总名义额度控制全账户合计敞口。",
             global_tab,
         )
         self.enable_trading = ToggleSwitch(tokens, self.params_panel)
@@ -153,20 +153,39 @@ class RiskPage(BasePage):
         self.max_leverage.setReadOnly(True)
         self.max_leverage.setButtonSymbols(QSpinBox.ButtonSymbols.NoButtons)
         self.max_leverage.setToolTip("取账户杠杆配置中的最大值；请在账户行「杠杆」里修改")
-        self.max_order_amount = self._amount_box()
-        self.max_order_amount.setValue(1000)
-        self.max_order_amount.setSuffix(" USDT")
         self.max_position_amount = self._amount_box()
-        self.max_position_amount.setValue(5000)
+        self.max_position_amount.setValue(1000)
         self.max_position_amount.setSuffix(" USDT")
+        self.max_total_position_amount = self._amount_box()
+        self.max_total_position_amount.setValue(5000)
+        self.max_total_position_amount.setSuffix(" USDT")
+        self.risk_per_trade_pct = QDoubleSpinBox(self.params_panel)
+        self.risk_per_trade_pct.setRange(0.10, 10.00)
+        self.risk_per_trade_pct.setDecimals(2)
+        self.risk_per_trade_pct.setSingleStep(0.25)
+        self.risk_per_trade_pct.setValue(1.00)
+        self.risk_per_trade_pct.setSuffix(" %")
         for label, control, hint in (
             (
                 "最大杠杆",
                 self.max_leverage,
                 "由账户杠杆配置决定，此处只读；修改请到账户行「杠杆」",
             ),
-            ("单笔下单上限（名义）", self.max_order_amount, "名义金额 = 保证金 × 杠杆"),
-            ("单策略最大名义仓位", self.max_position_amount, "策略预算统一取此值"),
+            (
+                "单策略最大名义仓位",
+                self.max_position_amount,
+                "策略预算统一取此值，限制单币种持仓名义金额",
+            ),
+            (
+                "总名义额度仓位",
+                self.max_total_position_amount,
+                "账户下所有币种持仓名义金额合计上限",
+            ),
+            (
+                "单笔风险预算比例",
+                self.risk_per_trade_pct,
+                "以损定仓使用：单笔最大止损亏损 = 账户权益 × 此比例（0.1%~10%），同时约束最小下单量风控",
+            ),
         ):
             self.params_panel.add_widget(
                 Field(label, _expanding(control), width=0, hint=hint, parent=self.params_panel)
@@ -212,7 +231,7 @@ class RiskPage(BasePage):
         atr.add(Field("ATR 倍数", _expanding(self.atr_multiplier), width=0, parent=self.stop_panel))
         self.stop_panel.add_widget(atr)
 
-        take_profit = FieldGrid(columns=2, parent=self.stop_panel)
+        take_profit = FieldGrid(columns=3, parent=self.stop_panel)
         self.take_profit_mode = ComboBox(self.stop_panel)
         fill_mapping(self.take_profit_mode, RISK_TAKE_PROFIT_MODE)
         self.take_profit = self._amount_box(minimum=0.0)
@@ -220,6 +239,13 @@ class RiskPage(BasePage):
         self.take_profit_field = Field(
             "固定止盈距离", _expanding(self.take_profit), width=0, parent=self.stop_panel
         )
+        self.take_profit_atr_multiplier = QDoubleSpinBox(self.stop_panel)
+        self.take_profit_atr_multiplier.setRange(0.0, 50.0)
+        self.take_profit_atr_multiplier.setDecimals(2)
+        self.take_profit_atr_multiplier.setSingleStep(0.5)
+        self.take_profit_atr_multiplier.setValue(4.0)
+        self.take_profit_atr_multiplier.setSpecialValueText("不设上限")
+        self.take_profit_atr_multiplier.setSuffix(" ×ATR")
         take_profit.add(
             Field(
                 "止盈模式",
@@ -230,8 +256,57 @@ class RiskPage(BasePage):
             )
         )
         take_profit.add(self.take_profit_field)
+        take_profit.add(
+            Field(
+                "上限止盈",
+                _expanding(self.take_profit_atr_multiplier),
+                hint="AGENT 模式默认兜底止盈倍数（0=不设上限）",
+                width=0,
+                parent=self.stop_panel,
+            )
+        )
         self.stop_panel.add_widget(take_profit)
         self.take_profit_mode.currentIndexChanged.connect(self._sync_take_profit)
+
+        self.trailing_stop_enabled = ToggleSwitch(tokens, self.stop_panel)
+        self.trailing_stop_enabled.setChecked(True)
+        self.stop_panel.add_widget(
+            SwitchRow(
+                "保本与移动追踪止损",
+                "浮盈达到触发倍数后自动上移/下移至保本位，并随盈利方向按 ATR 回撤追踪锁利。",
+                self.trailing_stop_enabled,
+                parent=self.stop_panel,
+            )
+        )
+        trailing = FieldGrid(columns=3, parent=self.stop_panel)
+        self.breakeven_trigger_atr = QDoubleSpinBox(self.stop_panel)
+        self.breakeven_trigger_atr.setRange(0.1, 20)
+        self.breakeven_trigger_atr.setDecimals(2)
+        self.breakeven_trigger_atr.setSingleStep(0.1)
+        self.breakeven_trigger_atr.setValue(1.0)
+        self.breakeven_trigger_atr.setSuffix(" ×ATR")
+        self.breakeven_fee_buffer_pct = QDoubleSpinBox(self.stop_panel)
+        self.breakeven_fee_buffer_pct.setRange(0.0, 5.0)
+        self.breakeven_fee_buffer_pct.setDecimals(2)
+        self.breakeven_fee_buffer_pct.setSingleStep(0.05)
+        self.breakeven_fee_buffer_pct.setValue(0.10)
+        self.breakeven_fee_buffer_pct.setSuffix(" %")
+        self.trailing_stop_atr = QDoubleSpinBox(self.stop_panel)
+        self.trailing_stop_atr.setRange(0.1, 20)
+        self.trailing_stop_atr.setDecimals(2)
+        self.trailing_stop_atr.setSingleStep(0.1)
+        self.trailing_stop_atr.setValue(1.0)
+        self.trailing_stop_atr.setSuffix(" ×ATR")
+        trailing.add(
+            Field("保本触发", _expanding(self.breakeven_trigger_atr), width=0, parent=self.stop_panel)
+        )
+        trailing.add(
+            Field("手续费缓冲", _expanding(self.breakeven_fee_buffer_pct), width=0, parent=self.stop_panel)
+        )
+        trailing.add(
+            Field("追踪回撤", _expanding(self.trailing_stop_atr), width=0, parent=self.stop_panel)
+        )
+        self.stop_panel.add_widget(trailing)
 
         top = QHBoxLayout()
         top.setContentsMargins(0, 0, 0, 0)
@@ -299,7 +374,7 @@ class RiskPage(BasePage):
 
         self.override_panel = Panel(
             "交易对风控覆盖",
-            "按交易对覆盖账户默认的单笔/仓位上限、ATR 与止盈距离；留空即继承账户默认。",
+            "按交易对覆盖账户默认的单策略最大名义仓位、ATR 与止盈距离；留空即继承账户默认。",
             override_tab,
         )
         add_override = QPushButton("+ 新增覆盖", self.override_panel)
@@ -310,8 +385,7 @@ class RiskPage(BasePage):
         self.overrides = DataTable(
             [
                 Column("交易对", resize=QHeaderView.ResizeMode.Fixed, width=130),
-                Column("单笔上限", resize=QHeaderView.ResizeMode.Fixed, width=140),
-                Column("仓位上限", resize=QHeaderView.ResizeMode.Fixed, width=140),
+                Column("单策略仓位上限", resize=QHeaderView.ResizeMode.Fixed, width=160),
                 Column("ATR", resize=QHeaderView.ResizeMode.Fixed, width=180),
                 Column("止盈", resize=QHeaderView.ResizeMode.Fixed, width=160),
                 Column("操作", resize=QHeaderView.ResizeMode.Fixed, width=130),
@@ -339,18 +413,27 @@ class RiskPage(BasePage):
     def _connect_dirty_signals(self) -> None:
         """把可编辑控件的变更信号接到未保存标记上。"""
         for box in (
-            self.max_order_amount,
             self.max_position_amount,
+            self.max_total_position_amount,
+            self.risk_per_trade_pct,
             self.atr_period,
             self.atr_multiplier,
             self.take_profit,
+            self.take_profit_atr_multiplier,
+            self.breakeven_trigger_atr,
+            self.breakeven_fee_buffer_pct,
+            self.trailing_stop_atr,
             self.reverse_min_confidence,
             self.reverse_cooldown_minutes,
         ):
             box.valueChanged.connect(self._mark_dirty)
         for combo in (self.atr_timeframe, self.take_profit_mode):
             combo.currentIndexChanged.connect(self._mark_dirty)
-        for toggle in (self.enable_trading, self.reverse_probe_enabled):
+        for toggle in (
+            self.enable_trading,
+            self.trailing_stop_enabled,
+            self.reverse_probe_enabled,
+        ):
             toggle.toggled.connect(self._mark_dirty)
 
     def _mark_dirty(self, *_args: Any) -> None:
@@ -459,7 +542,6 @@ class RiskPage(BasePage):
         rows = [
             [
                 symbol,
-                _override_amount(self._overrides[symbol], "max_order_amount", self._last_config),
                 _override_amount(self._overrides[symbol], "max_position_amount", self._last_config),
                 _override_atr(self._overrides[symbol], self._last_config),
                 _override_take_profit(self._overrides[symbol], self._last_config),
@@ -476,7 +558,7 @@ class RiskPage(BasePage):
                 ]
             )
             cell.action_triggered.connect(self._on_override_action)
-            self.overrides.set_cell_widget(index, 5, cell, text="")
+            self.overrides.set_cell_widget(index, 4, cell, text="")
         if not rows:
             self.overrides.set_empty_state("暂无交易对覆盖", "所有交易对沿用账户默认风控参数")
 
@@ -530,8 +612,14 @@ class RiskPage(BasePage):
         self._applying = True
         try:
             self.max_leverage.setValue(int(config.get("max_leverage", 10)))
-            self.max_order_amount.setValue(float(config.get("max_order_amount", "1000")))
-            self.max_position_amount.setValue(float(config.get("max_position_amount", "5000")))
+            self.max_position_amount.setValue(float(config.get("max_position_amount", "1000")))
+            self.max_total_position_amount.setValue(
+                float(config.get("max_total_position_amount", "5000"))
+            )
+            risk_pct = config.get("risk_per_trade_pct")
+            self.risk_per_trade_pct.setValue(
+                (float(risk_pct) * 100.0) if risk_pct not in (None, "") else 1.00
+            )
             self.atr_timeframe.setCurrentText(str(config.get("atr_timeframe", "1h")))
             self.atr_period.setValue(int(config.get("atr_period", 14)))
             self.atr_multiplier.setValue(float(config.get("atr_multiplier", "2")))
@@ -550,6 +638,23 @@ class RiskPage(BasePage):
             cooldown = config.get("reverse_cooldown_seconds")
             self.reverse_cooldown_minutes.setValue(round(float(cooldown or 0) / 60))
             self.stop_loss_enabled.setChecked(bool(config.get("stop_loss_enabled", True)))
+            self.trailing_stop_enabled.setChecked(bool(config.get("trailing_stop_enabled", True)))
+            trigger_atr = config.get("breakeven_trigger_atr")
+            self.breakeven_trigger_atr.setValue(
+                float(trigger_atr) if trigger_atr not in (None, "") else 1.0
+            )
+            fee_buffer = config.get("breakeven_fee_buffer")
+            self.breakeven_fee_buffer_pct.setValue(
+                (float(fee_buffer) * 100.0) if fee_buffer not in (None, "") else 0.10
+            )
+            trail_atr = config.get("trailing_stop_atr")
+            self.trailing_stop_atr.setValue(
+                float(trail_atr) if trail_atr not in (None, "") else 1.0
+            )
+            tp_atr = config.get("take_profit_atr_multiplier")
+            self.take_profit_atr_multiplier.setValue(
+                float(tp_atr) if tp_atr not in (None, "") else 0.0
+            )
         finally:
             self._applying = False
 
@@ -584,8 +689,9 @@ class RiskPage(BasePage):
         ):
             return
         payload = {
-            "max_order_amount": self.max_order_amount.value(),
             "max_position_amount": self.max_position_amount.value(),
+            "max_total_position_amount": self.max_total_position_amount.value(),
+            "risk_per_trade_pct": round(self.risk_per_trade_pct.value() / 100.0, 6),
             "stop_loss_enabled": True,
             "atr_timeframe": self.atr_timeframe.currentText(),
             "atr_period": self.atr_period.value(),
@@ -596,7 +702,16 @@ class RiskPage(BasePage):
                 if current_value(self.take_profit_mode) == "MANUAL"
                 else None
             ),
+            "take_profit_atr_multiplier": (
+                self.take_profit_atr_multiplier.value()
+                if self.take_profit_atr_multiplier.value() > 0
+                else None
+            ),
             "enable_trading": self.enable_trading.isChecked(),
+            "trailing_stop_enabled": self.trailing_stop_enabled.isChecked(),
+            "breakeven_trigger_atr": self.breakeven_trigger_atr.value(),
+            "breakeven_fee_buffer": round(self.breakeven_fee_buffer_pct.value() / 100.0, 6),
+            "trailing_stop_atr": self.trailing_stop_atr.value(),
             "reverse_probe_enabled": self.reverse_probe_enabled.isChecked(),
             "reverse_min_confidence": self.reverse_min_confidence.value(),
             "reverse_cooldown_seconds": int(self.reverse_cooldown_minutes.value() * 60),

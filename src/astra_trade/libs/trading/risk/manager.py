@@ -6,8 +6,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from dataclasses import replace
+from collections.abc import Iterable, Mapping
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
@@ -23,7 +22,6 @@ from astra_trade.libs.domain.risk import (
     RiskDecision,
     RiskRecordType,
     StopProtection,
-    reduce_to_order_cap,
 )
 from astra_trade.libs.domain.trading import (
     AccountSnapshot,
@@ -32,12 +30,12 @@ from astra_trade.libs.domain.trading import (
 )
 from astra_trade.libs.market.indicators.atr import stop_loss_price
 from astra_trade.libs.trading.risk.helpers import (
-    _adjustment_payload,
     _grid_overall_stop,
-    _min_volume,
+    _occupied_maps,
     _position_notional,
     _request_notional,
     _required_margin,
+    total_occupied_notional,
 )
 
 if TYPE_CHECKING:
@@ -56,6 +54,7 @@ class RiskManager:
         config: RiskConfig | None = None,
         *,
         freshness: Any | None = None,
+        strategy_repository: Any | None = None,
     ) -> None:
         """绑定仓储与初始配置。
 
@@ -64,11 +63,30 @@ class RiskManager:
             config: 可选的进程内配置；为空时从仓储读取。
             freshness: 可选的行情新鲜度守卫（Java 版 MarketFreshnessGuard 等价物）；
                 提供时行情陈旧的品种拒绝新开仓。
+            strategy_repository: 可选的策略仓储，用于统计在运行策略占用的总名义额度。
         """
         self._repository = repository
         self.freshness = freshness
+        self._strategy_repository = strategy_repository
         self._config = config
         self._last_decision = RiskDecision(approved=True)
+
+    async def _load_strategies(
+        self, active_strategies: Iterable[Any] | None
+    ) -> list[Any]:
+        """读取策略列表；显式传入时直接使用，否则从仓储查询。"""
+        if active_strategies is not None:
+            return list(active_strategies)
+        if self._strategy_repository is None:
+            return []
+        loader = getattr(self._strategy_repository, "list_strategies", None)
+        if loader is None:
+            return []
+        try:
+            return list(await loader() or [])
+        except Exception as exc:
+            logger.warning("risk.strategies_load_failed", error=str(exc))
+            return []
 
     @property
     def last_decision(self) -> RiskDecision:
@@ -158,12 +176,9 @@ class RiskManager:
             strategy_id=request.strategy_id,
             symbol=request.symbol,
             position_side=request.position_side.value,
-            payload={
-                "checks": dict(decision.checks),
-                **_adjustment_payload(request, decision),
-            },
+            payload={"checks": dict(decision.checks)},
         )
-        return decision.adjusted_request or request
+        return request
 
     async def evaluate(
         self,
@@ -171,6 +186,7 @@ class RiskManager:
         *,
         account: AccountSnapshot | None,
         positions: list[PositionSnapshot],
+        active_strategies: Iterable[Any] | None = None,
     ) -> RiskDecision:
         """计算风控结果而不抛异常，便于测试和 UI 预览。"""
         config = await self.config_for(request.symbol)
@@ -228,57 +244,11 @@ class RiskManager:
             )
 
         notional = _request_notional(request)
-        adjusted_request: OrderRequest | None = None
-        if notional is not None and notional > config.max_order_amount:
-            reduced = reduce_to_order_cap(
-                volume=request.volume,
-                notional=notional,
-                cap=config.max_order_amount,
-                min_volume=_min_volume(request),
-            )
-            if reduced is None:
-                checks.append(("max_order_amount", False))
-                return RiskDecision(
-                    False,
-                    f"单笔金额 {money_text(notional)} 超过上限 "
-                    f"{money_text(config.max_order_amount)}，且降到上限后不足最小下单量",
-                    tuple(checks),
-                )
-            volume, notional = reduced
-            adjusted_request = replace(
-                request,
-                volume=volume,
-                notional=notional,
-                metadata={
-                    **dict(request.metadata),
-                    "order_volume_requested": str(request.volume),
-                    "order_notional_requested": str(_request_notional(request)),
-                },
-            )
-            checks.append(("max_order_amount", True))
-            checks.append(("order_amount_reduced", True))
-            logger.warning(
-                "risk.order_amount_reduced",
-                symbol=request.symbol,
-                strategy_id=request.strategy_id,
-                volume_requested=str(request.volume),
-                volume=str(volume),
-                notional_requested=str(_request_notional(request)),
-                notional=str(notional),
-                max_order_amount=str(config.max_order_amount),
-            )
-        else:
-            order_ok = notional is not None and notional <= config.max_order_amount
-            checks.append(("max_order_amount", order_ok))
-            if not order_ok:
-                return RiskDecision(
-                    False,
-                    f"单笔金额 {money_text(notional or 0)} 超过上限 "
-                    f"{money_text(config.max_order_amount)}",
-                    tuple(checks),
-                )
+        if notional is None:
+            checks.append(("notional_known", False))
+            return RiskDecision(False, "无法计算下单名义金额，禁止开仓", tuple(checks))
+        checks.append(("notional_known", True))
 
-        assert notional is not None
         existing = sum(
             (_position_notional(item) for item in positions if item.symbol == request.symbol),
             Decimal("0"),
@@ -288,8 +258,23 @@ class RiskManager:
         if not position_ok:
             return RiskDecision(
                 False,
-                f"持仓金额 {money_text(existing + notional)} 超过上限 "
+                f"持仓金额 {money_text(existing + notional)} 超过单策略最大名义仓位 "
                 f"{money_text(config.max_position_amount)}",
+                tuple(checks),
+            )
+
+        strategies = await self._load_strategies(active_strategies)
+        pos_by_symbol, strat_by_symbol = _occupied_maps(positions, strategies)
+        sym_key = str(request.symbol or "").strip().upper()
+        pos_by_symbol[sym_key] = pos_by_symbol.get(sym_key, Decimal("0")) + notional
+        projected_total = total_occupied_notional(pos_by_symbol, strat_by_symbol)
+        total_ok = projected_total <= config.max_total_position_amount
+        checks.append(("max_total_position_amount", total_ok))
+        if not total_ok:
+            return RiskDecision(
+                False,
+                f"总持仓及运行策略名义金额 {money_text(projected_total)} 超过总名义额度 "
+                f"{money_text(config.max_total_position_amount)}",
                 tuple(checks),
             )
 
@@ -306,7 +291,6 @@ class RiskManager:
         return RiskDecision(
             approved=True,
             checks=tuple(checks),
-            adjusted_request=adjusted_request,
         )
 
     async def record_strategy_preflight(
@@ -351,11 +335,14 @@ class RiskManager:
         strategy_id: str,
         symbol: str,
         position_side: str,
+        strategy_notional: Decimal | None = None,
+        positions: Iterable[PositionSnapshot] | None = None,
+        active_strategies: Iterable[Any] | None = None,
     ) -> None:
         """策略启动前的强制检查。
 
         Raises:
-            RiskRejectedError: 未启用止损、全局停止或配置非法。
+            RiskRejectedError: 未启用止损、全局停止、配置非法或运行策略总额超限。
         """
         config = await self.config_for(symbol)
         if not config.stop_loss_enabled:
@@ -364,6 +351,21 @@ class RiskManager:
             raise RiskRejectedError("系统交易开关未开启，策略不能启动")
         if config.global_stop:
             raise RiskRejectedError("全局停止新开仓期间不能启动策略")
+        if strategy_notional is not None and strategy_notional > 0:
+            strategies = await self._load_strategies(active_strategies)
+            pos_by_symbol, strat_by_symbol = _occupied_maps(
+                positions or (), strategies, exclude_strategy_id=strategy_id
+            )
+            sym_key = str(symbol or "").strip().upper()
+            strat_by_symbol[sym_key] = (
+                strat_by_symbol.get(sym_key, Decimal("0")) + strategy_notional
+            )
+            projected_total = total_occupied_notional(pos_by_symbol, strat_by_symbol)
+            if projected_total > config.max_total_position_amount:
+                raise RiskRejectedError(
+                    f"运行策略总名义额度 {money_text(projected_total)} 超过总名义上限 "
+                    f"{money_text(config.max_total_position_amount)}"
+                )
         await self._repository.add_record(
             RiskRecordType.CHECK,
             status="strategy_start",
@@ -384,7 +386,10 @@ class RiskManager:
         atr_timeframe: str | None = None,
         atr_period: int | None = None,
         atr_multiplier: Decimal | None = None,
+        stop_loss_price_value: Decimal | None = None,
         take_profit_price_value: Decimal | None = None,
+        target2_price_value: Decimal | None = None,
+        min_volume: Decimal = Decimal("1"),
         source: ProtectionSource = ProtectionSource.LOCAL,
         note: str = "",
     ) -> StopProtection:
@@ -397,15 +402,22 @@ class RiskManager:
         timeframe = atr_timeframe or config.atr_timeframe
         period = atr_period or config.atr_period
         multiplier = atr_multiplier or config.atr_multiplier
-        try:
-            stop_price = stop_loss_price(
-                entry_price=entry_price,
-                atr=atr,
-                multiplier=multiplier,
-                position_side=position_side,
-            )
-        except ValueError as exc:
-            raise RiskRejectedError(f"止损价计算失败: {exc}") from exc
+        if stop_loss_price_value is not None:
+            if position_side == "long" and stop_loss_price_value >= entry_price:
+                raise RiskRejectedError("多单结构止损价必须低于开仓价")
+            if position_side == "short" and stop_loss_price_value <= entry_price:
+                raise RiskRejectedError("空单结构止损价必须高于开仓价")
+            stop_price = stop_loss_price_value
+        else:
+            try:
+                stop_price = stop_loss_price(
+                    entry_price=entry_price,
+                    atr=atr,
+                    multiplier=multiplier,
+                    position_side=position_side,
+                )
+            except ValueError as exc:
+                raise RiskRejectedError(f"止损价计算失败: {exc}") from exc
 
         # 止盈由策略自身的止盈模式决定；风控管理中的模式只用于 Agent 策略继承，
         # 不能在人工策略显式不启用止盈时补出全局固定止盈。
@@ -423,6 +435,8 @@ class RiskManager:
             atr_multiplier=multiplier,
             stop_loss_price=stop_price,
             take_profit_price=target,
+            target2_price=target2_price_value,
+            min_volume=min_volume,
             status=ProtectionStatus.PENDING,
             source=source,
             note=note,
@@ -481,6 +495,32 @@ class RiskManager:
             str(record["status"]),
             reason="tightened",
             stop_loss_price=new_stop_price,
+        )
+
+    async def mark_t1_triggered(
+        self,
+        protection_id: str,
+        *,
+        new_stop_price: Decimal,
+        new_take_profit_price: Decimal | None,
+    ) -> None:
+        """记录 T1 分批止盈已完成，同步推保本止损并将目标切换至 T2。"""
+        record = await self._repository.get_record(protection_id)
+        if record is None:
+            raise RiskRejectedError(f"止损保护不存在: {protection_id}")
+        current = Decimal(str(record["stop_loss_price"]))
+        side = str(record["position_side"])
+        effective_stop = (
+            max(current, new_stop_price) if side == "long" else min(current, new_stop_price)
+        )
+        await self._repository.update_record_status(
+            protection_id,
+            str(record["status"]),
+            reason="t1_partial_breakeven",
+            stop_loss_price=effective_stop,
+            take_profit_price=new_take_profit_price,
+            update_take_profit=True,
+            payload_updates={"t1_triggered": True},
         )
 
     async def active_protections(self) -> list[StopProtection]:

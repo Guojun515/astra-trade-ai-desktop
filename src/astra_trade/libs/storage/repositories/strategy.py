@@ -125,6 +125,15 @@ class StrategyRepository:
                         take_profit_distance=direct_row.take_profit_distance,
                         price_tick=direct_row.price_tick,
                         min_volume=direct_row.min_volume,
+                        entry_type=direct_row.entry_type or "market",
+                        entry_price=direct_row.entry_price,
+                        stop_loss_price=direct_row.stop_loss_price,
+                        target1_price=direct_row.target1_price,
+                        target2_price=direct_row.target2_price,
+                        expire_at_ms=direct_row.expire_at_ms,
+                        entry_drift_ceiling=direct_row.entry_drift_ceiling,
+                        signal_id=direct_row.signal_id,
+                        pending_order_id=direct_row.pending_order_id,
                     )
             else:
                 grid_row = await session.get(StrategyGridConfig, strategy_id)
@@ -175,6 +184,22 @@ class StrategyRepository:
         async with self._session_factory() as session:
             statement = select(StrategyInfo).where(
                 StrategyInfo.status == StrategyStatus.RUNNING.value
+            )
+            if self.account_id is not None:
+                statement = statement.where(StrategyInfo.account_id == self.account_id)
+            rows = await session.scalars(statement)
+            result: list[StrategyDefinition] = []
+            for row in rows:
+                item = await self.get(row.strategy_id)
+                if item is not None:
+                    result.append(item)
+            return result
+
+    async def list_pending_entry(self) -> list[StrategyDefinition]:
+        """列出 pending_entry（限价等待入场）状态的策略。"""
+        async with self._session_factory() as session:
+            statement = select(StrategyInfo).where(
+                StrategyInfo.status == StrategyStatus.PENDING_ENTRY.value
             )
             if self.account_id is not None:
                 statement = statement.where(StrategyInfo.account_id == self.account_id)
@@ -353,7 +378,11 @@ class StrategyRepository:
             statement = select(StrategyInfo).where(
                 StrategyInfo.symbol == symbol,
                 StrategyInfo.status.in_(
-                    [StrategyStatus.RUNNING.value, StrategyStatus.STARTING.value]
+                    [
+                        StrategyStatus.RUNNING.value,
+                        StrategyStatus.STARTING.value,
+                        StrategyStatus.PENDING_ENTRY.value,
+                    ]
                 ),
             )
             if exclude_strategy_id is not None:
@@ -384,6 +413,15 @@ def _direct_row(strategy_id: str, config: DirectConfig) -> StrategyDirectConfig:
         take_profit_distance=config.take_profit_distance,
         price_tick=config.price_tick,
         min_volume=config.min_volume,
+        entry_type=config.entry_type,
+        entry_price=config.entry_price,
+        stop_loss_price=config.stop_loss_price,
+        target1_price=config.target1_price,
+        target2_price=config.target2_price,
+        expire_at_ms=config.expire_at_ms,
+        entry_drift_ceiling=config.entry_drift_ceiling,
+        signal_id=config.signal_id,
+        pending_order_id=config.pending_order_id,
     )
 
 
@@ -415,6 +453,15 @@ def _apply_direct(row: StrategyDirectConfig, config: DirectConfig) -> None:
     row.take_profit_distance = config.take_profit_distance
     row.price_tick = config.price_tick
     row.min_volume = config.min_volume
+    row.entry_type = config.entry_type
+    row.entry_price = config.entry_price
+    row.stop_loss_price = config.stop_loss_price
+    row.target1_price = config.target1_price
+    row.target2_price = config.target2_price
+    row.expire_at_ms = config.expire_at_ms
+    row.entry_drift_ceiling = config.entry_drift_ceiling
+    row.signal_id = config.signal_id
+    row.pending_order_id = config.pending_order_id
 
 
 def _apply_grid(row: StrategyGridConfig, config: GridConfig) -> None:

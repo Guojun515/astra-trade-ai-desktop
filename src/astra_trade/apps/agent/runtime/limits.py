@@ -8,21 +8,29 @@ from __future__ import annotations
 
 import contextlib
 from collections.abc import Mapping
+from dataclasses import dataclass
 from decimal import ROUND_DOWN, Decimal, InvalidOperation
 from typing import Any
 
 import structlog
 
 from astra_trade.apps.agent.contracts.decision import AgentAction, AgentDecision
-from astra_trade.libs.domain.agent import AgentTradeMode
-from astra_trade.libs.domain.risk import RiskConfig, amount_text, margin_cap, margins_by_leverage
+from astra_trade.libs.domain.risk import (
+    RiskConfig,
+    amount_text,
+    margin_cap,
+    margins_by_leverage,
+    total_occupied_notional,
+)
 
 logger = structlog.get_logger(__name__)
 
 
-_MONEY_CHECKS = frozenset({"max_order_amount", "max_position_amount", "available_margin"})
+_MONEY_CHECKS = frozenset(
+    {"max_position_amount", "max_total_position_amount", "available_margin"}
+)
 # 反向研判前必须确认原策略已真正结束；这些状态视为仍在占用该交易对。
-_ACTIVE_STRATEGY_STATUSES = frozenset({"running", "starting", "stopping", "paused"})
+_ACTIVE_STRATEGY_STATUSES = frozenset({"running", "starting", "pending_entry", "stopping", "paused"})
 # 仅用于让 calculate_grid 预估完整计划，不参与风控；真实预算由预检校验。
 _GRID_PLAN_BUDGET = Decimal("1000000000")
 _GRID_DEFAULT_LEVERAGE = Decimal("3")
@@ -183,11 +191,49 @@ def _position_notional(item: Mapping[str, Any]) -> Decimal:
     return abs(volume * price)
 
 
+def _strategy_dict_notional(item: Mapping[str, Any]) -> Decimal:
+    """估算字典形态策略占用的名义额度，优先读取 Worker 提供的 ``notional``。"""
+    for key in ("notional", "max_position_amount", "budget"):
+        val = _decimal_or_none(item.get(key))
+        if val is not None and val > 0:
+            return abs(val)
+    return Decimal("0")
+
+
+def _occupied_by_symbol(
+    positions: list[dict[str, Any]],
+    strategies: list[dict[str, Any]] | None = None,
+) -> tuple[dict[str, Decimal], dict[str, Decimal], Decimal]:
+    """按交易对汇总持仓与在运行策略名义占用，返回 ``(持仓表, 策略表, 总占用)``。"""
+    existing_by_symbol: dict[str, Decimal] = {}
+    for item in positions:
+        symbol = str(item.get("symbol") or "").strip().upper()
+        # 必须按名义金额累加：volume 是张数，直接乘价格会漏掉合约面值，
+        # 在 BTC/ETH 这类 contract_size < 1 的币种上把已有持仓放大上百倍，
+        # 使剩余仓位额度变成负数、每一档保证金上限都被算成 0。
+        existing_by_symbol[symbol] = existing_by_symbol.get(
+            symbol, Decimal("0")
+        ) + _position_notional(item)
+    strategy_by_symbol: dict[str, Decimal] = {}
+    for strat in strategies or ():
+        if str(strat.get("status") or "").strip().lower() not in _ACTIVE_STRATEGY_STATUSES:
+            continue
+        symbol = str(strat.get("symbol") or "").strip().upper()
+        if not symbol:
+            continue
+        strategy_by_symbol[symbol] = strategy_by_symbol.get(
+            symbol, Decimal("0")
+        ) + _strategy_dict_notional(strat)
+    total = total_occupied_notional(existing_by_symbol, strategy_by_symbol)
+    return existing_by_symbol, strategy_by_symbol, total
+
+
 def _margin_limits_context(
     risk_config: Mapping[str, Any],
     positions: list[dict[str, Any]],
     account: dict[str, Any],
     symbols: list[str],
+    strategies: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """把风控名义上限换算成 Agent 可直接使用的保证金上限与建议金额。"""
     if not risk_config:
@@ -200,17 +246,9 @@ def _margin_limits_context(
     scoped = [str(symbol).strip().upper() for symbol in symbols if str(symbol).strip()]
     overrides = risk_config.get("symbol_overrides")
     overrides = overrides if isinstance(overrides, Mapping) else {}
-    existing_by_symbol: dict[str, Decimal] = {}
-    for item in positions:
-        symbol = str(item.get("symbol") or "").strip().upper()
-        if scoped and symbol not in scoped:
-            continue
-        # 必须按名义金额累加：volume 是张数，直接乘价格会漏掉合约面值，
-        # 在 BTC/ETH 这类 contract_size < 1 的币种上把已有持仓放大上百倍，
-        # 使剩余仓位额度变成负数、每一档保证金上限都被算成 0。
-        existing_by_symbol[symbol] = existing_by_symbol.get(
-            symbol, Decimal("0")
-        ) + _position_notional(item)
+    existing_by_symbol, _strategy_by_symbol, existing_total = _occupied_by_symbol(
+        positions, strategies
+    )
     available = _decimal_or_none(account.get("available")) if account else None
     if available is not None and available <= 0:
         # 账户快照未刷新时后端会返回 0；上下文不据此封死额度，
@@ -218,7 +256,8 @@ def _margin_limits_context(
         available = None
     default_limits = _leverage_limits(
         config,
-        existing_notional=sum(existing_by_symbol.values(), Decimal("0")),
+        existing_notional=Decimal("0"),
+        existing_total_notional=existing_total,
         available_margin=available,
     )
     by_symbol: dict[str, Any] = {}
@@ -227,13 +266,18 @@ def _margin_limits_context(
         by_symbol[symbol] = _leverage_limits(
             symbol_config,
             existing_notional=existing_by_symbol.get(symbol, Decimal("0")),
+            existing_total_notional=existing_total,
             available_margin=available,
         )
     return {
         **default_limits,
         "by_symbol": by_symbol,
+        "max_total_position_amount": amount_text(config.max_total_position_amount),
+        "current_total_notional": amount_text(existing_total),
         "note": (
-            "amount 是保证金；名义金额 = amount × leverage；单笔必须 ≤ max_order_amount。"
+            "amount 是保证金；名义金额 = amount × leverage；"
+            "单币种持仓合计必须 ≤ max_position_amount（单策略最大名义仓位），"
+            "所有币种持仓名义合计必须 ≤ max_total_position_amount（总名义额度）。"
             "先定 leverage，再从 by_symbol[symbol].max_margin_by_leverage[str(leverage)]"
             "（缺失时用本级 max_margin_by_leverage）取上限 M，amount 不得超过 M；"
             "suggested_leverage 取风控 max_leverage，"
@@ -246,6 +290,7 @@ def _leverage_limits(
     config: RiskConfig,
     *,
     existing_notional: Decimal,
+    existing_total_notional: Decimal,
     available_margin: Decimal | None,
 ) -> dict[str, Any]:
     """把单个风控配置换算成保证金上限与建议金额。
@@ -255,6 +300,7 @@ def _leverage_limits(
     Args:
         config: 当前账户或币种覆盖后的风控配置。
         existing_notional: 同一交易对已有持仓的名义金额。
+        existing_total_notional: 账户下全部持仓的名义金额合计。
         available_margin: 账户可用保证金；为空时不做约束。
 
     Returns:
@@ -268,12 +314,14 @@ def _leverage_limits(
                 config,
                 suggested,
                 existing_notional=existing_notional,
+                existing_total_notional=existing_total_notional,
                 available_margin=available_margin,
             )
         ),
         "max_margin_by_leverage": margins_by_leverage(
             config,
             existing_notional=existing_notional,
+            existing_total_notional=existing_total_notional,
             available_margin=available_margin,
         ),
     }
@@ -284,7 +332,7 @@ def _config_with_override(base: RiskConfig, override: object) -> RiskConfig:
     if not isinstance(override, Mapping) or not override:
         return base
     data = base.to_dict()
-    for key in ("max_order_amount", "max_position_amount", "take_profit", "atr_multiplier"):
+    for key in ("max_position_amount", "take_profit", "atr_multiplier"):
         if override.get(key) is not None:
             data[key] = override[key]
     if override.get("atr_period") is not None:
@@ -297,6 +345,98 @@ def _config_with_override(base: RiskConfig, override: object) -> RiskConfig:
         return RiskConfig.from_mapping(data)
     except Exception:
         return base
+
+
+@dataclass(frozen=True, slots=True)
+class RiskSizingResult:
+    """以损定仓计算结果。"""
+
+    approved: bool
+    volume: Decimal = Decimal("0")
+    amount: Decimal = Decimal("0")
+    notional: Decimal = Decimal("0")
+    leverage: int = 3
+    min_lot_clamped: bool = False
+    reject_code: str = ""
+    reason: str = ""
+
+
+def compute_risk_position_size(
+    *,
+    equity: Decimal,
+    available: Decimal,
+    entry_price: Decimal,
+    stop_price: Decimal,
+    contract_size: Decimal,
+    min_volume: Decimal,
+    leverage: int,
+    max_position_amount: Decimal,
+    remaining_total_notional: Decimal,
+    risk_per_trade_pct: Decimal = Decimal("0.01"),
+    size_factor: Decimal = Decimal("1.0"),
+    fee_rate: Decimal = Decimal("0.0006"),
+    min_lot_risk_cap_multiple: Decimal = Decimal("1.5"),
+) -> RiskSizingResult:
+    """按单笔固定风险预算反算合约张数与保证金，并受最小张数风险上限与风控名义额度收敛。"""
+    if equity <= 0 or entry_price <= 0 or stop_price <= 0 or contract_size <= 0 or min_volume <= 0:
+        return RiskSizingResult(approved=False, reject_code="INVALID_PARAMS", reason="账户净值或合约规格非法")
+    stop_dist = abs(entry_price - stop_price)
+    if stop_dist <= 0:
+        return RiskSizingResult(approved=False, reject_code="INVALID_STOP", reason="止损距离必须大于 0")
+
+    factor = max(Decimal("0.25"), min(Decimal("1.0"), size_factor))
+    base_risk_budget = equity * risk_per_trade_pct
+    risk_budget = base_risk_budget * factor
+    round_trip_cost = fee_rate * Decimal("2")
+    loss_per_contract = (stop_dist + entry_price * round_trip_cost) * contract_size
+    if loss_per_contract <= 0:
+        return RiskSizingResult(approved=False, reject_code="INVALID_STOP", reason="单张止损额非法")
+
+    step = min_volume
+    raw_units = (risk_budget / (loss_per_contract * step)).to_integral_value(rounding=ROUND_DOWN)
+    v_risk = raw_units * step
+    min_lot_clamped = False
+
+    if v_risk < min_volume:
+        min_lot_loss = min_volume * loss_per_contract
+        cap = base_risk_budget * min_lot_risk_cap_multiple
+        if min_lot_loss <= cap:
+            v_risk = min_volume
+            min_lot_clamped = True
+        else:
+            return RiskSizingResult(
+                approved=False,
+                reject_code="G12_MIN_LOT_RISK",
+                reason=f"最小张数止损额 {min_lot_loss:.4f} USDT 超过风险上限 {cap:.4f} USDT",
+            )
+
+    notional_cap = min(max_position_amount, max(Decimal("0"), remaining_total_notional))
+    lev = max(1, int(leverage))
+    avail_notional_cap = max(Decimal("0"), available) * Decimal("0.90") * Decimal(lev)
+    effective_notional_cap = min(notional_cap, avail_notional_cap)
+    per_lot_notional = entry_price * contract_size
+    cap_units = (effective_notional_cap / (per_lot_notional * step)).to_integral_value(
+        rounding=ROUND_DOWN
+    )
+    v_cap = cap_units * step
+    final_vol = min(v_risk, v_cap)
+    if final_vol < min_volume:
+        return RiskSizingResult(
+            approved=False,
+            reject_code="INSUFFICIENT_MARGIN",
+            reason="剩余风控额度或可用保证金不足以开立最小张数",
+        )
+
+    final_notional = final_vol * per_lot_notional
+    margin_amount = (final_notional / Decimal(lev)).quantize(Decimal("0.0001"), rounding=ROUND_DOWN)
+    return RiskSizingResult(
+        approved=True,
+        volume=final_vol,
+        amount=max(margin_amount, Decimal("0.0001")),
+        notional=final_notional,
+        leverage=lev,
+        min_lot_clamped=min_lot_clamped,
+    )
 
 
 def _agent_monitored(item: Mapping[str, object]) -> bool:

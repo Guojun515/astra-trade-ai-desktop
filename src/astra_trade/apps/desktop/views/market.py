@@ -11,6 +11,7 @@ from typing import Any
 from PySide6.QtCore import QEvent, QObject, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QResizeEvent, QShowEvent
 from PySide6.QtWidgets import (
+    QDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -42,9 +43,15 @@ from astra_trade.apps.desktop.widgets.market_row import MarketRow
 from astra_trade.apps.desktop.widgets.panel import Panel
 from astra_trade.apps.desktop.widgets.segmented_control import SegmentedControl
 from astra_trade.apps.desktop.widgets.status_badge import StatusBadge
+from astra_trade.apps.desktop.widgets.toast import show_toast
 from astra_trade.apps.desktop.widgets.trade_panel import TradePanel
 from astra_trade.libs.common.symbols import DEFAULT_EXCHANGE_SYMBOLS
 from astra_trade.libs.domain.ai_tasks import AI_TASK_LABELS
+from astra_trade.libs.market.kline_session import (
+    KLINE_SESSION_OPTIONS,
+    compute_session_change_pct,
+    normalize_kline_session_mode,
+)
 
 _TIMEFRAME_HOURS: dict[str, float] = {
     "1m": 1 / 60,
@@ -94,17 +101,70 @@ _SIDE_AUTO_COLLAPSE_WIDTH = (
 )
 # K 线页头第一行的横向间距，与 top 布局一致，用于计算是否需要隐藏标签。
 _HEADER_SPACING = 8
+# 页头换行阈值预留的呼吸空间，避免刚好贴边时按钮被压窄导致文字裁切。
+_HEADER_COMPACT_GAP = 16
 _SYMBOL_COLORS: dict[str, str] = {
     "BTC-USDT": "#F7931A",
     "ETH-USDT": "#627EEA",
     "SOL-USDT": "#14B8A6",
-    "TRX-USDT": "#E11D48",
     "DOGE-USDT": "#C2A633",
     "XRP-USDT": "#334155",
     "XMR-USDT": "#FF6B00",
     "LINK-USDT": "#2A5ADA",
-    "BNB-USDT": "#F0B90B",
 }
+
+
+class KlineSessionDialog(QDialog):
+    """涨跌幅与 K 线开盘时间三选一卡片弹窗（24 小时制 / UTC 00:00 / UTC+8 00:00）。"""
+
+    def __init__(self, current_mode: str, parent: QWidget | None = None) -> None:
+        """构建基准模式选择弹窗。"""
+        super().__init__(parent)
+        self.setWindowTitle("涨跌幅与 K 线开盘时间")
+        self.setFixedWidth(440)
+        self._selected_mode = normalize_kline_session_mode(current_mode).value
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 18, 20, 18)
+        layout.setSpacing(10)
+
+        header = QLabel("涨跌幅与 K 线开盘时间", self)
+        header.setObjectName("SectionTitle")
+        layout.addWidget(header)
+
+        for value, title, _short, desc in KLINE_SESSION_OPTIONS:
+            card = QPushButton(self)
+            card.setCheckable(True)
+            card.setChecked(value == self._selected_mode)
+            card.setCursor(Qt.CursorShape.PointingHandCursor)
+            card.setObjectName("OptionCard" if value == self._selected_mode else "Ghost")
+            card.setStyleSheet(
+                "QPushButton { text-align: left; padding: 12px 14px; border-radius: 10px; "
+                "border: 1.5px solid %s; }"
+                % ("#2563EB" if value == self._selected_mode else "rgba(148, 163, 184, 0.35)")
+            )
+            card_layout = QVBoxLayout(card)
+            card_layout.setContentsMargins(4, 2, 4, 2)
+            card_layout.setSpacing(4)
+            t_lbl = QLabel(title, card)
+            t_lbl.setStyleSheet("font-size: 14px; font-weight: 600;")
+            t_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+            d_lbl = QLabel(desc, card)
+            d_lbl.setObjectName("Muted")
+            d_lbl.setWordWrap(True)
+            d_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+            card_layout.addWidget(t_lbl)
+            card_layout.addWidget(d_lbl)
+            card.clicked.connect(lambda _=False, v=value: self._choose(v))
+            layout.addWidget(card)
+
+    def _choose(self, value: str) -> None:
+        self._selected_mode = value
+        self.accept()
+
+    def selected_mode(self) -> str:
+        """返回用户选择的基准模式。"""
+        return self._selected_mode
 
 
 class MarketPage(BasePage):
@@ -150,6 +210,9 @@ class MarketPage(BasePage):
         self._side_collapsed = False
         self._side_preferred: bool | None = None
         self._side_auto_collapsed = False
+        # 页头响应式状态：窄屏时操作按钮换行到独立一行，避免按钮文字被压缩裁切。
+        self._header_compact = False
+        self._syncing_header = False
 
         self._rows: dict[str, MarketRow] = {}
         self._ticker_cache: dict[str, dict[str, Any]] = {}
@@ -203,6 +266,7 @@ class MarketPage(BasePage):
         top = QHBoxLayout()
         top.setContentsMargins(0, 0, 0, 0)
         top.setSpacing(8)
+        self._top_layout = top
         self.symbol_label = QLabel(self._selected, self.header)
         self.symbol_label.setObjectName("MarketTitle")
         self.symbol_label.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
@@ -244,9 +308,24 @@ class MarketPage(BasePage):
         self.side_toggle_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.side_toggle_button.setToolTip("展开/收起右侧盘口面板")
         self.side_toggle_button.clicked.connect(self._on_side_toggle_clicked)
+        self.session_button = QPushButton(self._session_short_label(), self.header)
+        self.session_button.setObjectName("ChipToggle")
+        self.session_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.session_button.setToolTip("切换涨跌幅与 K 线开盘时间（24 小时制 / UTC 00:00 / UTC+8 00:00）")
+        self.session_button.clicked.connect(self._open_session_dialog)
+        top.addWidget(self.session_button)
         top.addWidget(self.refresh_button)
         top.addWidget(self.side_toggle_button)
         header_layout.addLayout(top)
+
+        # 窄屏专用操作行：宽度不足时把会话基准/刷新/盘口按钮整体换行，保证文字完整。
+        self._actions_row = QWidget(self.header)
+        self._actions_layout = QHBoxLayout(self._actions_row)
+        self._actions_layout.setContentsMargins(0, 0, 0, 0)
+        self._actions_layout.setSpacing(8)
+        self._actions_layout.addStretch(1)
+        self._actions_row.hide()
+        header_layout.addWidget(self._actions_row)
 
         # 第二行左侧为 24H 摘要，右侧为等宽周期分段，禁止压缩按钮文字。
         summary_row = QHBoxLayout()
@@ -339,12 +418,10 @@ class MarketPage(BasePage):
         self.content.addLayout(body, 67)
         self.content.addWidget(self.sentiment_panel, 33)
 
-        context.theme.add_listener(self.chart.apply_theme)
-        context.theme.add_listener(self.depth_panel.apply_theme)
-        context.theme.add_listener(self.trade_panel.apply_theme)
-        context.theme.add_listener(self.sentiment_panel.apply_theme)
+        context.theme.add_listener(self._on_theme_changed)
         # 盘口配色是独立于主题的偏好，切换后由上下文广播到这里重绘。
         context.add_depth_color_listener(self._on_depth_color_changed)
+        context.add_kline_session_listener(self._on_kline_session_changed)
 
         self._panel_timer = QTimer(self)
         self._panel_timer.setInterval(_PANEL_APPLY_MS)
@@ -354,10 +431,50 @@ class MarketPage(BasePage):
         self._fallback_timer.timeout.connect(self._poll_fallback)
         self._apply_market_mode()
 
+    def _on_theme_changed(self, tokens: Any) -> None:
+        """主题切换时刷新行情子组件；页面隐藏时延后到重新显示再刷新。"""
+        self._run_theme_update(tokens, self._apply_theme_to_children)
+
+    def _apply_theme_to_children(self, tokens: Any) -> None:
+        """把主题令牌应用到 K 线图、盘口、成交与舆情面板。"""
+        self.chart.apply_theme(tokens)
+        self.depth_panel.apply_theme(tokens)
+        self.trade_panel.apply_theme(tokens)
+        self.sentiment_panel.apply_theme(tokens)
+
     def _bar_limit(self, timeframe: str) -> int:
         """按周期请求约 30 天历史，供缩放与平移使用。"""
         hours = _TIMEFRAME_HOURS.get(timeframe, 1.0)
         return max(30, min(_MAX_BARS, ceil(_HISTORY_HOURS / hours) + 1))
+
+    def _session_short_label(self) -> str:
+        mode = normalize_kline_session_mode(self.context.kline_session_mode).value
+        for value, _title, short, _desc in KLINE_SESSION_OPTIONS:
+            if value == mode:
+                return short
+        return "UTC+8"
+
+    def _open_session_dialog(self) -> None:
+        """弹出三选一卡片弹窗切换 K 线与涨跌幅基准。"""
+        dialog = KlineSessionDialog(self.context.kline_session_mode, self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        mode = dialog.selected_mode()
+        if mode == self.context.kline_session_mode:
+            return
+        self.context.set_kline_session_mode(mode)
+        self.context.fetch_async(
+            lambda client: client.update_ui_settings({"kline_session_mode": mode}),
+            lambda _res: self.force_refresh(),
+            lambda msg: show_toast(
+                self, f"保存 K 线基准失败: {msg}", self.context.theme.tokens, level="warning"
+            ),
+        )
+
+    def _on_kline_session_changed(self, _mode: str) -> None:
+        """K 线与涨跌幅基准变更后更新标签并立即刷新图表与左侧涨跌幅。"""
+        self.session_button.setText(self._session_short_label())
+        self.force_refresh()
 
     def _change_timeframe(self, value: str) -> None:
         """切换 K 线周期。"""
@@ -502,36 +619,72 @@ class MarketPage(BasePage):
         return super().eventFilter(watched, event)
 
     def _sync_header_badges(self) -> None:
-        """页头变窄时按优先级隐藏尾部标签，保住交易对与价格等核心信息不被裁切。
+        """页头变窄时按优先级隐藏尾部标签，并自动换行操作按钮避免文字被裁切。
 
-        核心信息（交易对、永续徽章、价格、涨跌幅、刷新与盘口按钮）始终显示；
-        资金费率、多空比、情绪标签按此顺序优先保留，空间不足时从情绪开始隐藏。
+        核心信息（交易对、永续徽章、价格、涨跌幅）始终完整显示；空间足够时
+        操作按钮留在第一行右侧，资金费率、多空比、情绪标签按顺序从尾部隐藏；
+        空间不足时操作按钮整体换到独立一行，仍保留全部文案。
         """
+        if self._syncing_header:
+            return
         available = self.header.width()
         if available <= 0:
             return
-        # 交易对名不允许被挤压截断，始终按完整文案占用宽度。
-        self.symbol_label.setMinimumWidth(self.symbol_label.sizeHint().width())
-        fixed = (
-            self.symbol_label,
-            self.perp_badge,
-            self.price,
-            self.change,
+        self._syncing_header = True
+        try:
+            # 交易对名不允许被挤压截断，始终按完整文案占用宽度。
+            self.symbol_label.setMinimumWidth(self.symbol_label.sizeHint().width())
+            core = (self.symbol_label, self.perp_badge, self.price, self.change)
+            actions = (
+                self.session_button,
+                self.refresh_button,
+                self.side_toggle_button,
+            )
+            optional = (self.funding_badge, self.ls_badge, self.sentiment_badge)
+            spacing = _HEADER_SPACING
+            core_width = sum(widget.sizeHint().width() for widget in core)
+            core_width += spacing * (len(core) - 1)
+            actions_width = sum(widget.sizeHint().width() for widget in actions)
+            actions_width += spacing * (len(actions) - 1)
+            compact = (
+                available
+                < core_width + spacing + actions_width + _HEADER_COMPACT_GAP
+            )
+            self._set_header_compact(compact)
+            fixed_width = (
+                core_width if compact else core_width + spacing + actions_width
+            )
+            keep = len(optional)
+            while keep > 0:
+                needed = (
+                    fixed_width
+                    + sum(widget.sizeHint().width() for widget in optional[:keep])
+                    + spacing * keep
+                )
+                if needed <= available:
+                    break
+                keep -= 1
+            for index, badge in enumerate(optional):
+                badge.setVisible(index < keep)
+        finally:
+            self._syncing_header = False
+
+    def _set_header_compact(self, compact: bool) -> None:
+        """窄屏时把操作按钮移到第二行，宽屏时收回第一行右侧。"""
+        if compact == self._header_compact:
+            return
+        self._header_compact = compact
+        actions = (
+            self.session_button,
             self.refresh_button,
             self.side_toggle_button,
         )
-        optional = (self.funding_badge, self.ls_badge, self.sentiment_badge)
-        base = sum(widget.sizeHint().width() for widget in fixed)
-        base += _HEADER_SPACING * (len(fixed) - 1)
-        keep = len(optional)
-        while keep > 0:
-            needed = base + sum(widget.sizeHint().width() for widget in optional[:keep])
-            needed += _HEADER_SPACING * keep
-            if needed <= available:
-                break
-            keep -= 1
-        for index, badge in enumerate(optional):
-            badge.setVisible(index < keep)
+        source = self._top_layout if compact else self._actions_layout
+        target = self._actions_layout if compact else self._top_layout
+        for widget in actions:
+            source.removeWidget(widget)
+            target.addWidget(widget)
+        self._actions_row.setVisible(compact)
 
     def _update_side_auto_collapse(self) -> None:
         """按内容区可用宽度自动收起或恢复盘口面板。
@@ -709,7 +862,43 @@ class MarketPage(BasePage):
                 self._panel_timer.start()
 
     def _on_agent_event(self, data: dict[str, Any]) -> None:
-        """展示 AI 每次调用的结果与每轮运行摘要；完整入参只看模型日志。"""
+        """展示机会扫盘摘要、AI 每次调用结果与每轮运行摘要；完整入参只看模型日志。"""
+        if data.get("event") == "signal_scan":
+            source = "手动扫描" if data.get("source") == "manual" else "定时扫盘"
+            mode = str(data.get("mode") or "shadow")
+            created = int(data.get("signals_created") or 0)
+            candidates = int(data.get("candidates") or 0)
+            level = "success" if candidates > 0 else ("warning" if created > 0 else "info")
+            regime_map = {
+                "TREND_UP": "上升趋势",
+                "TREND_DOWN": "下降趋势",
+                "RANGE": "区间震荡",
+                "TRANSITION": "过渡观望",
+            }
+            parts: list[str] = []
+            raw_items = data.get("items")
+            if isinstance(raw_items, list):
+                for item in raw_items:
+                    if not isinstance(item, dict):
+                        continue
+                    sym = str(item.get("symbol") or "-")
+                    reg_raw = str(item.get("regime") or "TRANSITION")
+                    reg = f"{regime_map.get(reg_raw, reg_raw)}({reg_raw})"
+                    winner = item.get("winner")
+                    item_created = int(item.get("signals_created") or 0)
+                    if winner:
+                        direction = str(item.get("direction") or "")
+                        score = item.get("score")
+                        score_text = f" {score}分" if score is not None else ""
+                        parts.append(f"{sym}: {reg} · 通过闸门 {winner} {direction}{score_text}")
+                    elif item_created > 0:
+                        parts.append(f"{sym}: {reg} · 闸门拦截({item_created})")
+                    else:
+                        parts.append(f"{sym}: {reg} · 未命中")
+            detail = " | ".join(parts) if parts else f"扫描 {int(data.get('scanned') or 0)} 个币种"
+            message = f"{source}({mode}) · {detail}"
+            self.event_log.push("SIGNAL", level, "扫盘", message, data.get("created_at_ms"))
+            return
         if data.get("event") == "cycle" or "request" not in data:
             status = str(data.get("status") or "ok")
             level = "danger" if status == "failed" else "success"
@@ -739,25 +928,39 @@ class MarketPage(BasePage):
         symbol = str(data.get("symbol", ""))
         if not symbol:
             return
-        self._ticker_cache[symbol] = data
+        payload = dict(data)
+        mode = self.context.kline_session_mode
+        prev = self._ticker_cache.get(symbol)
+        day_open = payload.get("day_open") or (prev.get("day_open") if isinstance(prev, dict) else None)
+        if mode != "rolling_24h" and day_open is not None:
+            payload["day_open"] = day_open
+            pct = compute_session_change_pct(
+                payload.get("last_price"),
+                mode=mode,
+                ticker_change_24h=payload.get("change_percent_24h"),
+                day_open=day_open,
+            )
+            if pct is not None:
+                payload["change_percent_24h"] = pct
+        self._ticker_cache[symbol] = payload
         row = self._rows.get(symbol)
         if row is not None:
-            row.set_ticker(data)
+            row.set_ticker(payload)
         if symbol == self._selected:
             self._update_price_change(
-                data.get("last_price", "0"), data.get("change_percent_24h", "0")
+                payload.get("last_price", "0"), payload.get("change_percent_24h", "0")
             )
-            self.chart.set_last_price(data.get("last_price", "0"))
+            self.chart.set_last_price(payload.get("last_price", "0"))
             # 24H 成交量只能来自 ticker；K 线推送不含该字段。
-            volume = data.get("volume_24h")
+            volume = payload.get("volume_24h")
             if volume is not None:
                 self._volume_24h = compact_number(volume)
                 self._refresh_session_stats()
             self._log(
                 "TICKER",
                 "info",
-                f"最新价 {price_text(data.get('last_price'))} · "
-                f"24h {decimal_text(data.get('change_percent_24h'), 2)}%",
+                f"最新价 {price_text(payload.get('last_price'))} · "
+                f"涨跌 {decimal_text(payload.get('change_percent_24h'), 2)}%",
                 symbol=symbol,
                 throttle_ms=_TICKER_LOG_MS,
             )
@@ -767,6 +970,9 @@ class MarketPage(BasePage):
         if str(data.get("symbol", "")) != self._selected:
             return
         if str(data.get("timeframe", "")) != _HTX_PERIODS.get(self._timeframe):
+            return
+        # 非 UTC+8 模式下日线由 1h 重采样生成，HTX 原生 1d 推送桶边界不同，避免错位新开桶。
+        if self._timeframe == "1d" and self.context.kline_session_mode != "utc_8":
             return
         self.chart.update_last_bar(data)
         self._merge_kline(data)

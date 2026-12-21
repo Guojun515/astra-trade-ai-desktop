@@ -1,4 +1,4 @@
-"""独立舆情库（``intel.db``）数据仓储。"""
+"""独立舆情库（``astra_intel.db``）数据仓储。"""
 
 from __future__ import annotations
 
@@ -25,10 +25,10 @@ from astra_trade.libs.storage.intel.models import (
 
 
 class IntelRepository:
-    """管理 ``intel.db`` 的读写查询。"""
+    """管理 ``astra_intel.db`` 的读写查询。"""
 
     def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
-        """绑定 ``intel.db`` 异步会话工厂。"""
+        """绑定 ``astra_intel.db`` 异步会话工厂。"""
         self._session_factory = session_factory
 
     async def insert_items(self, items: Sequence[Mapping[str, Any]]) -> list[str]:

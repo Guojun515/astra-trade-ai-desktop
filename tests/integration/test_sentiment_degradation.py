@@ -26,7 +26,7 @@ from astra_trade.libs.storage.repositories.derivative import DerivativeRepositor
 @pytest.fixture()
 async def intel_repo(tmp_path):
     """创建独立临时 Intel SQLite 仓储。"""
-    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'intel.db'}")
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'astra_intel.db'}")
     async with engine.begin() as conn:
         await conn.run_sync(IntelBase.metadata.create_all)
     sm = async_sessionmaker(engine, expire_on_commit=False)

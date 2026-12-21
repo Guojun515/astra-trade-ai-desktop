@@ -35,6 +35,11 @@ class RemoteToolRoute:
     spec: ToolSpecDTO
     effective_write: bool
 
+    @property
+    def write(self) -> bool:
+        """兼容 ``ToolDefinition.write`` 接口。"""
+        return self.effective_write
+
 
 class RemoteToolRouter:
     """跨多后台服务的统一工具发现与路由调用器。
@@ -133,6 +138,10 @@ class RemoteToolRouter:
             return self._routes[name]
         except KeyError as exc:
             raise ToolError(f"Unknown tool: {name}") from exc
+
+    def get(self, name: str) -> RemoteToolRoute:
+        """兼容 ``ToolRegistry.get()`` 接口，供工作流检查写权限。"""
+        return self.route_for(name)
 
     async def call(self, name: str, arguments: Mapping[str, Any] | None = None) -> dict[str, Any]:
         """按工具名称路由至对应服务执行调用。"""

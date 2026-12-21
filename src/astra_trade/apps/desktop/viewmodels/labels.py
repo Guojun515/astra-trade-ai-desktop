@@ -37,8 +37,10 @@ STRATEGY_STATUS: dict[str, tuple[str, str]] = {
     "running": ("运行中", "success"),
     "paused": ("已暂停", "warning"),
     "starting": ("启动中", "info"),
+    "pending_entry": ("限价挂单中", "info"),
     "stopping": ("停止中", "warning"),
     "stopped": ("已停止", "neutral"),
+    "expired": ("已过期", "neutral"),
     "error": ("异常", "danger"),
     "draft": ("草稿", "neutral"),
 }
@@ -163,6 +165,7 @@ STRATEGY_EVENT_TYPE: dict[str, str] = {
     "filled": "成交",
     "replenished": "网格补单",
     "adjusted": "网格调整",
+    "migrated": "策略迁移重挂",
     "error": "策略错误",
 }
 

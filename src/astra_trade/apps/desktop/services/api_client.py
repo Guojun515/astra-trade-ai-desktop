@@ -424,14 +424,14 @@ class SupervisorApiClient:
             params["symbol"] = symbol
         if action:
             params["action"] = action
-        return _as_list(self._get_json("/api/agent/decisions", params=params or None))
+        return _as_list(self._get_json("/api/agent/decisions", **params))
 
     def agent_executions(self, *, limit: int | None = None) -> list[dict[str, Any]]:
         """Agent 运行记录（含失败轮次，用于决策流展示）。"""
         params: dict[str, Any] = {}
         if limit is not None:
             params["limit"] = limit
-        return _as_list(self._get_json("/api/agent/executions", params=params or None))
+        return _as_list(self._get_json("/api/agent/executions", **params))
 
     def agent_tool_calls(
         self,
@@ -448,15 +448,15 @@ class SupervisorApiClient:
             if not cleaned:
                 return []
             params["execution_ids"] = ",".join(cleaned)
-        return _as_list(self._get_json("/api/agent/tool-calls", params=params or None))
+        return _as_list(self._get_json("/api/agent/tool-calls", **params))
 
     def run_agent(self) -> dict[str, Any]:
         """手动触发 Agent。
 
-        一轮分析包含模型推理与工具调用，耗时明显长于普通接口，
-        超时放宽到 60 秒，避免界面误报 ReadTimeout。
+        一轮分析可能包含多个币种子运行，耗时明显长于普通接口，
+        超时放宽到 300 秒，避免界面误报 ReadTimeout。
         """
-        result = self._post_json("/api/agent/run", timeout=60.0)
+        result = self._post_json("/api/agent/run", timeout=300.0)
         return result if isinstance(result, dict) else {}
 
     def exchange_status(self) -> dict[str, Any]:
@@ -613,6 +613,51 @@ class SupervisorApiClient:
     def update_agent_config(self, payload: dict[str, Any]) -> dict[str, Any]:
         """更新 Agent 配置。"""
         result = self._put_json("/api/ai/config", payload)
+        return result if isinstance(result, dict) else {}
+
+    def signals(
+        self,
+        *,
+        symbol: str | None = None,
+        status: str | None = None,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        """列出波段/多周期机会信号流水。"""
+        params: dict[str, Any] = {"limit": limit}
+        if symbol:
+            params["symbol"] = symbol
+        if status:
+            params["status"] = status
+        return _as_list(self._get_json("/api/agent/signals", **params))
+
+    def signal_detail(self, signal_id: str) -> dict[str, Any]:
+        """读取单条信号详情（含 12 项闸门与结果追踪）。"""
+        payload = self._get_json(f"/api/agent/signals/{signal_id}")
+        return payload if isinstance(payload, dict) else {}
+
+    def signals_performance(self, *, horizon: str = "24h") -> dict[str, Any]:
+        """读取信号按形态与否决归因的统计汇总。"""
+        payload = self._get_json("/api/agent/signals/performance", horizon=horizon)
+        return payload if isinstance(payload, dict) else {}
+
+    def scan_signals(self, symbols: Sequence[str] | None = None) -> dict[str, Any]:
+        """手动立即触发一次确定性机会扫描。"""
+        body: dict[str, Any] = {}
+        if symbols is not None:
+            cleaned = [str(item).strip() for item in symbols if str(item).strip()]
+            if cleaned:
+                body["symbols"] = cleaned
+        result = self._post_json("/api/agent/signals/scan", body, timeout=120.0)
+        return result if isinstance(result, dict) else {}
+
+    def setup_config(self) -> dict[str, Any]:
+        """读取机会引擎模式与扫盘周期预设配置。"""
+        payload = self._get_json("/api/agent/setup-config")
+        return payload if isinstance(payload, dict) else {}
+
+    def update_setup_config(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """更新机会引擎模式与扫盘周期预设配置。"""
+        result = self._put_json("/api/agent/setup-config", payload)
         return result if isinstance(result, dict) else {}
 
     def exchanges(self) -> list[dict[str, Any]]:

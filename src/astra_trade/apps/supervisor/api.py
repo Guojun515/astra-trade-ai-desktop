@@ -1002,14 +1002,56 @@ def create_app(
             params["execution_ids"] = execution_ids
         return await _forward(agent, "GET", "/api/tool-calls", params=params)
 
+    @app.get("/api/agent/signals", dependencies=[Depends(require_token)])
+    async def agent_signals(
+        symbol: str | None = Query(default=None),
+        status: str | None = Query(default=None),
+        setup_type: str | None = Query(default=None),
+        limit: int = Query(default=100, ge=1, le=500),
+    ) -> Any:
+        """波段/多周期候选与被拦截信号流水。"""
+        params: dict[str, Any] = {"limit": limit}
+        if symbol:
+            params["symbol"] = symbol
+        if status:
+            params["status"] = status
+        if setup_type:
+            params["setup_type"] = setup_type
+        return await _forward(agent, "GET", "/api/signals", params=params)
+
+    @app.get("/api/agent/signals/performance", dependencies=[Depends(require_token)])
+    async def agent_signals_performance(horizon: str = Query(default="24h")) -> Any:
+        """按形态聚合信号事后期望 R、胜率与 LLM 否决归因。"""
+        return await _forward(agent, "GET", "/api/signals/performance", params={"horizon": horizon})
+
+    @app.post("/api/agent/signals/scan", dependencies=[Depends(require_token)])
+    async def agent_signals_scan(body: dict[str, Any] = Body(default_factory=dict)) -> Any:
+        """手动触发一次全币种（或指定币种）确定性机会扫描。"""
+        return await _forward(agent, "POST", "/api/signals/scan", json=body, timeout=120.0)
+
+    @app.get("/api/agent/signals/{signal_id}", dependencies=[Depends(require_token)])
+    async def agent_signal_detail(signal_id: str) -> Any:
+        """单条信号详情（含 12 项闸门明细与多窗口结果）。"""
+        return await _forward(agent, "GET", f"/api/signals/{signal_id}")
+
+    @app.get("/api/agent/setup-config", dependencies=[Depends(require_token)])
+    async def get_setup_config() -> Any:
+        """读取机会引擎模式、扫盘周期预设与闸门配置。"""
+        return await _forward(agent, "GET", "/api/setup-config")
+
+    @app.put("/api/agent/setup-config", dependencies=[Depends(require_token)])
+    async def update_setup_config(body: dict[str, Any] = Body(...)) -> Any:
+        """更新机会引擎模式、扫盘周期预设与闸门配置。"""
+        return await _forward(agent, "PUT", "/api/setup-config", json=body)
+
     @app.post("/api/agent/run", dependencies=[Depends(require_token)])
     async def agent_run() -> Any:
         """手动触发一次 Agent 分析。
 
-        一轮分析包含模型推理与工具调用，远超普通接口耗时，
-        转发超时放宽到 60 秒，避免 Supervisor 先返回 504。
+        一轮分析可能包含多个币种子运行，模型推理与工具调用远超普通接口耗时，
+        转发超时放宽到 300 秒，避免 Supervisor 先返回 504。
         """
-        return await _forward(agent, "POST", "/api/run", timeout=60.0)
+        return await _forward(agent, "POST", "/api/run", timeout=300.0)
 
     @app.get("/api/exchange/status", dependencies=[Depends(require_token)])
     async def exchange_status() -> dict[str, Any]:
@@ -1686,13 +1728,25 @@ def create_app(
         repository = _system_config_repository()
         values = await repository.get_prefix("ui.")
         prompt = values.get("ui.close_prompt", "true").lower()
+        tray_notify = values.get("ui.tray_notify", "true").lower()
         collapsed = values.get("ui.sidebar_collapsed", "false").lower()
         market_collapsed = values.get("ui.market_side_collapsed", "false").lower()
+        from astra_trade.libs.market.kline_session import normalize_kline_session_mode
+
+        kline_session_mode = normalize_kline_session_mode(
+            values.get("market.kline_session_mode", "utc_8")
+        ).value
+        if "market.kline_session_mode" not in values:
+            saved_mode = await repository.get("market.kline_session_mode")
+            if saved_mode:
+                kline_session_mode = normalize_kline_session_mode(saved_mode).value
         return {
             "theme": values.get("ui.theme", "light"),
             "close_action": values.get("ui.close_action", "background"),
             "close_prompt": prompt not in {"false", "0", "no"},
+            "tray_notify": tray_notify not in {"false", "0", "no"},
             "depth_color": values.get("ui.depth_color", "cn"),
+            "kline_session_mode": kline_session_mode,
             "sidebar_collapsed": collapsed not in {"false", "0", "no"},
             "market_side_collapsed": market_collapsed not in {"false", "0", "no"},
         }
@@ -1738,6 +1792,44 @@ def create_app(
                 "true" if prompt else "false",
                 description="AstraTrade show close prompt",
             )
+        if "tray_notify" in body:
+            raw_notify = body["tray_notify"]
+            tray_notify = (
+                str(raw_notify).lower() not in {"false", "0", "no"}
+                if isinstance(raw_notify, str)
+                else bool(raw_notify)
+            )
+            await repository.set(
+                "ui.tray_notify",
+                "true" if tray_notify else "false",
+                description="AstraTrade show tray minimize notification",
+            )
+        if "kline_session_mode" in body:
+            from astra_trade.libs.market.kline_session import KlineSessionMode
+
+            raw_mode = str(body["kline_session_mode"]).strip().lower()
+            valid_modes = {item.value for item in KlineSessionMode}
+            if raw_mode not in valid_modes:
+                raise HTTPException(
+                    status_code=400,
+                    detail="kline_session_mode 必须是 rolling_24h、utc_0 或 utc_8",
+                )
+            await repository.set(
+                "market.kline_session_mode",
+                raw_mode,
+                description="AstraTrade kline session & change% baseline mode",
+            )
+            from contextlib import suppress
+
+            with suppress(Exception):
+                await _forward(
+                    worker,
+                    "POST",
+                    "/api/market/session-mode",
+                    json={"kline_session_mode": raw_mode},
+                )
+            with suppress(Exception):
+                await _forward(agent, "POST", "/api/scanner/reset-cache")
         if "sidebar_collapsed" in body:
             raw_collapsed = body["sidebar_collapsed"]
             collapsed = (

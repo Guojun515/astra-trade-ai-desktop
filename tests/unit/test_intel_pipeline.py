@@ -72,7 +72,7 @@ def test_normalizer_and_rule_tagger() -> None:
 
 async def test_llm_tagger_batch_and_token_budget(tmp_path: Path) -> None:
     """LlmTagger 批量更新 ai_summary 与打分，超出每日 Token 上限时自动降级。"""
-    db_path = tmp_path / "intel.db"
+    db_path = tmp_path / "astra_intel.db"
     engine = create_async_engine(f"sqlite+aiosqlite:///{db_path.as_posix()}", future=True)
     await init_intel_db(engine)
     sf = async_sessionmaker(bind=engine, expire_on_commit=False, autoflush=False)
@@ -168,7 +168,7 @@ async def test_narrative_dirty_flag_and_aggregator(tmp_path: Path) -> None:
     assert fake_client.calls == 1
 
     # 聚合器落盘校验。
-    db_path = tmp_path / "intel.db"
+    db_path = tmp_path / "astra_intel.db"
     engine = create_async_engine(f"sqlite+aiosqlite:///{db_path.as_posix()}", future=True)
     await init_intel_db(engine)
     sf = async_sessionmaker(bind=engine, expire_on_commit=False, autoflush=False)
@@ -199,5 +199,61 @@ async def test_narrative_dirty_flag_and_aggregator(tmp_path: Path) -> None:
         )
         assert Decimal(snap["composite_score"]) > 0
         assert snap["freshness"] == {"odaily_rss": "fresh"}
+    finally:
+        await engine.dispose()
+
+
+async def test_aggregator_6h_window_4h_top_events_and_renormalizes_without_news(
+    tmp_path: Path,
+) -> None:
+    """超过 6h 的旧闻不参与聚合，4~6h 新闻不进 top_events，无新闻时按比例归一化权重。"""
+    db_path = tmp_path / "intel_window.db"
+    engine = create_async_engine(f"sqlite+aiosqlite:///{db_path.as_posix()}", future=True)
+    await init_intel_db(engine)
+    sf = async_sessionmaker(bind=engine, expire_on_commit=False, autoflush=False)
+    try:
+        repo = IntelRepository(sf)
+        now_ms = 1_700_000_000_000
+        await repo.insert_items(
+            [
+                {
+                    "item_id": "n_stale_8h",
+                    "source_id": "odaily_rss",
+                    "content_hash": "h8",
+                    "title": "8h old",
+                    "ai_summary": "8 小时前旧闻",
+                    "symbols": ["BTC-USDT"],
+                    "importance": 5,
+                    "sentiment": "-0.9",
+                    "published_at_ms": now_ms - 8 * 3_600_000,
+                },
+                {
+                    "item_id": "n_mid_5h",
+                    "source_id": "odaily_rss",
+                    "content_hash": "h5",
+                    "title": "5h old",
+                    "ai_summary": "5 小时前新闻",
+                    "symbols": ["BTC-USDT"],
+                    "importance": 4,
+                    "sentiment": "0.6",
+                    "published_at_ms": now_ms - 5 * 3_600_000,
+                },
+            ]
+        )
+        await repo.upsert_metrics(
+            [{"source_id": "alternative_fng", "metric": "fng", "value": "75", "ts_ms": now_ms}]
+        )
+        gen = NarrativeGenerator(client=None)
+        agg = SentimentAggregator(repo, narrative_generator=gen)
+
+        # BTC-USDT 仅命中 5h 前新闻（8h 前被 6h 窗口排除；5h 前不进 4h top_events）。
+        btc_snap = await agg.aggregate_symbol("BTC-USDT", now_ms=now_ms)
+        assert btc_snap["components"]["news_score"] == "0.6"
+        assert btc_snap["top_events"] == []
+
+        # ETH-USDT 没有任何 6h 内新闻：fng=75 -> fng_score=0.5，按 0.20/0.70 归一化得 0.1429。
+        eth_snap = await agg.aggregate_symbol("ETH-USDT", now_ms=now_ms)
+        assert eth_snap["components"]["news_score"] == "0"
+        assert Decimal(eth_snap["composite_score"]) == Decimal("0.1429")
     finally:
         await engine.dispose()

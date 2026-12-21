@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import gc
+import time
 from datetime import datetime
 from typing import Any
 
@@ -50,6 +51,8 @@ _PROCESS_ACTION_LABELS = {"start": "启动", "stop": "停止", "restart": "重�
 
 _ROW_MIN_HEIGHT = 34
 _FORM_SPACING = 13
+# 主题切换涉及全局 QSS 重刷，至少保留一小段可见加载时间，让旋转指示器真正转起来。
+_THEME_MIN_LOADING_MS = 450
 
 # K 线历史保留天数选项；长期回测才需要更久的盘面，默认 90 天。
 _KEEP_DAYS_CHOICES = (30, 90, 180, 365)
@@ -157,6 +160,14 @@ class SettingsPage(BasePage):
         depth_index = self.depth_color.findData(context.depth_color)
         self.depth_color.setCurrentIndex(max(depth_index, 0))
         self.depth_color.currentIndexChanged.connect(self.change_depth_color)
+        self.kline_session = ComboBox(self.settings_panel)
+        from astra_trade.libs.market.kline_session import KLINE_SESSION_OPTIONS
+
+        for value, title, _short, _desc in KLINE_SESSION_OPTIONS:
+            self.kline_session.addItem(title, value)
+        ks_index = self.kline_session.findData(context.kline_session_mode)
+        self.kline_session.setCurrentIndex(max(ks_index, 0))
+        self.kline_session.currentIndexChanged.connect(self.change_kline_session)
         self.autostart = QCheckBox("Windows 开机自动启动后台", self.settings_panel)
         try:
             self.autostart.setChecked(autostart.is_autostart_enabled())
@@ -166,6 +177,9 @@ class SettingsPage(BasePage):
         self.close_prompt = QCheckBox("关闭窗口时提醒", self.settings_panel)
         self.close_prompt.setChecked(context.close_prompt)
         self.close_prompt.clicked.connect(self.save_close_settings)
+        self.tray_notify = QCheckBox("最小化到托盘时弹出系统提示", self.settings_panel)
+        self.tray_notify.setChecked(context.tray_notify)
+        self.tray_notify.clicked.connect(self.save_close_settings)
         self.close_action = ComboBox(self.settings_panel)
         self.close_action.addItems(["最小化到托盘", "退出"])
         self.close_action.setCurrentText(
@@ -175,15 +189,19 @@ class SettingsPage(BasePage):
         for control in (
             self.theme,
             self.depth_color,
+            self.kline_session,
             self.autostart,
             self.close_prompt,
+            self.tray_notify,
             self.close_action,
         ):
             _row_control(control)
         form.addRow("主题", self.theme)
         form.addRow("盘口配色", self.depth_color)
+        form.addRow("涨跌幅与 K 线基准", self.kline_session)
         form.addRow("开机自启", self.autostart)
         form.addRow("关闭窗口提醒", self.close_prompt)
+        form.addRow("托盘气泡提示", self.tray_notify)
         form.addRow("默认关闭行为", self.close_action)
         style_form(form)
         form.setVerticalSpacing(_FORM_SPACING)
@@ -333,7 +351,12 @@ class SettingsPage(BasePage):
         self.tabs.set_current(name, emit=True)
 
     def _persist_ui_settings(
-        self, payload: dict[str, Any], ok_message: str, fail_message: str
+        self,
+        payload: dict[str, Any],
+        ok_message: str,
+        fail_message: str,
+        *,
+        min_visible_ms: int = 0,
     ) -> None:
         """异步持久化 UI 设置：请求在途展示遮罩，返回后提示结果。
 
@@ -341,7 +364,17 @@ class SettingsPage(BasePage):
             payload: 待写入 ``ui_settings`` 的键值。
             ok_message: 保存成功的文案。
             fail_message: 后台拒绝写入时的文案（本地已生效）。
+            min_visible_ms: 遮罩至少保持可见的毫秒数，确保加载指示器有可见旋转帧。
         """
+        self._ui_overlay.show_overlay()
+        visible_since = time.monotonic()
+
+        def finish(callback: Any) -> None:
+            remaining = min_visible_ms - int((time.monotonic() - visible_since) * 1000)
+            if remaining > 0:
+                QTimer.singleShot(remaining, callback)
+            else:
+                callback()
 
         def done(result: Any) -> None:
             self._ui_overlay.hide_overlay()
@@ -359,8 +392,11 @@ class SettingsPage(BasePage):
                 level="error",
             )
 
-        self._ui_overlay.show_overlay()
-        self.context.fetch_async(lambda client: client.update_ui_settings(payload), done, failed)
+        self.context.fetch_async(
+            lambda client: client.update_ui_settings(payload),
+            lambda result: finish(lambda: done(result)),
+            lambda message: finish(lambda: failed(message)),
+        )
 
     def change_theme(self, index: int) -> None:
         """切换并应用主题；本地即时生效，持久化异步并展示 loading。
@@ -381,17 +417,27 @@ class SettingsPage(BasePage):
             app = QApplication.instance()
             if app is not None:
                 self.context.theme.apply(app)
+            # 主题切换后让遮罩与旋转指示器立即恢复绘制，再发起异步持久化。
+            self._ui_overlay.show_overlay("正在切换主题…")
+            self._ui_overlay.repaint()
             self.theme.setEnabled(True)
+            remaining_ms = max(
+                0,
+                _THEME_MIN_LOADING_MS
+                - int((time.monotonic() - theme_started_at) * 1000),
+            )
             self._persist_ui_settings(
                 {"theme": name},
                 f"主题已保存：{label}",
                 "主题已应用，但写入 SQLite 失败，请检查后台连接",
+                min_visible_ms=remaining_ms,
             )
 
         self._ui_overlay.show_overlay("正在切换主题…")
         # 强制立即重绘一帧，让遮罩与指示器先出现在重活之前。
         self._ui_overlay.repaint()
         QApplication.processEvents()
+        theme_started_at = time.monotonic()
         QTimer.singleShot(0, apply_and_persist)
 
     def change_depth_color(self, index: int) -> None:
@@ -404,6 +450,18 @@ class SettingsPage(BasePage):
             {"depth_color": scheme},
             f"盘口配色已切换：{self.depth_color.currentText()}",
             "盘口配色已应用，但写入 SQLite 失败，请检查后台连接",
+        )
+
+    def change_kline_session(self, index: int) -> None:
+        """切换涨跌幅与 K 线开盘时间基准并广播给行情中心与后台扫盘引擎。"""
+        if self._syncing:
+            return
+        mode = str(self.kline_session.itemData(index) or "utc_8")
+        self.context.set_kline_session_mode(mode)
+        self._persist_ui_settings(
+            {"kline_session_mode": mode},
+            f"K 线与涨跌幅基准已切换：{self.kline_session.currentText()}",
+            "基准已切换，但写入 SQLite 失败，请检查后台连接",
         )
 
     def toggle_autostart(self, checked: bool) -> None:
@@ -545,14 +603,20 @@ class SettingsPage(BasePage):
                 self.depth_color.setCurrentIndex(
                     max(self.depth_color.findData(parsed["depth_color"]), 0)
                 )
+                self.kline_session.setCurrentIndex(
+                    max(self.kline_session.findData(parsed["kline_session_mode"]), 0)
+                )
                 self.close_prompt.setChecked(parsed["close_prompt"])
+                self.tray_notify.setChecked(parsed["tray_notify"])
                 self.close_action.setCurrentText(
                     "退出" if parsed["close_action"] == "exit" else "最小化到托盘"
                 )
                 # 同步到运行上下文，保证关闭窗口流程与行情页使用持久化的选择。
                 self.context.close_action = parsed["close_action"]
                 self.context.close_prompt = parsed["close_prompt"]
+                self.context.tray_notify = parsed["tray_notify"]
                 self.context.set_depth_color(parsed["depth_color"])
+                self.context.set_kline_session_mode(parsed["kline_session_mode"])
         finally:
             self._syncing = False
         if system:
@@ -642,10 +706,12 @@ class SettingsPage(BasePage):
         action = "exit" if self.close_action.currentText() == "退出" else "background"
         self.context.close_action = action
         self.context.close_prompt = self.close_prompt.isChecked()
+        self.context.tray_notify = self.tray_notify.isChecked()
         self._persist_ui_settings(
             {
                 "close_action": action,
                 "close_prompt": self.close_prompt.isChecked(),
+                "tray_notify": self.tray_notify.isChecked(),
             },
             "关闭设置已保存",
             "关闭设置保存失败，请检查后台连接",

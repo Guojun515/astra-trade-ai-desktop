@@ -205,12 +205,26 @@ class StrategyEngine:
             return await self._direct.early_stop(strategy, reason=reason)
         return await self._grid.early_exit(strategy, reason=reason)
 
+    async def migrate_pending_entry(
+        self,
+        strategy_id: str,
+        direct: DirectConfig,
+        *,
+        reason: str = "signal_migrated",
+    ) -> DirectRunResult:
+        """撤销未成交限价挂单并按新信号参数重挂（仅 DIRECT 策略）。"""
+        strategy = await self.get(strategy_id)
+        if strategy.mode is not StrategyMode.DIRECT:
+            raise StrategyValidationError("仅 DIRECT 策略支持限价挂单迁移重挂")
+        return await self._direct.migrate_pending_entry(strategy, direct, reason=reason)
+
     async def global_stop(self, *, enabled: bool, reason: str = "") -> None:
         """全局停止新开仓；不关闭 Worker，也不停止已有止损。"""
         await self._risk.set_global_stop(enabled, reason=reason)
 
     async def tick(self) -> None:
-        """运行检查：网格整体止损；DIRECT 由 StopLossMonitor 独立检查。"""
+        """运行检查：DIRECT 限价入场看守 + 网格整体止损；运行中 DIRECT 由 StopLossMonitor 检查。"""
+        await self._direct.check_pending_entries()
         for strategy in await self._repository.list_running():
             if strategy.mode is not StrategyMode.GRID or strategy.grid is None:
                 continue

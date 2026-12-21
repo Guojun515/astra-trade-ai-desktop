@@ -229,8 +229,8 @@ async def build_grid(
     await risk_repository.save_config(
         RiskConfig(
             enable_trading=True,
-            max_order_amount=Decimal("10000"),
             max_position_amount=Decimal("10000"),
+            max_total_position_amount=Decimal("10000"),
             atr_timeframe="1h",
             atr_period=14,
         )
@@ -496,8 +496,8 @@ async def test_neutral_grid_overall_stop_above_midpoint_uses_short_side(
     await risk_repository.save_config(
         RiskConfig(
             enable_trading=True,
-            max_order_amount=Decimal("10000"),
             max_position_amount=Decimal("10000"),
+            max_total_position_amount=Decimal("10000"),
             atr_timeframe="1h",
             atr_period=14,
         )

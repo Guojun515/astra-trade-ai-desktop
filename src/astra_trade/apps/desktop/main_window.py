@@ -41,6 +41,7 @@ def create_main_window(context: DesktopContext | None = None) -> Any:
     from astra_trade.apps.desktop.views.market import MarketPage
     from astra_trade.apps.desktop.views.risk import RiskPage
     from astra_trade.apps.desktop.views.settings import SettingsPage
+    from astra_trade.apps.desktop.views.signals import SignalsPage
     from astra_trade.apps.desktop.views.strategy import StrategyPage
     from astra_trade.apps.desktop.views.trade_logs import TradeLogsPage
     from astra_trade.apps.desktop.views.trading import TradingPage
@@ -64,8 +65,10 @@ def create_main_window(context: DesktopContext | None = None) -> Any:
         parsed = parse_ui_settings(data)
         ui.close_action = parsed["close_action"]
         ui.close_prompt = parsed["close_prompt"]
+        ui.tray_notify = parsed["tray_notify"]
         # 盘口配色走广播：已构建的行情页会立即按新方案重绘。
         ui.set_depth_color(parsed["depth_color"])
+        ui.set_kline_session_mode(parsed["kline_session_mode"])
         # 导航栏收起状态同样持久化，启动时直接恢复且不回写。
         if sidebar is not None:
             sidebar.set_collapsed(parsed["sidebar_collapsed"])
@@ -93,15 +96,16 @@ def create_main_window(context: DesktopContext | None = None) -> Any:
     page_specs = [
         ("dashboard", "仪表盘", DashboardPage),
         ("market", "行情中心", MarketPage),
+        ("signals", "机会信号", SignalsPage),
         ("ai_agent", "AI Agent", AiAgentPage),
         ("strategy", "策略管理", StrategyPage),
         ("trading", "交易管理", TradingPage),
         ("trade_logs", "交易与风控日志", TradeLogsPage),
         ("ai_logs", "模型日志与审计", AiLogsPage),
-        ("risk", "风控配置", RiskPage),
         ("exchange", "交易所配置", ExchangePage),
         ("llm", "模型配置", LlmPage),
         ("agent_config", "Agent 配置", AgentConfigPage),
+        ("risk", "风控配置", RiskPage),
         ("settings", "系统设置", SettingsPage),
     ]
     page_labels = {page_id: label for page_id, label, _ in page_specs}
@@ -183,7 +187,8 @@ def create_main_window(context: DesktopContext | None = None) -> Any:
             if action == "background" and can_background:
                 event.ignore()
                 self.hide()
-                if self._tray is not None:
+                should_notify = context.tray_notify if context is not None else True
+                if self._tray is not None and should_notify:
                     self._tray.showMessage(
                         "AstraTrade AI",
                         "已最小化到系统托盘，后台继续运行。",
@@ -198,7 +203,7 @@ def create_main_window(context: DesktopContext | None = None) -> Any:
     window = MainWindow()
     window.setWindowTitle("AstraTrade AI")
     window.setWindowIcon(load_app_icon())
-    window.resize(1440, 900)
+    window.resize(1600, 900)
     window.setMinimumSize(1280, 800)
 
     root = QWidget(window)

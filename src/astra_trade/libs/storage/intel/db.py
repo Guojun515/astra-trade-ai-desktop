@@ -1,4 +1,4 @@
-"""独立舆情 SQLite 库（``data/intel.db``）引擎与建表管理。"""
+"""独立舆情 SQLite 库（``data/astra_intel.db``）引擎与建表管理。"""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from astra_trade.libs.common.config import get_settings
 
 
 class IntelBase(DeclarativeBase):
-    """独立舆情库 ``intel.db`` 的 ORM 基类（与主库物理隔离）。"""
+    """独立舆情库 ``astra_intel.db`` 的 ORM 基类（与主库物理隔离）。"""
 
 
 _intel_engine: AsyncEngine | None = None
@@ -25,7 +25,7 @@ _intel_sessionmaker: async_sessionmaker[AsyncSession] | None = None
 
 
 def create_intel_engine(database_url: str | None = None, *, echo: bool = False) -> AsyncEngine:
-    """创建并配置启用 WAL 与外键约束的 ``intel.db`` 异步引擎。"""
+    """创建并配置启用 WAL 与外键约束的 ``astra_intel.db`` 异步引擎。"""
     url = database_url or get_settings().intel_database_url
     engine = create_async_engine(url, echo=echo, future=True)
 
@@ -44,7 +44,7 @@ def create_intel_engine(database_url: str | None = None, *, echo: bool = False) 
 
 
 def get_intel_engine() -> AsyncEngine:
-    """返回进程级 ``intel.db`` 异步引擎单例。"""
+    """返回进程级 ``astra_intel.db`` 异步引擎单例。"""
     global _intel_engine
     if _intel_engine is None:
         settings = get_settings()
@@ -54,7 +54,7 @@ def get_intel_engine() -> AsyncEngine:
 
 
 def get_intel_sessionmaker() -> async_sessionmaker[AsyncSession]:
-    """返回进程级 ``intel.db`` 异步会话工厂。"""
+    """返回进程级 ``astra_intel.db`` 异步会话工厂。"""
     global _intel_sessionmaker
     if _intel_sessionmaker is None:
         _intel_sessionmaker = async_sessionmaker(
@@ -66,7 +66,7 @@ def get_intel_sessionmaker() -> async_sessionmaker[AsyncSession]:
 
 
 async def init_intel_db(engine: AsyncEngine | None = None) -> None:
-    """幂等创建 ``intel.db`` 全部数据表。"""
+    """幂等创建 ``astra_intel.db`` 全部数据表。"""
     # 确保全部 ORM 模型已注册到 IntelBase.metadata。
     from astra_trade.libs.storage.intel import models as _models  # noqa: F401
 
@@ -76,7 +76,7 @@ async def init_intel_db(engine: AsyncEngine | None = None) -> None:
 
 
 async def dispose_intel_engine() -> None:
-    """关闭进程级 ``intel.db`` 引擎单例。"""
+    """关闭进程级 ``astra_intel.db`` 引擎单例。"""
     global _intel_engine, _intel_sessionmaker
     if _intel_engine is not None:
         await _intel_engine.dispose()

@@ -78,6 +78,17 @@ def create_agent_app(runtime: AgentRuntime, token: str) -> FastAPI:
             "executed": result.executed,
             "error": result.error,
             "decision": result.decision.model_dump() if result.decision else None,
+            "results": [
+                {
+                    "symbol": item.symbol,
+                    "execution_id": item.execution_id,
+                    "status": item.status,
+                    "executed": item.executed,
+                    "error": item.error,
+                    "decision": item.decision.model_dump() if item.decision else None,
+                }
+                for item in result.results
+            ],
         }
 
     @app.post("/api/trigger", dependencies=[Depends(require_token)])
@@ -155,6 +166,95 @@ def create_agent_app(runtime: AgentRuntime, token: str) -> FastAPI:
             limit=limit,
             execution_ids=id_list,
         )
+
+    @app.get("/api/signals", dependencies=[Depends(require_token)])
+    async def list_signals(
+        symbol: str | None = Query(default=None),
+        status: str | None = Query(default=None),
+        setup_type: str | None = Query(default=None),
+        limit: int = Query(default=100, ge=1, le=500),
+    ) -> list[dict[str, Any]]:
+        """查询波段/多周期候选与被拦截信号流水。"""
+        return await runtime.signal_repository.list_signals(
+            symbol=symbol, status=status, setup_type=setup_type, limit=limit
+        )
+
+    @app.get("/api/signals/performance", dependencies=[Depends(require_token)])
+    async def signals_performance(
+        horizon: str = Query(default="24h"),
+    ) -> dict[str, Any]:
+        """按形态聚合事后期望 R、胜率与 LLM 否决/闸门拦截归因统计。"""
+        return await runtime.signal_repository.summarize_performance(horizon=horizon)
+
+    @app.post("/api/signals/scan", dependencies=[Depends(require_token)])
+    async def scan_signals_now(
+        body: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """手动立即触发一次确定性机会扫描。"""
+        raw_symbols = body.get("symbols") if isinstance(body, dict) else None
+        symbols = (
+            [str(s).strip() for s in raw_symbols if str(s).strip()]
+            if isinstance(raw_symbols, list)
+            else None
+        )
+        try:
+            return await runtime.scan_signals_once(symbols=symbols)
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    @app.get("/api/signals/{signal_id}", dependencies=[Depends(require_token)])
+    async def signal_detail(signal_id: str) -> dict[str, Any]:
+        """查询单条信号完整详情（含 12 项闸门明细与多窗口结果追踪）。"""
+        item = await runtime.signal_repository.get_signal(signal_id)
+        if item is None:
+            raise HTTPException(status_code=404, detail=f"信号不存在: {signal_id}")
+        outcomes = await runtime.signal_repository.list_outcomes(signal_id)
+        return {**item, "outcomes": outcomes}
+
+    async def _current_scope() -> tuple[int, int]:
+        resolver = getattr(runtime, "_resolve_account_scope", None)
+        if not callable(resolver):
+            return 0, 0
+        scope = await resolver()
+        if not isinstance(scope, dict):
+            return 0, 0
+        return int(scope.get("exchange_id") or 0), int(scope.get("account_id") or 0)
+
+    @app.get("/api/setup-config", dependencies=[Depends(require_token)])
+    async def get_setup_config() -> dict[str, Any]:
+        """读取当前主账户的机会引擎模式、扫盘周期预设、最近扫盘摘要与下次扫盘时间。"""
+        exchange_id, account_id = await _current_scope()
+        cfg = await runtime.signal_repository.get_setup_config(
+            exchange_id=exchange_id,
+            account_id=account_id,
+        )
+        last_scan = getattr(runtime, "last_scan", None)
+        if last_scan is not None:
+            cfg["last_scan"] = last_scan
+        scheduler = getattr(runtime, "bar_scheduler", None)
+        if scheduler is not None and hasattr(scheduler, "next_scan_ms"):
+            cfg["next_scan_ms"] = await scheduler.next_scan_ms()
+        return cfg
+
+    @app.put("/api/setup-config", dependencies=[Depends(require_token)])
+    async def update_setup_config(
+        body: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """更新当前主账户的机会引擎模式、扫盘周期预设与闸门参数。"""
+        exchange_id, account_id = await _current_scope()
+        return await runtime.signal_repository.update_setup_config(
+            dict(body or {}),
+            exchange_id=exchange_id,
+            account_id=account_id,
+        )
+
+    @app.post("/api/scanner/reset-cache", dependencies=[Depends(require_token)])
+    async def reset_scanner_cache() -> dict[str, Any]:
+        """清空机会扫描器的多周期 K 线内存缓存（切换 K 线时区基准后调用）。"""
+        scanner = getattr(runtime, "scanner", None)
+        if scanner is not None and hasattr(scanner, "_frame_cache"):
+            scanner._frame_cache.clear()
+        return {"ok": True}
 
     return app
 

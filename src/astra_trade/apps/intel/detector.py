@@ -69,12 +69,8 @@ class AnomalyDetector:
                     hit_symbols.append(s)
             reasons.append(f"high_importance_news(imp={imp})")
 
-        for sym, deriv in (derivatives_by_symbol or {}).items():
-            raw_fr = deriv.get("funding_rate")
-            if raw_fr is not None and abs(Decimal(str(raw_fr))) >= self._funding_threshold:
-                if sym not in hit_symbols:
-                    hit_symbols.append(sym)
-                reasons.append(f"extreme_funding_rate({sym}={raw_fr})")
+        # 资金费率极值不再唤醒 Agent 追单，已下沉至 CryptoDerivativeProvider 与 G7_CROWDING 闸门。
+        _ = derivatives_by_symbol
 
         if not hit_symbols:
             return False

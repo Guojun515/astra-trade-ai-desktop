@@ -1,0 +1,69 @@
+"""可插拔行情特征与开源因子库引擎。"""
+
+from astra_trade.libs.market.features.bundle import (
+    BarFrame,
+    DataBundle,
+    align_series_to_base,
+    normalize_timeframe,
+    timeframe_ms,
+)
+from astra_trade.libs.market.features.profile import (
+    DEFAULT_SCAN_PROFILE,
+    SCAN_PROFILES,
+    ScanProfile,
+    ScanProfileName,
+    resolve_scan_profile,
+)
+from astra_trade.libs.market.features.providers import (
+    RANGE_LOOKBACK_BY_TF,
+    CryptoDerivativeProvider,
+    PriceZone,
+    StructureFeatureProvider,
+    SwingPoint,
+    TaLibFeatureProvider,
+)
+from astra_trade.libs.market.features.regime import MarketRegime, classify_regime
+from astra_trade.libs.market.features.registry import FeatureProvider, FeatureRegistry
+from astra_trade.libs.market.features.vector import FeatureDType, FeatureSpec, FeatureVector
+
+
+def build_default_feature_registry(*, load_optional: bool = True) -> FeatureRegistry:
+    """构建默认特征注册中心（内置 TA-Lib、结构与加密衍生品插件，可选加载扩展因子库）。"""
+    registry = FeatureRegistry(
+        providers=[
+            TaLibFeatureProvider(),
+            StructureFeatureProvider(),
+            CryptoDerivativeProvider(),
+        ]
+    )
+    if load_optional:
+        registry.load_optional_providers()
+    return registry
+
+
+__all__ = [
+    "DEFAULT_SCAN_PROFILE",
+    "RANGE_LOOKBACK_BY_TF",
+    "SCAN_PROFILES",
+    "BarFrame",
+    "CryptoDerivativeProvider",
+    "DataBundle",
+    "FeatureDType",
+    "FeatureProvider",
+    "FeatureRegistry",
+    "FeatureSpec",
+    "FeatureVector",
+    "MarketRegime",
+    "PriceZone",
+    "ScanProfile",
+    "ScanProfileName",
+    "StructureFeatureProvider",
+    "SwingPoint",
+    "TaLibFeatureProvider",
+    "align_series_to_base",
+    "build_default_feature_registry",
+    "classify_regime",
+    "normalize_timeframe",
+    "resolve_scan_profile",
+    "timeframe_ms",
+]

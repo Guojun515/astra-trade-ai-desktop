@@ -1,6 +1,7 @@
 """决策执行混入。
 
-提供 AgentService 的决策执行方法。"""
+提供 AgentService 的决策执行方法。
+"""
 
 
 # pyright: reportAttributeAccessIssue=false
@@ -22,19 +23,20 @@ from astra_trade.apps.agent.runtime.limits import (
     _agent_monitored,
     _apply_adjusted_params,
     _clamp_direct_amount,
-    _config_with_override,
     _decimal_or_none,
     _margin_hint,
-    _position_notional,
+    _occupied_by_symbol,
+    compute_risk_position_size,
 )
 from astra_trade.libs.common.time import utc_now_ms
 from astra_trade.libs.domain.agent import AgentTradeMode
-from astra_trade.libs.domain.risk import amount_text, margin_cap, margins_by_leverage
 
 logger = structlog.get_logger(__name__)
 
 
 class DecisionExecutorMixin:
+    """为 AgentService 提供决策风控收敛与策略执行能力。"""
+
     async def _record_preflight(
         self,
         execution_id: str,
@@ -64,10 +66,22 @@ class DecisionExecutorMixin:
         execution_id: str = "",
         decision_id: str = "",
         idempotency_prefix: str = "agent_create",
+        candidate_signal_id: str | None = None,
     ) -> tuple[bool, str, str | None, str]:
-        """按交易模式执行决策；创建策略前先完成 Worker 风控预检。"""
+        """按交易模式执行决策；创建策略前先完成信号复检、以损定仓与 Worker 风控预检。"""
         try:
+            signal_repo = getattr(self, "_signal_repository", None)
             if decision.action is AgentAction.HOLD:
+                if candidate_signal_id and signal_repo is not None:
+                    await signal_repo.transition_status(
+                        candidate_signal_id,
+                        new_status="vetoed",
+                        expected_statuses=["candidate"],
+                        reject_code="LLM_VETO",
+                        execution_id=execution_id or None,
+                        decision_id=decision_id or None,
+                        llm_confidence=decision.confidence,
+                    )
                 return False, "", None, "observed"
             if decision.action in {AgentAction.OPEN_DIRECT, AgentAction.CREATE_GRID}:
                 allowed = {str(symbol).strip().upper() for symbol in symbols}
@@ -92,6 +106,18 @@ class DecisionExecutorMixin:
                     )
             if decision.action in {AgentAction.OPEN_DIRECT, AgentAction.CREATE_GRID}:
                 params = self._strategy_params(decision)
+                active_signal_id = decision.signal_id or candidate_signal_id
+                if decision.action is AgentAction.OPEN_DIRECT and active_signal_id:
+                    sig_err = await self._prepare_candidate_direct_params(
+                        params,
+                        decision,
+                        signal_id=active_signal_id,
+                        expected_signal_id=candidate_signal_id,
+                        execution_id=execution_id,
+                        decision_id=decision_id,
+                    )
+                    if sig_err is not None:
+                        return False, sig_err[0], None, sig_err[1]
                 amount_audit = await self._limit_direct_amount(params, decision)
                 if amount_audit is not None:
                     requested, effective = amount_audit
@@ -158,15 +184,39 @@ class DecisionExecutorMixin:
                         "risk_rejected",
                     )
                 _apply_adjusted_params(params, preflight)
-                created = await self._backend.create_strategy(params)
+                migrating_id = (
+                    await self._pending_direct_strategy_id(str(decision.symbol or ""))
+                    if decision.action is AgentAction.OPEN_DIRECT
+                    else None
+                )
+                if migrating_id:
+                    created = await self._backend.migrate_strategy(
+                        {**params, "strategy_id": migrating_id}
+                    )
+                    await self._repository.annotate_decision(
+                        decision_id, {"migrated_from_strategy_id": migrating_id}
+                    )
+                else:
+                    created = await self._backend.create_strategy(params)
                 strategy_id = str(created.get("strategy_id") or "") or None
                 status = str(created.get("status") or "")
-                if not strategy_id or status != "running":
+                if not strategy_id or status not in {"running", "pending_entry"}:
                     return (
                         False,
                         str(created.get("error") or "Worker 未返回有效的运行中策略"),
                         strategy_id,
                         "start_failed",
+                    )
+                if active_signal_id and signal_repo is not None:
+                    await signal_repo.transition_status(
+                        active_signal_id,
+                        new_status="pending_entry" if status == "pending_entry" else "filled",
+                        expected_statuses=["candidate", "approved"],
+                        execution_id=execution_id or None,
+                        decision_id=decision_id or None,
+                        strategy_id=strategy_id,
+                        llm_confidence=decision.confidence,
+                        size_factor=decision.size_factor if decision.size_factor is not None else 1.0,
                     )
                 return True, "", strategy_id, "monitoring"
             if decision.action is AgentAction.UPDATE_STRATEGY:
@@ -214,22 +264,24 @@ class DecisionExecutorMixin:
                         **({"early": True} if early else {}),
                     }
                 )
-                try:
-                    await self._maybe_reverse_probe(
-                        probe_decision,
-                        closed_side=closed_side,
-                        trade_mode=trade_mode,
-                        execution_id=execution_id,
-                    )
-                except Exception as exc:
-                    # 反向研判是平仓后的附加动作：审计或后端的任何意外都只记录，
-                    # 不得把已经完成的平仓改写成失败。
-                    logger.exception(
-                        "agent.reverse_probe_unexpected",
-                        symbol=target_symbol,
-                        execution_id=execution_id,
-                        error=str(exc),
-                    )
+                allowed_open = {str(item).strip().upper() for item in symbols}
+                if str(target_symbol).strip().upper() in allowed_open:
+                    try:
+                        await self._maybe_reverse_probe(
+                            probe_decision,
+                            closed_side=closed_side,
+                            trade_mode=trade_mode,
+                            execution_id=execution_id,
+                        )
+                    except Exception as exc:
+                        # 反向研判是平仓后的附加动作：审计或后端的任何意外都只记录，
+                        # 不得把已经完成的平仓改写成失败。
+                        logger.exception(
+                            "agent.reverse_probe_unexpected",
+                            symbol=target_symbol,
+                            execution_id=execution_id,
+                            error=str(exc),
+                        )
                 return True, "", None, "monitoring"
         except Exception as exc:
             logger.exception("agent.execute_failed", action=decision.action.value)
@@ -265,10 +317,10 @@ class DecisionExecutorMixin:
     async def _limit_direct_amount(
         self, params: dict[str, object], decision: AgentDecision
     ) -> tuple[Decimal, Decimal] | None:
-        """按风控单笔上限收敛保证金，返回 ``(原始, 生效)`` 供审计。
+        """按单策略最大名义仓位与总名义剩余额度收敛保证金，返回 ``(原始, 生效)`` 供审计。
 
         Agent 上下文里虽然给出了上限，但模型不保证遵守；这里在预检前
-        主动把 ``amount`` 压到 ``单笔名义上限 / 杠杆``，预检仍作为兜底。
+        主动把 ``amount`` 压到剩余名义额度换算出的保证金，预检仍作为兜底。
         """
         if decision.action is not AgentAction.OPEN_DIRECT:
             return None
@@ -284,16 +336,35 @@ class DecisionExecutorMixin:
         if not isinstance(symbol_override, Mapping):
             symbol_override = {}
         try:
-            max_order = Decimal(
-                str(symbol_override.get("max_order_amount") or config.get("max_order_amount") or 0)
+            max_position = Decimal(
+                str(
+                    symbol_override.get("max_position_amount")
+                    or config.get("max_position_amount")
+                    or 0
+                )
             )
-            leverage = Decimal(str(params.get("leverage") or 0))
+            max_total = Decimal(str(config.get("max_total_position_amount") or 0))
+            leverage = Decimal(
+                str(_effective_leverage(config, symbol_key, params.get("leverage")))
+            )
+            params["leverage"] = int(leverage)
             amount = Decimal(str(params.get("amount") or 0))
         except (InvalidOperation, TypeError, ValueError):
             return None
-        if max_order <= 0 or leverage <= 0 or amount <= 0:
+        if max_position <= 0 or max_total <= 0 or leverage <= 0 or amount <= 0:
             return None
-        cap = max_order / leverage
+        migrating_id = await self._pending_direct_strategy_id(symbol_key)
+        existing_symbol, existing_total = await self._position_notionals(
+            symbol_key,
+            exclude_strategy_ids={migrating_id} if migrating_id else None,
+        )
+        remaining = min(
+            max_position - existing_symbol,
+            max_total - existing_total,
+        )
+        if remaining <= 0:
+            return None
+        cap = remaining / leverage
         if amount <= cap:
             return amount, amount
         adjusted = cap.quantize(Decimal("0.00000001"), rounding=ROUND_DOWN)
@@ -306,22 +377,19 @@ class DecisionExecutorMixin:
             requested=str(amount),
             amount=str(adjusted),
             leverage=str(leverage),
-            max_order_amount=str(max_order),
+            max_position_amount=str(max_position),
+            max_total_position_amount=str(max_total),
         )
         return amount, adjusted
 
     async def _limit_grid_quantity(
         self, params: dict[str, object], decision: AgentDecision
     ) -> tuple[Decimal, Decimal] | None:
-        """按单笔/仓位/保证金上限校正网格每格数量，返回 ``(原始, 生效)``。
+        """按单策略最大名义仓位与总名义剩余额度校正网格每格数量，返回 ``(原始, 生效)``。
 
-        网格预检校验两件事：最贵一层的名义金额 ≤ 单笔上限，整体敞口
-        ≤ 仓位上限与可用保证金。这里先用 ``calculate_grid`` 预估计划，
-        再按最小比例校正 ``quantity_per_grid``。
-
-        比例来自各项上限除以当前名义量，因此两个方向都成立：模型给多了就
-        下调，给少了（历史缺陷是永远给 1 张）就上调到上限允许的张数，让
-        网格单笔名义真正落在风控预算内，而不是长期只占预算的零头。
+        网格预检校验：最昂贵层的名义不限制单笔，但整个网格敞口必须落在
+        单策略最大名义仓与账户总名义额度内。这里先用 ``calculate_grid``
+        预估整网计划，再按剩余额度与可用保证金校正 ``quantity_per_grid``。
         """
         if decision.action is not AgentAction.CREATE_GRID:
             return None
@@ -339,14 +407,23 @@ class DecisionExecutorMixin:
         symbol_override = overrides.get(symbol_key, {}) if isinstance(overrides, Mapping) else {}
         if not isinstance(symbol_override, Mapping):
             symbol_override = {}
-        max_order = _decimal_or_none(
-            symbol_override.get("max_order_amount") or config.get("max_order_amount")
-        )
         max_position = _decimal_or_none(
             symbol_override.get("max_position_amount") or config.get("max_position_amount")
         )
+        max_total = _decimal_or_none(config.get("max_total_position_amount"))
         requested = _decimal_or_none(params.get("quantity_per_grid"))
-        if max_order is None or max_order <= 0 or requested is None or requested <= 0:
+        if (
+            max_position is None
+            or max_position <= 0
+            or max_total is None
+            or max_total <= 0
+            or requested is None
+            or requested <= 0
+        ):
+            return None
+        existing_symbol, existing_total = await self._position_notionals(symbol_key)
+        remaining = min(max_position - existing_symbol, max_total - existing_total)
+        if remaining <= 0:
             return None
         try:
             info = await calculator(
@@ -364,27 +441,17 @@ class DecisionExecutorMixin:
             return None
         if not isinstance(info, Mapping):
             return None
-        level_notional = _decimal_or_none(info.get("level_notional"))
         max_exposure = _decimal_or_none(info.get("max_exposure"))
         leverage = _decimal_or_none(info.get("leverage")) or _GRID_DEFAULT_LEVERAGE
-        if not level_notional or level_notional <= 0 or not max_exposure or max_exposure <= 0:
+        if not max_exposure or max_exposure <= 0:
             return None
-        scale = max_order / level_notional
-        position_known = max_position is not None and max_position > 0
-        if position_known:
-            remaining = max_position - await self._symbol_notional(symbol_key)
-            if remaining <= 0:
-                return None
-            scale = min(scale, remaining / max_exposure)
+        scale = remaining / max_exposure
         account = await self._backend.get_account_info()
         available = (
             _decimal_or_none(account.get("available")) if isinstance(account, Mapping) else None
         )
         margin_known = available is not None and available > 0 and leverage > 0
         if margin_known:
-            # 中性网格买卖两侧都占用保证金，必须按整网需求而不是最大单侧
-            # 计算，否则会把张数放大到账户实际承接不了的水平，随后被
-            # 交易所以 1047 拒单。
             margin_need = _decimal_or_none(info.get("required_margin"))
             if margin_need is None or margin_need <= 0:
                 exposure_for_margin = _decimal_or_none(info.get("both_side_exposure"))
@@ -392,26 +459,22 @@ class DecisionExecutorMixin:
                     exposure_for_margin = max_exposure
                 margin_need = exposure_for_margin / leverage
             scale = min(scale, available / margin_need)
-        if scale >= 1:
-            # 上调只在仓位与保证金上限都拿到时才做：只有单笔上限约束时，
-            # 把张数放大到「单笔上限」会让整体敞口失去约束。
-            if not (position_known and margin_known):
-                return requested, requested
-            target = min(requested * scale, _GRID_MAX_QUANTITY)
-        else:
-            target = requested * scale
+        if scale >= 1 and not margin_known:
+            # 账户可用保证金未知时不盲目放大张数，避免因余额不足被预检拒绝。
+            return requested, requested
+        target = min(requested * scale, _GRID_MAX_QUANTITY) if scale >= 1 else requested * scale
         adjusted = target.to_integral_value(rounding=ROUND_DOWN)
         if adjusted == requested:
             return requested, requested
         if adjusted < 1:
-            # 上限凑不出 1 张时不能收敛，交给预检拒绝并记录原因。
             return None
         params["quantity_per_grid"] = float(adjusted)
         fields = {
             "symbol": symbol_key,
             "requested": str(requested),
             "quantity": str(adjusted),
-            "max_order_amount": str(max_order),
+            "max_position_amount": str(max_position),
+            "max_total_position_amount": str(max_total),
         }
         if adjusted > requested:
             logger.info("agent.grid_quantity_raised", **fields)
@@ -419,20 +482,217 @@ class DecisionExecutorMixin:
             logger.warning("agent.grid_quantity_limited", **fields)
         return requested, adjusted
 
-    async def _symbol_notional(self, symbol: str) -> Decimal:
-        """估算该交易对已有持仓名义，与 Worker 风控口径保持一致。"""
+    async def _position_notionals(
+        self,
+        symbol: str,
+        *,
+        exclude_strategy_ids: set[str] | None = None,
+    ) -> tuple[Decimal, Decimal]:
+        """返回 ``(该币种持仓名义, 账户持仓与在运行策略总占用名义)``，读取失败按 0 处理。"""
         try:
-            positions = await self._backend.get_position(symbol)
+            positions = await self._backend.get_position()
         except Exception:
-            return Decimal("0")
-        total = Decimal("0")
-        for item in positions or []:
+            positions = []
+        strategies: list[Any] = []
+        loader = getattr(self._backend, "get_strategies", None)
+        if loader is not None:
+            try:
+                strategies = list(await loader() or [])
+            except Exception:
+                strategies = []
+        excluded = {str(item) for item in (exclude_strategy_ids or set()) if str(item)}
+        if excluded:
+            strategies = [
+                item
+                for item in strategies
+                if not (
+                    isinstance(item, Mapping)
+                    and str(item.get("strategy_id") or "") in excluded
+                )
+            ]
+        pos_by_symbol, _strat_by_symbol, grand_total = _occupied_by_symbol(
+            [dict(item) for item in (positions or []) if isinstance(item, Mapping)],
+            [dict(item) for item in strategies if isinstance(item, Mapping)],
+        )
+        return pos_by_symbol.get(symbol, Decimal("0")), grand_total
+
+    async def _prepare_candidate_direct_params(
+        self,
+        params: dict[str, object],
+        decision: AgentDecision,
+        *,
+        signal_id: str,
+        expected_signal_id: str | None,
+        execution_id: str,
+        decision_id: str,
+    ) -> tuple[str, str] | None:
+        """校验候选信号一致性、执行下单前二次漂移闸门（G10）并以损定仓（G12）。"""
+        signal_repo = getattr(self, "_signal_repository", None)
+        if signal_repo is None:
+            return ("信号仓储未配置，无法校验候选信号", "signal_mismatch")
+        if expected_signal_id and decision.signal_id and decision.signal_id != expected_signal_id:
+            return (
+                f"决策 signal_id({decision.signal_id}) 与候选({expected_signal_id})不一致",
+                "signal_mismatch",
+            )
+        signal = await signal_repo.get_signal(signal_id)
+        if signal is None:
+            return (f"候选信号不存在: {signal_id}", "signal_mismatch")
+        if str(signal.get("symbol") or "").upper() != decision.symbol:
+            return ("决策币种与候选信号不一致", "signal_mismatch")
+        if str(signal.get("direction") or "").lower() != str(decision.direction or "").lower():
+            return ("决策方向与候选信号不一致，禁止篡改方向", "signal_mismatch")
+
+        now_ms = utc_now_ms()
+        valid_until = int(signal.get("valid_until_ms") or 0)
+        if valid_until > 0 and now_ms >= valid_until:
+            await signal_repo.transition_status(
+                signal_id, new_status="expired", expected_statuses=["candidate"]
+            )
+            return ("候选信号已过期，放弃追单", "gate_rejected")
+
+        entry = Decimal(str(signal["suggested_entry"]))
+        entry_low = Decimal(str(signal["entry_low"]))
+        entry_high = Decimal(str(signal["entry_high"]))
+        stop = Decimal(str(signal["stop_price"]))
+        t1 = Decimal(str(signal["target1"]))
+        t2 = Decimal(str(signal["target2"])) if signal.get("target2") is not None else None
+        is_long = decision.direction == "long"
+
+        # 二次闸门 G10_PRICE_DRIFT：读取最新价防止复核期间拉飞追单或已跌穿止损。
+        feats = signal.get("features") if isinstance(signal.get("features"), Mapping) else {}
+        s_atr_val = None
+        for tf_key in ("4h", "1h", "1d"):
+            bucket = feats.get(tf_key)
+            if isinstance(bucket, Mapping) and bucket.get("atr14") is not None:
+                s_atr_val = _decimal_or_none(bucket.get("atr14"))
+                break
+        drift_buf = (s_atr_val * Decimal("0.25")) if s_atr_val and s_atr_val > 0 else abs(entry - stop) * Decimal("0.25")
+        drift_ceiling = (entry_high + drift_buf) if is_long else (entry_low - drift_buf)
+        try:
+            ticker = await self._backend.get_market_data(decision.symbol)
+            live_price = _decimal_or_none(ticker.get("last_price") if isinstance(ticker, Mapping) else None)
+        except Exception:
+            live_price = None
+        if live_price is not None and live_price > 0:
+            drifted = (live_price <= stop or live_price > drift_ceiling) if is_long else (
+                live_price >= stop or live_price < drift_ceiling
+            )
+            if drifted:
+                await signal_repo.transition_status(
+                    signal_id,
+                    new_status="gate_rejected",
+                    expected_statuses=["candidate"],
+                    reject_code="G10_PRICE_DRIFT",
+                    execution_id=execution_id or None,
+                    decision_id=decision_id or None,
+                )
+                return (f"二次闸门拒绝(G10_PRICE_DRIFT): 现价 {live_price} 已偏离入场区", "gate_rejected")
+
+        # 以损定仓（含 G12_MIN_LOT_RISK）。
+        account = await self._backend.get_account_info()
+        risk_loader = getattr(self._backend, "get_risk_config", None)
+        risk_cfg = await risk_loader() if risk_loader is not None else {}
+        equity = _decimal_or_none(account.get("equity")) or _decimal_or_none(account.get("available")) or Decimal("0")
+        available = _decimal_or_none(account.get("available")) or equity
+        risk_pct = _decimal_or_none(risk_cfg.get("risk_per_trade_pct")) or Decimal("0.01")
+        max_pos = _decimal_or_none(risk_cfg.get("max_position_amount")) or Decimal("1000")
+        max_total = _decimal_or_none(risk_cfg.get("max_total_position_amount")) or max_pos
+        migrating_id = await self._pending_direct_strategy_id(decision.symbol)
+        _, grand_total = await self._position_notionals(
+            decision.symbol,
+            exclude_strategy_ids={migrating_id} if migrating_id else None,
+        )
+        remaining_total = max(Decimal("0"), max_total - grand_total)
+
+        contract_size = Decimal("1")
+        min_volume = Decimal("1")
+        calc_grid = getattr(self._backend, "calculate_grid", None)
+        if calc_grid is not None:
+            try:
+                meta = await calc_grid(decision.symbol, quantity_per_grid=1)
+                if isinstance(meta, Mapping):
+                    contract_size = _decimal_or_none(meta.get("contract_size")) or contract_size
+                    min_volume = _decimal_or_none(meta.get("min_volume")) or min_volume
+            except Exception:
+                pass
+
+        lev = _effective_leverage(risk_cfg, decision.symbol, decision.leverage)
+        size_factor = Decimal(str(decision.size_factor if decision.size_factor is not None else 1.0))
+        cand_reasons = [str(r) for r in (signal.get("reasons") or [])]
+        if any("强制半仓" in r for r in cand_reasons):
+            size_factor = min(size_factor, Decimal("0.5"))
+        sizing = compute_risk_position_size(
+            equity=equity,
+            available=available,
+            entry_price=entry,
+            stop_price=stop,
+            contract_size=contract_size,
+            min_volume=min_volume,
+            leverage=lev,
+            max_position_amount=max_pos,
+            remaining_total_notional=remaining_total,
+            risk_per_trade_pct=risk_pct,
+            size_factor=size_factor,
+        )
+        if not sizing.approved:
+            await signal_repo.transition_status(
+                signal_id,
+                new_status="gate_rejected",
+                expected_statuses=["candidate"],
+                reject_code=sizing.reject_code,
+                execution_id=execution_id or None,
+                decision_id=decision_id or None,
+            )
+            return (f"二次闸门/定仓拒绝({sizing.reject_code}): {sizing.reason}", "gate_rejected")
+
+        final_amount = sizing.amount
+        if decision.amount is not None:
+            model_amt = Decimal(str(decision.amount))
+            if model_amt > 0:
+                final_amount = min(final_amount, model_amt)
+
+        params.update(
+            {
+                "amount": str(final_amount),
+                "leverage": sizing.leverage,
+                "entry_type": "limit",
+                "entry_price": str(entry),
+                "stop_loss_price": str(stop),
+                "target1_price": str(t1),
+                "target2_price": str(t2) if t2 is not None else None,
+                "expire_at_ms": valid_until if valid_until > 0 else None,
+                "entry_drift_ceiling": str(drift_ceiling),
+                "signal_id": signal_id,
+            }
+        )
+        return None
+
+    async def _pending_direct_strategy_id(self, symbol: str) -> str | None:
+        """查找同币种未成交的 DIRECT 限价挂单策略，用于迁移重挂。"""
+        if getattr(self._backend, "migrate_strategy", None) is None:
+            return None
+        loader = getattr(self._backend, "get_strategies", None)
+        if loader is None:
+            return None
+        try:
+            items = list(await loader() or [])
+        except Exception:
+            return None
+        wanted = str(symbol or "").strip().upper()
+        for item in items:
             if not isinstance(item, Mapping):
                 continue
-            if str(item.get("symbol") or "").strip().upper() != symbol:
+            if str(item.get("symbol") or "").strip().upper() != wanted:
                 continue
-            total += _position_notional(item)
-        return total
+            if str(item.get("mode") or "").strip().upper() != "DIRECT":
+                continue
+            if str(item.get("status") or "").strip().lower() != "pending_entry":
+                continue
+            strategy_id = str(item.get("strategy_id") or "").strip()
+            if strategy_id:
+                return strategy_id
+        return None
 
     def _strategy_params(self, decision: AgentDecision) -> dict[str, object]:
         """把开仓决策转换为 Worker 创建策略参数。"""
@@ -458,3 +718,27 @@ class DecisionExecutorMixin:
             "stop_atr_multiplier": decision.stop_atr_multiplier or 2.0,
             "auto_start": True,
         }
+
+
+def _effective_leverage(
+    risk_cfg: Mapping[str, Any],
+    symbol: str,
+    decision_leverage: Any,
+) -> int:
+    """解析 Worker 实际会使用的合约杠杆，确保以损定仓与下单名义一致。
+
+    Worker 创建 DIRECT 策略时以账户-合约杠杆覆盖调用方传入值；Agent 若按模型
+    输出或默认值定仓，再被 Worker 换高杠杆，会把名义仓位成倍放大并触发
+    「超过单策略最大名义仓位」预检拒单。优先取 Worker 返回的按币种杠杆，
+    其次取风控最大杠杆，最后才回退模型值与保守默认值。
+    """
+    raw_map = risk_cfg.get("symbol_leverages")
+    if isinstance(raw_map, Mapping):
+        wanted = str(symbol or "").strip().upper()
+        value = _decimal_or_none(raw_map.get(wanted) or raw_map.get(wanted.lower()))
+        if value is not None and value > 0:
+            return int(value)
+    max_leverage = _decimal_or_none(risk_cfg.get("max_leverage"))
+    if max_leverage is not None and max_leverage > 0:
+        return int(max_leverage)
+    return int(_decimal_or_none(decision_leverage) or 3)

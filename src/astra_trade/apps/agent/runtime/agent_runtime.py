@@ -21,8 +21,9 @@ from astra_trade.apps.agent.runtime.request_queue import (
     TriggerSubmitResult,
 )
 from astra_trade.apps.agent.runtime.service import AgentRunResult, AgentService
+from astra_trade.apps.agent.scanner import BarCloseScheduler, OutcomeTracker, SetupScanner
 from astra_trade.apps.agent.tools import build_tool_registry
-from astra_trade.apps.agent.tools.remote import RemoteToolBackend
+from astra_trade.apps.agent.tools.remote import RemoteIntelBackend, RemoteToolBackend
 from astra_trade.apps.agent.workflow import LangGraphAgentWorkflow
 from astra_trade.libs.common.config import Settings, get_settings
 from astra_trade.libs.common.ipc.health import TOKEN_HEADER
@@ -33,9 +34,6 @@ from astra_trade.libs.llm.factory import UnsupportedProviderError, create_llm_cl
 from astra_trade.libs.llm.models import AIModelConfig, AIProviderConfig
 from astra_trade.libs.llm.router import LlmRouter, TaskRoute
 from astra_trade.libs.llm.tasks import (
-    TASK_MARKET_ANALYSIS,
-    TASK_STRATEGY_DECISION,
-    TASK_TOOL_CALL,
     get_ai_task_codes,
 )
 from astra_trade.libs.prompts import PromptComposer, PromptRegistry
@@ -47,6 +45,7 @@ from astra_trade.libs.storage.repositories.ai import (
     AIProviderRepository,
     AITaskBindingRepository,
 )
+from astra_trade.libs.storage.repositories.signal import SignalRepository
 
 logger = structlog.get_logger(__name__)
 
@@ -59,6 +58,7 @@ class AgentRuntime:
         session_factory = get_sessionmaker()
         self.settings = settings or get_settings()
         self.repository = AgentRepository(session_factory)
+        self.signal_repository = SignalRepository(session_factory)
         self.agent_config_repository = AgentConfigRepository(session_factory)
         self.provider_repository = AIProviderRepository(session_factory)
         self.model_repository = AIModelRepository(session_factory)
@@ -82,6 +82,9 @@ class AgentRuntime:
         # 当前循环指向的交易所/账户，用于决策与模型调用留档。
         self._account_scope: dict[str, Any] = {}
         self._backend: RemoteToolBackend | None = None
+        self.scanner: SetupScanner | None = None
+        self.bar_scheduler: BarCloseScheduler | None = None
+        self.last_scan: dict[str, Any] | None = None
         self.capabilities = CapabilityRegistry()
         self.capabilities.register(TRADING_CAPABILITY)
         self.capabilities.register(
@@ -98,22 +101,61 @@ class AgentRuntime:
         if self.service is None or not self.enabled:
             return
         self._stop_event.clear()
+        if self.bar_scheduler is not None:
+            self.bar_scheduler.start()
+        await self._requeue_active_candidates()
         self._task = asyncio.create_task(self._loop())
 
     async def _reconcile_stale_executions(self) -> None:
-        """启动对账：上次进程退出遗留的 running 僵尸运行统一标记为 failed。"""
+        """启动对账：上次进程退出遗留的僵尸运行与已过期未复核信号统一收口。"""
         try:
             stale = await self.repository.fail_stale_executions(error="服务重启，上次运行未完成")
         except Exception as exc:
             # 对账失败不阻塞启动，只影响历史记录展示的整洁性。
             logger.warning("agent.stale_execution_reconcile_failed", error=str(exc))
+        else:
+            if stale:
+                logger.info("agent.stale_executions_reconciled", count=stale)
+        try:
+            expired = await self.signal_repository.expire_stale_candidates()
+        except Exception as exc:
+            logger.warning("agent.stale_candidates_reconcile_failed", error=str(exc))
+        else:
+            if expired:
+                logger.info("agent.stale_candidates_expired", count=expired)
+
+    async def _requeue_active_candidates(self) -> None:
+        """重启后若仍有在有效期内的 candidate 信号，重新投递进复核队列。"""
+        try:
+            pending = await self.signal_repository.list_pending_candidates()
+        except Exception as exc:
+            logger.warning("agent.pending_candidates_reload_failed", error=str(exc))
             return
-        if stale:
-            logger.info("agent.stale_executions_reconciled", count=stale)
+        for item in pending:
+            sym = str(item.get("symbol") or "").strip().upper()
+            sid = str(item.get("signal_id") or "").strip()
+            if not sym or not sid:
+                continue
+            self.submit_trigger(
+                AnalysisRequest(
+                    reason="setup_candidate",
+                    symbols=(sym,),
+                    priority=1,
+                    payload={
+                        "signal_id": sid,
+                        "setup_type": item.get("setup_type"),
+                        "direction": item.get("direction"),
+                        "regime": item.get("regime"),
+                        "score": item.get("score"),
+                    },
+                )
+            )
 
     async def stop(self) -> None:
-        """停止周期任务。"""
+        """停止周期任务与周期收盘扫描调度器。"""
         self._stop_event.set()
+        if self.bar_scheduler is not None:
+            await self.bar_scheduler.stop()
         if self._task is not None:
             self._task.cancel()
             with suppress(asyncio.CancelledError):
@@ -202,14 +244,29 @@ class AgentRuntime:
         assert self.router is not None  # 上面已赋值，帮助类型检查器缩窄
         self.default_model = default_model
 
-        worker_url = ServiceCatalog(self.settings).url_for("worker")
+        catalog = ServiceCatalog(self.settings)
+        internal_token = os.environ.get("ASTRA_INTERNAL_TOKEN", "")
+        worker_url = catalog.url_for("worker")
         backend = RemoteToolBackend(
             worker_url,
-            os.environ.get("ASTRA_INTERNAL_TOKEN", ""),
+            internal_token,
             timeout_seconds=self.provider.timeout_seconds,
         )
         self._backend = backend
-        registry = build_tool_registry(backend, trade_mode=config.trade_mode)
+        intel_backend = (
+            RemoteIntelBackend(
+                catalog.url_for("intel"),
+                internal_token,
+                timeout_seconds=self.provider.timeout_seconds,
+            )
+            if self.settings.intel_enabled
+            else None
+        )
+        registry = build_tool_registry(
+            backend,
+            trade_mode=config.trade_mode,
+            intel_backend=intel_backend,
+        )
         workflow = LangGraphAgentWorkflow(
             self.router,
             registry,
@@ -219,6 +276,17 @@ class AgentRuntime:
         )
         self.enabled = bool(config.enabled)
         self.uses_langgraph = workflow.uses_langgraph
+        self.scanner = SetupScanner(backend, self.signal_repository)
+        outcome_tracker = OutcomeTracker(self.signal_repository, backend)
+        self.bar_scheduler = BarCloseScheduler(
+            scanner=self.scanner,
+            signal_repository=self.signal_repository,
+            outcome_tracker=outcome_tracker,
+            symbols_provider=lambda: list(self.symbols),
+            scope_provider=self._resolve_account_scope,
+            on_candidate=self.submit_trigger,
+            on_scan_complete=self._on_scan_complete,
+        )
         # 无论自动调度是否开启，只要模型可用即构造 service，以支持手动「立即分析」。
         self.service = AgentService(
             self.repository,
@@ -226,6 +294,8 @@ class AgentRuntime:
             workflow,
             on_call=self._on_cycle,
             section_collector=lambda syms: self.capabilities.collect_sections(syms, self.settings),
+            signal_repository=self.signal_repository,
+            scanner=self.scanner,
         )
 
     async def _resolve_account_scope(self) -> dict[str, Any]:
@@ -256,6 +326,37 @@ class AgentRuntime:
         """推送一次 Agent 运行的最终结果或失败原因。"""
         await self._publish_event(payload)
 
+    async def _on_scan_complete(
+        self,
+        results: list[Any],
+        source: str,
+        mode: str,
+    ) -> None:
+        """把本轮机会扫描（定时收盘或手动触发）逐币种摘要推送至实时动态流。"""
+        items = [
+            {
+                "symbol": item.symbol,
+                "regime": item.regime.value,
+                "signals_created": len(item.persisted_signal_ids),
+                "winner": item.winner.setup_type if item.winner is not None else None,
+                "direction": item.winner.direction if item.winner is not None else None,
+                "score": item.winner.score if item.winner is not None else None,
+            }
+            for item in results
+        ]
+        summary = {
+            "event": "signal_scan",
+            "source": source,
+            "mode": mode,
+            "scanned": len(results),
+            "signals_created": sum(len(item.persisted_signal_ids) for item in results),
+            "candidates": sum(1 for item in results if item.winner is not None),
+            "items": items,
+            "created_at_ms": utc_now_ms(),
+        }
+        self.last_scan = summary
+        await self._publish_event(summary)
+
     async def _publish_event(self, payload: dict[str, Any]) -> None:
         """实时推送失败只影响动态流，不影响模型审计与交易。"""
         try:
@@ -283,6 +384,8 @@ class AgentRuntime:
         self.enabled = False
         self.uses_langgraph = False
         self._backend = None
+        self.scanner = None
+        self.bar_scheduler = None
         self._account_scope = {}
 
     def submit_trigger(self, request: AnalysisRequest) -> TriggerSubmitResult:
@@ -301,10 +404,57 @@ class AgentRuntime:
             self.symbols,
             trade_mode=self.agent_config.trade_mode,
             account_scope=account_scope,
+            trigger={"reason": "manual"},
         )
         self.last_result = result
         self.last_run_ms = utc_now_ms()
         return result
+
+    async def scan_signals_once(
+        self,
+        symbols: list[str] | tuple[str, ...] | None = None,
+    ) -> dict[str, Any]:
+        """立即手动触发一次全币种（或指定币种）确定性机会扫描。"""
+        if self.bar_scheduler is None or self.scanner is None:
+            reason = self.configuration_error or "机会扫描器尚未初始化，请先确认 Agent 配置可用"
+            raise RuntimeError(reason)
+        scope = await self._resolve_account_scope()
+        exchange_id = int(scope.get("exchange_id") or 0)
+        account_id = int(scope.get("account_id") or 0)
+        setup_cfg = await self.signal_repository.get_setup_config(
+            exchange_id=exchange_id, account_id=account_id
+        )
+        mode = str(setup_cfg.get("mode") or "shadow").strip().lower()
+        if mode == "off":
+            return {
+                "ok": False,
+                "mode": "off",
+                "scanned": 0,
+                "signals_created": 0,
+                "candidates": 0,
+                "items": [],
+                "message": "机会引擎当前为关闭模式（off），请先在「Agent 配置」中切换为 shadow 或 live",
+            }
+        results = await self.bar_scheduler.run_manual_scan(symbols=symbols)
+        items = [
+            {
+                "symbol": item.symbol,
+                "regime": item.regime.value,
+                "signals_created": len(item.persisted_signal_ids),
+                "winner": item.winner.setup_type if item.winner is not None else None,
+                "direction": item.winner.direction if item.winner is not None else None,
+                "score": item.winner.score if item.winner is not None else None,
+            }
+            for item in results
+        ]
+        return {
+            "ok": True,
+            "mode": mode,
+            "scanned": len(results),
+            "signals_created": sum(len(item.persisted_signal_ids) for item in results),
+            "candidates": sum(1 for item in results if item.winner is not None),
+            "items": items,
+        }
 
     async def _loop(self) -> None:
         """按配置间隔运行。

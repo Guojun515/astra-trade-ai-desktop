@@ -129,3 +129,45 @@ async def test_router_enforces_local_write_whitelist_and_conflicts() -> None:
             "tok",
             ToolSpecDTO(name="execute_trade", description="dup", write=True),
         )
+
+
+async def test_router_get_exposes_write_attribute_and_intel_backend_routes() -> None:
+    """RemoteToolRouter.get().write 兼容工作流检查，且 RemoteIntelBackend 可挂载到工具注册表。"""
+    from astra_trade.apps.agent.tools.builder import build_tool_registry
+    from astra_trade.apps.agent.tools.remote import RemoteIntelBackend, RemoteToolBackend
+
+    catalogs = {
+        "http://127.0.0.1:8767": {"service": "worker", "tools": []},
+        "http://127.0.0.1:8768": {"service": "intel", "tools": []},
+    }
+    router = RemoteToolRouter()
+    router.register_remote_tool(
+        "worker",
+        "http://127.0.0.1:8767",
+        "tok",
+        ToolSpecDTO(name="execute_trade", description="x", write=False, requires_strategy=True),
+    )
+    assert router.get("execute_trade").write is True
+
+    async with httpx.AsyncClient(transport=_mock_transport(catalogs)) as client:
+        worker_backend = RemoteToolBackend("http://127.0.0.1:8767", "tok", client=client)
+        intel_backend = RemoteIntelBackend("http://127.0.0.1:8768", "tok", client=client)
+        registry = build_tool_registry(worker_backend, intel_backend=intel_backend)
+
+        read_names = {item["name"] for item in registry.specs(write=False)}
+        assert {
+            "get_derivatives_sentiment",
+            "get_sentiment_snapshot",
+            "get_sentiment_history",
+            "get_news",
+            "get_news_detail",
+            "search_news",
+        } <= read_names
+
+        deriv_res = await registry.call("get_derivatives_sentiment", {"symbol": "DOGE-USDT"})
+        news_res = await registry.call("get_news", {"symbol": "DOGE-USDT", "limit": 5})
+        assert deriv_res["service"] == "worker"
+        assert deriv_res["tool"] == "get_derivatives_sentiment"
+        assert news_res["service"] == "intel"
+        assert news_res["tool"] == "get_news"
+        assert news_res["args"]["limit"] == 5

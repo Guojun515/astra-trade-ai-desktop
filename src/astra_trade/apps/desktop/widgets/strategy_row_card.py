@@ -32,6 +32,8 @@ _ROW_HEIGHT = 80
 _SUMMARY_HEIGHT = 28
 _BODY_HEIGHT = 50
 _ACTION_WIDTH = 170
+# 仅正常活跃状态允许平仓；草稿、异常、停止中、已停止/已过期等非正常状态不提供平仓入口。
+_CLOSABLE_STATUSES = frozenset({"running", "starting", "pending_entry", "paused"})
 _HEALTH_LABELS = {"healthy": "引擎健康", "error": "引擎异常", "unavailable": "引擎未加载"}
 _OCCUPIED_PREFIX = {
     "position": "实际占用",
@@ -262,18 +264,19 @@ class StrategyRowCard(QFrame):
         row.addStretch(1)
 
         status = str(self._item.get("status") or "")
-        if status == "stopped":
-            # 已停止策略不再提供启动/编辑/平仓入口，只保留详情。
+        if status in {"stopped", "expired"}:
+            # 已停止/已过期策略不再提供启动/编辑/平仓入口，只保留详情。
             self._add_action(row, "详情", "detail")
             return box
         if status in {"running", "starting"}:
             self._add_action(row, "暂停", "pause")
         else:
             self._add_action(row, "启动", "start")
-        if status in {"draft", "stopped", "error"}:
+        if status in {"draft", "error"}:
             self._add_action(row, "编辑", "edit")
         self._add_action(row, "详情", "detail")
-        self._add_action(row, "平仓", "close", danger=True)
+        if status in _CLOSABLE_STATUSES:
+            self._add_action(row, "平仓", "close", danger=True)
         return box
 
     def _add_action(

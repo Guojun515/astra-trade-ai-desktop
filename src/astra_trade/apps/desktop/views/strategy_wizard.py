@@ -56,7 +56,6 @@ class StrategyWizard(QDialog):
         self._contract_request = 0
         self._contract_ready = context is None
         self._risk_ready = context is None
-        self._max_order_amount = 0.0
         self._max_leverage = 0
         self._max_position_amount = 0.0
         self._risk_default: dict[str, Any] = {}
@@ -355,8 +354,8 @@ class StrategyWizard(QDialog):
             return
         if self._max_leverage > 0:
             self.leverage.setValue(min(self.leverage.value(), self._max_leverage))
-        if self._max_order_amount > 0:
-            cap = self._max_order_amount / max(1, self.leverage.value())
+        if self._max_position_amount > 0:
+            cap = self._max_position_amount / max(1, self.leverage.value())
             # 先放宽小数位，否则 100/3 会被 2 位小数截成 33.33。
             set_money_value(self.amount, min(self.amount.value(), max(1.0, cap)))
 
@@ -365,7 +364,6 @@ class StrategyWizard(QDialog):
         base = dict(self._risk_default)
         override = self._risk_overrides.get(self.symbol.currentText().strip().upper(), {})
         base.update({key: value for key, value in override.items() if value not in (None, "")})
-        self._max_order_amount = _number(base.get("max_order_amount"), 0)
         self._max_leverage = int(_number(base.get("max_leverage"), 0))
         self._max_position_amount = _number(base.get("max_position_amount"), 0)
         self._apply_risk_defaults()
@@ -382,16 +380,18 @@ class StrategyWizard(QDialog):
         self._sync_amount_limit()
 
     def _sync_amount_limit(self) -> None:
-        """校验「保证金 × 杠杆」是否超过风控单笔名义金额上限。"""
+        """校验「保证金 × 杠杆」是否超过单策略最大名义仓位。"""
         direct = current_value(self.mode) == "DIRECT"
         notional = self.amount.value() * max(1, self.leverage.value())
         self._amount_over_limit = bool(
-            direct and self._max_order_amount > 0 and notional > self._max_order_amount + 1e-9
+            direct
+            and self._max_position_amount > 0
+            and notional > self._max_position_amount + 1e-9
         )
         if direct:
             text = f"名义金额 {notional:,.2f} USDT"
-            if self._max_order_amount > 0:
-                text += f" / 单笔上限 {self._max_order_amount:,.2f} USDT"
+            if self._max_position_amount > 0:
+                text += f" / 单策略上限 {self._max_position_amount:,.2f} USDT"
             self.amount_hint.setText(text)
             tone = "Danger" if self._amount_over_limit else "Muted"
             if self.amount_hint.objectName() != tone:
