@@ -5,36 +5,31 @@ Agent 是 AstraTrade AI 的 AI 决策核心。它观察行情、调用工具，�
 ## 模块结构
 
 ```
-agent/
+apps/agent/
 |-- main.py                        # CLI 入口
+|
+|-- capabilities/                  # 能力模块（二期扩展）
+|   |-- base.py                    # 能力注册规格
+|   |-- registry.py                # 注册 AI 任务 / 工具 / 上下文提供者
+|   |-- trading.py                 # 交易能力
+|   |-- sentiment.py               # 舆情能力（启用时注册 sentiment_analysis 任务）
 |
 |-- contracts/                     # 决策契约
 |   |-- decision.py                # AgentDecision / AgentAction / MarketAnalysis
 |   |-- context.py                 # AgentContext
 |
-|-- config/                        # 配置 DTO
-|   |-- agent.py                   # AgentRuntimeConfig / AgentTradeMode
-|   |-- models.py                  # AIProviderConfig / AIModelConfig / AITaskBindingConfig
+|-- scanner/                       # 确定性机会发现引擎宿主
+|   |-- scheduler.py               # BarCloseScheduler 收盘调度
+|   |-- scanner.py                 # SetupScanner 扫盘
+|   |-- outcome.py                 # OutcomeTracker 结果回填
 |
-|-- llm/                           # LLM 通信层
-|   |-- client.py                  # LlmClient 协议
-|   |-- model_response.py          # ModelResponse DTO
-|   |-- errors.py                  # LLM 异常层级
-|   |-- http_errors.py             # HTTP 错误详情解析
-|   |-- openai_client.py           # OpenAIClient 实现 LlmClient
-|   |-- factory.py                 # create_llm_client
-|   |-- router.py                  # LlmRouter / TaskRoute
-|
-|-- prompts/                       # 提示词模板
-|   |-- system.py                  # SYSTEM_PROMPT / REVERSE_PROBE_PROMPT / context_prompt
-|
-|-- tools/                         # 工具系统
+|-- tools/                         # 工具系统（定义/注册表在 libs/common/tools）
 |   |-- backend.py                 # ToolBackend 协议 / ToolError
-|   |-- definition.py              # ToolDefinition / ToolHandler
-|   |-- registry.py                # ToolRegistry
 |   |-- builder.py                 # build_tool_registry
 |   |-- remote.py                  # RemoteToolBackend 实现 ToolBackend
+|   |-- router.py                  # 工具路由
 |   |-- server.py                  # MCP 风格工具 HTTP 入口
+|   |-- write_whitelist.py         # 写操作白名单
 |
 |-- workflow/                      # 工作流引擎
 |   |-- runner.py                  # WorkflowRunner 协议
@@ -52,6 +47,7 @@ agent/
     |-- server.py                  # FastAPI 应用 + uvicorn 入口
     |-- app.py                     # 兼容性再导出
     |-- limits.py                  # 风控/上限辅助
+    |-- request_queue.py           # 分析请求队列
     |-- service/
         |-- __init__.py            # AgentService / AgentRunResult 再导出
         |-- result.py              # AgentRunResult / 私有 _ModelUsage
@@ -60,6 +56,8 @@ agent/
         |-- reverse_probe.py       # 反向研判混入
         |-- agent_service.py       # AgentService 编排
 ```
+
+LLM 通信层与提示词组件位于公共库：`libs/llm/`（`LlmClient`、`OpenAIClient`、`LlmRouter` 等）、`libs/prompts/`（`PromptRegistry`、声明式组合器与 `builtin/*.md`）；工具定义与注册表位于 `libs/common/tools/`。
 
 ## 分层
 
@@ -71,11 +69,11 @@ agent/
 | 工作流层 (workflow/)                                              |
 |   WorkflowRunner 协议 + AgentWorkflow + LangGraphAgentWorkflow    |
 +------------------------------------------------------------------+
-| 适配层 (llm/ + tools/ + prompts/)                                |
+| 适配层 (libs/llm + apps/agent/tools + libs/prompts)               |
 |   LLM 调用 + 工具注册 + 提示词组装                                 |
 +------------------------------------------------------------------+
-| 契约层 (contracts/ + config/)                                    |
-|   决策 schema + Agent 上下文 + 配置 DTO                            |
+| 契约层 (contracts/ + capabilities/)                               |
+|   决策 schema + Agent 上下文 + 动态任务能力                        |
 +------------------------------------------------------------------+
 ```
 
