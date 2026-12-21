@@ -9,9 +9,9 @@ from __future__ import annotations
 import math
 import time
 from collections.abc import Callable
-from importlib.metadata import version
 from typing import Literal
 
+from astra_trade import __version__
 from PySide6.QtCore import (
     QEasingCurve,
     QPointF,
@@ -73,12 +73,8 @@ _PENDING_TEXT = QColor("#64748B")
 
 
 def _version_text() -> str:
-    """读取发行版版本号并格式化为 ``v0.2.1``。"""
-    try:
-        value = version("astra-trade-ai")
-    except Exception:
-        value = "0.2.1"
-    return f"v{value}"
+    """返回当前代码版本号，格式化为 ``vX.Y.Z``。"""
+    return f"v{__version__}"
 
 
 class AstraSplashScreen(QWidget):
