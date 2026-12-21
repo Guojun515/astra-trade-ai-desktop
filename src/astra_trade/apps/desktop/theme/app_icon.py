@@ -100,11 +100,50 @@ def reset_icon_cache() -> None:
     _ICON_CACHE.clear()
 
 
+def set_title_bar_dark(window: object, dark: bool) -> bool:
+    """切换 Windows 原生标题栏的深/浅色（immersive dark mode）。
+
+    Qt 的 QSS 只作用于客户区，标题栏由 DWM 绘制，需通过
+    ``DwmSetWindowAttribute`` 单独设置，否则深色主题下标题栏仍是白底。
+
+    Args:
+        window: 拥有原生窗口的 Qt 窗口（提供 ``winId()``）。
+        dark: True 用深色标题栏，False 恢复浅色。
+
+    Returns:
+        调用成功返回 True；非 Windows、窗口无效或 API 失败返回 False。
+    """
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+
+        hwnd = int(window.winId())  # type: ignore[attr-defined]
+        if not hwnd:
+            return False
+        value = ctypes.c_int(1 if dark else 0)
+        dwm = ctypes.windll.dwmapi
+        # DWMWA_USE_IMMERSIVE_DARK_MODE=20（Win10 2004+/Win11）；
+        # 早期 19 号构建用同一属性，两个值都试一次以兼容旧系统。
+        for attribute in (20, 19):
+            if dwm.DwmSetWindowAttribute(
+                ctypes.c_void_p(hwnd),
+                ctypes.c_int(attribute),
+                ctypes.byref(value),
+                ctypes.sizeof(value),
+            ) == 0:
+                return True
+    except (AttributeError, OSError, TypeError, ValueError):
+        return False
+    return False
+
+
 __all__ = [
     "APP_USER_MODEL_ID",
     "ICON_SIZES",
     "get_app_icon_path",
     "load_app_icon",
     "reset_icon_cache",
+    "set_title_bar_dark",
     "set_windows_app_user_model_id",
 ]
