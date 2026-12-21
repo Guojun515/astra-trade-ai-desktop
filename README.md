@@ -70,26 +70,26 @@ uv run python -m astra_trade --version
 ## 后台进程
 
 ```powershell
-# 启动后台（Supervisor 会自动拉起 Agent Runtime 与 Trading Worker）
-uv run python -m astra_trade.supervisor.main
+# 启动后台（Supervisor 会自动拉起 Agent Runtime、Trading Worker 与 Intel Worker）
+uv run python -m astra_trade.apps.supervisor.main
 
 # 或通过 Launcher：自动执行迁移、连接/启动 Supervisor，并打开桌面 UI
-uv run python -m astra_trade.launcher.main
+uv run python -m astra_trade.apps.launcher.main
 
 # 只启动后台，不打开 UI
-uv run python -m astra_trade.launcher.main --no-ui
+uv run python -m astra_trade.apps.launcher.main --no-ui
 
-# 先停止已在运行的 Supervisor（含 Agent/Worker），再拉起全新后端；
+# 先停止已在运行的 Supervisor（含 Agent/Worker/Intel），再拉起全新后端；
 # IDE 调试时用，保证控制台能看到完整日志
-uv run python -m astra_trade.launcher.main --restart
+uv run python -m astra_trade.apps.launcher.main --restart
 
 # 开机自启动管理（Windows）
-uv run python -m astra_trade.launcher.main --install-autostart
-uv run python -m astra_trade.launcher.main --autostart-status
-uv run python -m astra_trade.launcher.main --uninstall-autostart
+uv run python -m astra_trade.apps.launcher.main --install-autostart
+uv run python -m astra_trade.apps.launcher.main --autostart-status
+uv run python -m astra_trade.apps.launcher.main --uninstall-autostart
 ```
 
-Supervisor 监听 `127.0.0.1:8765`，Agent/Worker API 分别使用 `8766/8767`。
+Supervisor 监听 `127.0.0.1:8765`，Agent/Worker/Intel API 分别使用 `8766/8767/8768`（Intel 默认开启，可通过 `ASTRA_INTEL_ENABLED=false` 关闭）。
 管理接口需要 `X-Astra-Token`，令牌文件为 `data/supervisor.token`。
 
 开发环境下 Supervisor/Agent/Worker 的日志直接汇入启动它们的控制台，
@@ -107,9 +107,9 @@ Invoke-RestMethod -Uri http://127.0.0.1:8765/api/shutdown -Method Post -Headers 
 ## 数据库备份
 
 ```powershell
-uv run python -m astra_trade.storage.backup --status
-uv run python -m astra_trade.storage.backup --backup
-uv run python -m astra_trade.storage.backup --restore data/backups/astra_trade_xxx.db --force
+uv run python -m astra_trade.libs.storage.backup --status
+uv run python -m astra_trade.libs.storage.backup --backup
+uv run python -m astra_trade.libs.storage.backup --restore data/backups/astra_trade_xxx.db --force
 ```
 
 恢复前必须先停止 Supervisor 与全部子进程。
@@ -121,7 +121,7 @@ uv sync --extra ui
 uv run pyinstaller packaging/astra_trade.spec --clean --noconfirm
 ```
 
-输出 `dist/AstraTrade/AstraTrade.exe`（onedir）。打包版按 `--role` 启动 Supervisor/Agent/Worker/Desktop。
+输出 `dist/AstraTrade/AstraTrade.exe`（onedir）。打包版按 `--role` 启动 Supervisor/Agent/Worker/Intel/Desktop。
 
 
 ## 可选依赖
@@ -139,6 +139,8 @@ uv sync --extra ai
 - `docs/设计文档.md`：系统架构与功能规划。
 - `docs/HTX接口说明.md`：HTX V5 私有接口、签名、行情与 WebSocket 约定。
 - `docs/UI布局设计.md`：桌面 UI 布局与交互规范。
+- `docs/交易模式参数配置指南.md`：日内 / 波段 / 中长线扫盘与风控参数建议。
+- `docs/代码规范.md`：Docstring、格式与静态检查约定。
 - `docs/发布清单.md`：发布前的数据库、进程、风控、模拟盘、UI 与打包验收。
 
 ## 安全说明

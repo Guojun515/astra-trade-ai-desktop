@@ -150,7 +150,7 @@ fi
 if [[ ! -f ".env" ]]; then
     if [[ -f ".env.example" ]]; then
         cp .env.example .env
-        echo "[4/4] 已创建 .env（请按需填写 HTX / DeepSeek 凭证）"
+        echo "[4/4] 已创建 .env（请按需调整运行参数）"
     else
         echo "警告: 未找到 .env.example，跳过 .env 创建" >&2
     fi
@@ -161,7 +161,7 @@ fi
 mkdir -p data logs
 
 echo "执行数据库迁移..."
-"$VPY" -c "from astra_trade.storage.migrate import upgrade; upgrade()"
+"$VPY" -c "from astra_trade.libs.storage.migrate import upgrade; upgrade()"
 
 echo "验证安装..."
 "$VPY" -m astra_trade --version
@@ -175,10 +175,10 @@ echo "启动方式（在项目根目录执行）:"
 echo "  一键启动后台 + UI:"
 echo "    .venv/bin/python -m astra_trade"
 echo "  只启动后台 Supervisor:"
-echo "    .venv/bin/python -m astra_trade.supervisor.main"
+echo "    .venv/bin/python -m astra_trade.apps.supervisor.main"
 echo "  运行测试:"
 echo "    .venv/bin/python -m pytest -q"
 echo
-echo "实盘/模拟盘前请先编辑 .env，并保持 ASTRA_HTX_TRADING_ENABLED=false"
+echo "实盘/模拟盘前请先检查 .env，并保持交易所账户的交易开关为关闭状态"
 echo "直到完成模拟盘验收。"
 echo "============================================================"

@@ -2,7 +2,7 @@
 
 本文记录 AstraTrade AI 对接 HTX USDT 本位永续合约使用的接口、签名方式、数据格式
 与限频规则。所有内容以 HTX 官方文档为准；实现代码位于
-`src/astra_trade/exchange/htx/`（`transport/` 传输层、`market/` 行情、`trading/` 交易）。
+`src/astra_trade/libs/exchange/htx/`（`transport/` 传输层、`market/` 行情、`trading/` 交易）。
 
 ## 1. 接口版本
 

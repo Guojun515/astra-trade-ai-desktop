@@ -161,7 +161,7 @@ if not exist "data" mkdir "data"
 if not exist "logs" mkdir "logs"
 
 echo Running database migrations...
-"%VPY%" -c "from astra_trade.storage.migrate import upgrade; upgrade()"
+"%VPY%" -c "from astra_trade.libs.storage.migrate import upgrade; upgrade()"
 if errorlevel 1 goto fail
 
 echo Verifying installation...
@@ -177,11 +177,11 @@ echo Start commands (run from the project root):
 echo   Launcher + UI:
 echo     .venv\Scripts\python.exe -m astra_trade
 echo   Supervisor only:
-echo     .venv\Scripts\python.exe -m astra_trade.supervisor.main
+echo     .venv\Scripts\python.exe -m astra_trade.apps.supervisor.main
 echo   Tests:
 echo     .venv\Scripts\python.exe -m pytest -q
 echo.
-echo Review .env before trading. Keep ASTRA_HTX_TRADING_ENABLED=false
+echo Review .env before trading. Keep the account trading switch disabled in exchange page
 echo until paper-trading acceptance is complete.
 echo ============================================================
 exit /b 0
