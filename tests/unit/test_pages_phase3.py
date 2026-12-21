@@ -1356,20 +1356,35 @@ def test_settings_theme_switch_persists_async_with_overlay() -> None:
     context.theme.add_listener(lambda _tokens: updates_during_theme.append(page.updatesEnabled()))
 
     page.theme.setCurrentIndex(max(page.theme.findData("dark"), 0))
+    # 主题重刷阻塞期间只显示静态文字提示，不显示会停在某一帧的指示器。
+    assert page._ui_overlay.isVisibleTo(page)
+    assert page._ui_overlay._label.text() == "正在切换主题…"
+    assert not page._ui_overlay._spinner.isVisible()
     app.processEvents()
 
     # 主题本地立即应用；回写后台异步排队，期间遮罩盖住页体防重复操作。
     assert context.theme.theme is ThemeName.DARK
     assert len(pending) == 1
     assert page._ui_overlay.isVisibleTo(page)
+    # 遮罩指示器主色随新主题同步，不再停留在旧主题主色。
+    assert (
+        page._ui_overlay._spinner._color.name().lower()
+        == context.theme.tokens.accent.lower()
+    )
     # 主题切换期间不能冻结窗口重绘或停掉加载指示器，否则遮罩只会静止卡住。
     assert updates_during_theme and all(updates_during_theme)
     assert page.updatesEnabled()
+    # 阻塞结束后切换为“正在切换中…”并展示可正常旋转的指示器。
+    assert page._ui_overlay._label.text() == "正在切换中…"
     assert page._ui_overlay._spinner.is_running()
     from PySide6.QtTest import QTest
 
     angle_before = page._ui_overlay._spinner._angle
-    QTest.qWait(120)
+    # 轮询等待，避免前序测试遗留回收造成偶发主线程停顿影响单次 qWait。
+    for _ in range(10):
+        QTest.qWait(40)
+        if page._ui_overlay._spinner._angle != angle_before:
+            break
     assert page._ui_overlay._spinner._angle != angle_before
 
     _, save_ok, _ = pending[0]

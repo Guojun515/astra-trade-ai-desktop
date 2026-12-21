@@ -86,10 +86,37 @@ def test_loading_overlay_colors_follow_theme_qss() -> None:
     assert "QWidget#LoadingOverlay {\n    background-color: rgba(17, 23, 31, 0.78);" in dark_qss
     assert "rgba(255, 255, 255, 0.78)" in light_qss
     assert "QLabel#LoadingOverlayText" in dark_qss
+    # 指示器主色同样由 QSS 下发，主题切换时无需逐页面手动同步。
+    assert f"qproperty-loadingColor: {DARK_TOKENS.accent};" in dark_qss
+    assert f"qproperty-loadingColor: {LIGHT_TOKENS.accent};" in light_qss
 
     host = QWidget()
     overlay = LoadingOverlay(host, text="正在处理…", hint="次要说明")
     # 颜色全部交给全局 QSS，内联样式为空才能随主题切换自动更新。
     assert overlay.styleSheet() == ""
+    host.deleteLater()
+    app.processEvents()
+
+
+def test_loading_overlay_spinner_follows_theme_stylesheet() -> None:
+    """验证主题样式表重应用时，遮罩内指示器主色随新主题同步更新。"""
+    from PySide6.QtWidgets import QWidget
+
+    from astra_trade.apps.desktop.theme.styles import build_stylesheet
+    from astra_trade.apps.desktop.theme.tokens import DARK_TOKENS, LIGHT_TOKENS
+    from astra_trade.apps.desktop.widgets.loading import LoadingOverlay
+
+    app = _app()
+    host = QWidget()
+    overlay = LoadingOverlay(host, text="正在切换主题…")
+
+    overlay.setStyleSheet(build_stylesheet(LIGHT_TOKENS))
+    app.processEvents()
+    assert overlay._spinner._color.name().lower() == LIGHT_TOKENS.accent.lower()
+
+    overlay.setStyleSheet(build_stylesheet(DARK_TOKENS))
+    app.processEvents()
+    assert overlay._spinner._color.name().lower() == DARK_TOKENS.accent.lower()
+
     host.deleteLater()
     app.processEvents()

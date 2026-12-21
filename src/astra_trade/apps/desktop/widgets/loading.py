@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QRectF, QSize, Qt, QTimer
+from PySide6.QtCore import Property, QEvent, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QLabel, QPushButton, QVBoxLayout, QWidget
 
@@ -35,6 +35,7 @@ class LoadingSpinner(QWidget):
             interval_ms: 刷新间隔，默认 40ms（约 25fps）。
         """
         super().__init__(parent)
+        self.setObjectName("LoadingSpinner")
         self._color = QColor(color)
         self._line_width = max(1.0, line_width)
         self._angle = 0.0
@@ -58,10 +59,24 @@ class LoadingSpinner(QWidget):
         """当前是否正在旋转。"""
         return self._timer.isActive()
 
+    def _get_color(self) -> QColor:
+        """当前圆弧颜色（供 QSS ``qproperty-loadingColor`` 读取）。"""
+        return QColor(self._color)
+
+    def _set_color(self, color: QColor | str) -> None:
+        """设置圆弧颜色（供 QSS ``qproperty-loadingColor`` 写入）。"""
+        value = QColor(color)
+        if not value.isValid() or value == self._color:
+            return
+        self._color = value
+        self.update()
+
+    # 全局 QSS 通过该属性下发布主色：主题切换重刷样式表时自动跟随，无需页面逐个监听。
+    loadingColor = Property(QColor, _get_color, _set_color)
+
     def set_color(self, color: str) -> None:
         """切换圆弧颜色。"""
-        self._color = QColor(color)
-        self.update()
+        self._set_color(color)
 
     def sizeHint(self) -> QSize:
         """默认尺寸。"""
@@ -178,7 +193,7 @@ class LoadingButton(QPushButton):
 class LoadingOverlay(QWidget):
     """半透明遮罩 + 居中指示器，用于表格或卡片整块刷新。
 
-    遮罩底色与文字颜色由全局 QSS（``#LoadingOverlay``）按主题 token 提供，
+    遮罩底色、文字与旋转指示器主色由全局 QSS（``#LoadingOverlay``）按主题 token 提供，
     主题切换时随样式表重应用自动跟随，不在组件内硬编码。
     """
 
@@ -224,8 +239,14 @@ class LoadingOverlay(QWidget):
         self.setGeometry(parent.rect())
         self.hide()
 
-    def show_overlay(self, text: str | None = None) -> None:
-        """显示遮罩。"""
+    def show_overlay(self, text: str | None = None, *, spinner: bool = True) -> None:
+        """显示遮罩。
+
+        Args:
+            text: 居中提示文案；``None`` 保留当前文案。
+            spinner: 是否显示旋转指示器。主线程即将被同步重活阻塞时传
+                ``False``，只保留静态文字提示，避免指示器停在某一帧上。
+        """
         if text is not None:
             self._label.setText(text)
         parent = self.parentWidget()
@@ -233,13 +254,21 @@ class LoadingOverlay(QWidget):
             self.setGeometry(parent.rect())
         self.show()
         self.raise_()
-        self._spinner.show()
-        self._spinner.start()
+        if spinner:
+            self._spinner.show()
+            self._spinner.start()
+        else:
+            self._spinner.stop()
+            self._spinner.hide()
 
     def hide_overlay(self) -> None:
         """隐藏遮罩并停止计时器。"""
         self._spinner.stop()
         self.hide()
+
+    def set_color(self, color: str) -> None:
+        """切换旋转指示器颜色。"""
+        self._spinner.set_color(color)
 
     def eventFilter(self, watched: QWidget, event: QEvent) -> bool:
         """跟随父控件尺寸变化。"""

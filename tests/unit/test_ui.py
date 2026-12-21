@@ -44,6 +44,84 @@ def test_theme_can_switch_in_memory() -> None:
     importlib.util.find_spec("PySide6") is None,
     reason="未安装 PySide6（uv sync --extra ui）",
 )
+def test_theme_switch_applies_qss_before_listeners() -> None:
+    """传入 app 时先发布新主题 QSS 再通知监听器，避免标题栏与页面错位切换。"""
+    from PySide6.QtWidgets import QApplication
+
+    from astra_trade.apps.desktop.theme.theme_manager import current_stylesheet
+
+    app = QApplication.instance() or QApplication([])
+    manager = ThemeManager()
+    observed: list[str] = []
+    manager.add_listener(lambda _tokens: observed.append(current_stylesheet()))
+    manager.set_theme(ThemeName.DARK, app=app)
+    assert observed
+    assert DARK_TOKENS.bg in observed[0]
+    assert DARK_TOKENS.accent in observed[0]
+    # 局部 QSS 作用域下不再对 QApplication 全量设置样式表。
+    assert app.styleSheet() == ""
+
+
+@pytest.mark.skipif(
+    importlib.util.find_spec("PySide6") is None,
+    reason="未安装 PySide6（uv sync --extra ui）",
+)
+def test_theme_qss_is_scoped_to_visible_page() -> None:
+    """主题切换只刷新可见页面，隐藏页保留旧样式并在切回时补刷新。"""
+    from PySide6.QtWidgets import QApplication
+
+    from astra_trade.apps.desktop.main_window import create_main_window
+    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
+
+    app = QApplication.instance() or QApplication([])
+    context = DesktopContext()
+    context.token = ""
+    context.client = None
+    window = create_main_window(context)
+    window.show()
+    context.theme.apply(app)
+    app.processEvents()
+
+    window._sidebar.select("market")
+    app.processEvents()
+    app.processEvents()
+    window._sidebar.select("settings")
+    app.processEvents()
+    app.processEvents()
+    market_page = window._pages["market"]
+    settings_page = window._pages["settings"]
+    assert LIGHT_TOKENS.bg in settings_page.styleSheet()
+    assert LIGHT_TOKENS.bg in market_page.styleSheet()
+
+    context.theme.set_theme(ThemeName.DARK, app=app)
+    app.processEvents()
+    # 可见的设置页与侧栏/顶栏立即换肤，隐藏的行情页保留旧样式。
+    assert DARK_TOKENS.bg in settings_page.styleSheet()
+    assert DARK_TOKENS.bg in window._sidebar.styleSheet()
+    assert DARK_TOKENS.bg in window._topbar.styleSheet()
+    assert LIGHT_TOKENS.bg in market_page.styleSheet()
+
+    # 切回隐藏页时补应用当前主题样式。
+    window._sidebar.select("market")
+    app.processEvents()
+    assert DARK_TOKENS.bg in market_page.styleSheet()
+
+    if getattr(window, "_ws_thread", None) is not None:
+        window._ws_thread.stop()
+    window._context.close()
+    window._quitting = True
+    window.close()
+    window.deleteLater()
+    from PySide6.QtCore import QCoreApplication, QEvent
+
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    app.processEvents()
+
+
+@pytest.mark.skipif(
+    importlib.util.find_spec("PySide6") is None,
+    reason="未安装 PySide6（uv sync --extra ui）",
+)
 def test_main_window_smoke() -> None:
     """安装了 PySide6 时创建主窗口并切换页面。"""
     from PySide6.QtWidgets import QApplication, QLabel
@@ -55,11 +133,14 @@ def test_main_window_smoke() -> None:
     window.show()
     assert window.windowTitle() == "AstraTrade AI"
     assert "dashboard" in window._pages
+    # 页面按需创建：未访问的页面不提前加入控件树，避免拖慢主题切换。
+    assert "market" not in window._pages
     assert window.findChild(QLabel, "Footer") is None
     window._pages["dashboard"].navigation_requested.emit("strategy")
     app.processEvents()
     assert window._stack.currentWidget() is window._pages["strategy"]
     window._sidebar.select("risk")
+    app.processEvents()
     assert window._stack.currentWidget() is window._pages["risk"]
     if getattr(window, "_ws_thread", None) is not None:
         window._ws_thread.stop()
