@@ -16,7 +16,7 @@ def create_main_window(context: DesktopContext | None = None) -> Any:
     Returns:
         配置好导航、状态栏、页面栈与托盘的 Qt 主窗口。
     """
-    from PySide6.QtCore import QTimer
+    from PySide6.QtCore import QEvent, QObject, QTimer
     from PySide6.QtWidgets import (
         QApplication,
         QHBoxLayout,
@@ -28,7 +28,7 @@ def create_main_window(context: DesktopContext | None = None) -> Any:
 
     from astra_trade.apps.desktop.services.status_ws import StatusWebSocketThread
     from astra_trade.apps.desktop.theme.app_icon import load_app_icon, set_title_bar_dark
-    from astra_trade.apps.desktop.theme.theme_manager import ThemeName
+    from astra_trade.apps.desktop.theme.theme_manager import ThemeName, current_stylesheet
     from astra_trade.apps.desktop.tray import install_tray
     from astra_trade.apps.desktop.utils.error_formatter import format_api_error
     from astra_trade.apps.desktop.viewmodels.context import parse_ui_settings
@@ -47,9 +47,14 @@ def create_main_window(context: DesktopContext | None = None) -> Any:
     from astra_trade.apps.desktop.views.trading import TradingPage
     from astra_trade.apps.desktop.widgets.close_dialog import CloseDialog
     from astra_trade.apps.desktop.widgets.confirm_dialog import confirm
+    from astra_trade.apps.desktop.widgets.loading import LoadingOverlay
     from astra_trade.apps.desktop.widgets.sidebar import Sidebar
     from astra_trade.apps.desktop.widgets.toast import show_toast
     from astra_trade.apps.desktop.widgets.top_status_bar import TopStatusBar
+
+    # 行情图表依赖 pyqtgraph/numpy，首次导入较慢；提前在启动阶段预热，
+    # 避免第一次点开行情页时才加载依赖导致界面卡顿。
+    _preload_chart_backend()
 
     ui = context or DesktopContext()
     tokens = ui.theme.tokens
@@ -57,10 +62,16 @@ def create_main_window(context: DesktopContext | None = None) -> Any:
     status_pending = False
     ui_settings_loaded = False
     sidebar: Any | None = None
+    # 行情页延迟创建时暂存盘口面板收起状态，等页面真正构建后再恢复。
+    saved_market_side_collapsed: bool | None = None
+    # 异步构建页面期间用于取消过期切换的令牌。
+    pending_page_token = 0
+    # 顶栏状态灯跳到尚未创建的系统设置页时，待页面构建后补切的页签。
+    pending_settings_tab: str | None = None
 
     def apply_ui_settings(data: object) -> None:
         """把持久化的 UI 设置同步到运行上下文，并按需纠正主题。"""
-        nonlocal ui_settings_loaded
+        nonlocal ui_settings_loaded, saved_market_side_collapsed
         ui_settings_loaded = True
         parsed = parse_ui_settings(data)
         ui.close_action = parsed["close_action"]
@@ -72,15 +83,14 @@ def create_main_window(context: DesktopContext | None = None) -> Any:
         # 导航栏收起状态同样持久化，启动时直接恢复且不回写。
         if sidebar is not None:
             sidebar.set_collapsed(parsed["sidebar_collapsed"])
-        # 行情页盘口面板的收起状态同理恢复；save 缺省为假，不会触发回写。
+        # 行情页盘口面板的收起状态同理恢复；未创建时先记下，创建后补做。
+        saved_market_side_collapsed = parsed["market_side_collapsed"]
         market_page = pages.get("market")
         if market_page is not None:
             market_page.set_side_collapsed(parsed["market_side_collapsed"])
         if parsed["theme"] != ui.theme.tokens.name:
-            ui.theme.set_theme(ThemeName(parsed["theme"]))
             app_instance = QApplication.instance()
-            if app_instance is not None:
-                ui.theme.apply(app_instance)
+            ui.theme.set_theme(ThemeName(parsed["theme"]), app=app_instance)
 
     def load_ui_settings_deferred() -> None:
         """后台就绪后补偿加载持久化 UI 设置；失败则在下次状态刷新时重试。"""
@@ -109,6 +119,7 @@ def create_main_window(context: DesktopContext | None = None) -> Any:
         ("settings", "系统设置", SettingsPage),
     ]
     page_labels = {page_id: label for page_id, label, _ in page_specs}
+    page_classes = {page_id: page_class for page_id, _, page_class in page_specs}
 
     class MainWindow(QMainWindow):  # type: ignore[misc]
         """主窗口，负责关闭到托盘与定时刷新。"""
@@ -225,33 +236,185 @@ def create_main_window(context: DesktopContext | None = None) -> Any:
 
     stack = QStackedWidget(right)
     pages: dict[str, Any] = {}
-    for page_id, _, page_class in page_specs:
-        page = page_class(ui, stack)
-        pages[page_id] = page
-        stack.addWidget(page)
     right_layout.addWidget(stack, 1)
     root_layout.addWidget(right, 1)
     window.setCentralWidget(root)
 
-    def select_page(page_id: str) -> None:
-        """切换页面、更新顶栏面包屑并刷新。"""
-        page = pages.get(page_id)
+    def apply_container_palette(target_tokens: Any) -> None:
+        """局部 QSS 不再覆盖主窗口容器，改用调色板同步页面底色。"""
+        from PySide6.QtGui import QColor, QPalette
+
+        palette = window.palette()
+        palette.setColor(QPalette.ColorRole.Window, QColor(target_tokens.bg))
+        window.setPalette(palette)
+        for container in (root, right):
+            container.setAutoFillBackground(True)
+            container.setPalette(palette)
+
+    apply_container_palette(tokens)
+
+    def style_page(page: Any) -> None:
+        """给单个页面根控件应用当前主题 QSS。
+
+        隐藏页面不参与主题切换时的样式重刷，切回显示前在这里补应用，
+        避免全局 setStyleSheet 重刷所有已创建页面造成卡顿。
+        """
         if page is None:
             return
-        stack.setCurrentWidget(page)
+        qss = ui.theme.stylesheet()
+        if page.styleSheet() != qss:
+            page.setStyleSheet(qss)
+
+    def ensure_page(page_id: str) -> Any | None:
+        """按需创建页面并接线，避免启动时构建全部页面拖慢主题切换。
+
+        未访问的页面不加入控件树，主题 QSS 重刷时也就无需重新 polish，
+        切换主题的冻结时间只与可见页面数量相关。
+        """
+        page = pages.get(page_id)
+        if page is not None:
+            return page
+        page_class = page_classes.get(page_id)
+        if page_class is None:
+            return None
+        page = page_class(ui, stack)
+        pages[page_id] = page
+        stack.addWidget(page)
+        style_page(page)
+        page.navigation_requested.connect(sidebar.select)
+        if page_id == "market":
+            page.side_collapsed_changed.connect(save_market_side_collapsed)
+            if saved_market_side_collapsed is not None:
+                page.set_side_collapsed(saved_market_side_collapsed)
+        elif page_id == "exchange":
+            exchange_switch = getattr(page, "account_switch_requested", None)
+            if exchange_switch is not None:
+                exchange_switch.connect(switch_account)
+            exchange_changed = getattr(page, "accounts_changed", None)
+            if exchange_changed is not None:
+                exchange_changed.connect(lambda: refresh_status(force=True))
+        setter = getattr(page, "set_account_scope", None)
+        if setter is not None:
+            setter(ui.account_scope())
+        return page
+
+    # 仅包含较重自绘图表、首次构建耗时明显的页面在加载时展示遮罩。
+    _PAGE_LOAD_OVERLAY_IDS = {"market"}
+    page_overlay = LoadingOverlay(stack, text="正在加载页面…", color=tokens.accent)
+
+    class _ThemeScopeFilter(QObject):
+        """给无已样式祖先的顶层窗口（弹窗、菜单、提示）补应用当前主题 QSS。"""
+
+        def eventFilter(self, watched: Any, event: Any) -> bool:
+            """顶层窗口显示时按需套用当前主题样式。"""
+            if event.type() == QEvent.Type.Show and isinstance(watched, QWidget):
+                self._style_top_level(watched)
+            return False
+
+        def _style_top_level(self, widget: Any) -> None:
+            """只处理独立窗口；挂在页面下的弹窗已自动继承页面样式。"""
+            if not widget.isWindow() or isinstance(widget, QMainWindow):
+                return
+            qss = current_stylesheet()
+            if not qss:
+                return
+            if widget.property("_astraThemeScoped"):
+                if widget.styleSheet() != qss:
+                    widget.setStyleSheet(qss)
+                return
+            parent = widget.parentWidget()
+            while parent is not None:
+                if parent.styleSheet():
+                    return
+                parent = parent.parentWidget()
+            if widget.styleSheet():
+                return
+            widget.setStyleSheet(qss)
+            widget.setProperty("_astraThemeScoped", True)
+
+    theme_filter = _ThemeScopeFilter(window)
+    app_instance = QApplication.instance()
+    if app_instance is not None:
+        app_instance.installEventFilter(theme_filter)
+    window._theme_filter = theme_filter
+
+    def select_page(page_id: str) -> None:
+        """切换页面（按需创建）、更新顶栏面包屑并刷新。
+
+        首次打开尚未构建的页面时，先刷新选中态并显示加载遮罩，
+        把页面构建放到下一轮事件循环，避免点击后无反馈地短暂冻结。
+        """
+        nonlocal pending_page_token
+        if page_classes.get(page_id) is None:
+            return
         topbar.set_breadcrumb(sidebar.section_of(page_id), page_labels.get(page_id, page_id))
-        page.refresh()
+        page = pages.get(page_id)
+        if page is not None:
+            pending_page_token += 1
+            page_overlay.hide_overlay()
+            style_page(page)
+            stack.setCurrentWidget(page)
+            page.refresh()
+            return
+        # 启动阶段窗口尚未显示：同步创建首页，保证返回时首屏与页面字典就绪。
+        if not window.isVisible() or not pages:
+            pending_page_token += 1
+            page = ensure_page(page_id)
+            if page is None:
+                return
+            stack.setCurrentWidget(page)
+            page.refresh()
+            return
+        pending_page_token += 1
+        token = pending_page_token
+        # 含图表的行情页构建较重，先展示主题遮罩；其余页面构建很快，
+        # 只需让选中态先绘制一帧即可避免点击后无反馈的冻结感。
+        use_overlay = page_id in _PAGE_LOAD_OVERLAY_IDS
+        if use_overlay:
+            page_overlay.show_overlay("正在加载页面…")
+            page_overlay.repaint()
+        QApplication.processEvents()
+
+        def finish_overlay() -> None:
+            if token == pending_page_token and page_overlay.isVisible():
+                page_overlay.hide_overlay()
+
+        def build_page() -> None:
+            nonlocal pending_page_token, pending_settings_tab
+            if token != pending_page_token:
+                return
+            page = ensure_page(page_id)
+            if page is None:
+                if use_overlay:
+                    page_overlay.hide_overlay()
+                return
+            stack.setCurrentWidget(page)
+            if page_id == "settings" and pending_settings_tab:
+                if hasattr(page, "select_tab"):
+                    page.select_tab(pending_settings_tab)
+                pending_settings_tab = None
+            page.refresh()
+            if use_overlay:
+                # 等新页面首帧绘制后再收起遮罩，避免闪现旧页面。
+                QTimer.singleShot(0, finish_overlay)
+
+        QTimer.singleShot(0, build_page)
 
     def on_status_clicked(name: str) -> None:
         """顶栏进程/交易所状态灯点击跳转对应管理页面。"""
+        nonlocal pending_settings_tab
         if name == "htx":
             sidebar.select("exchange")
             return
         if name in {"supervisor", "agent", "worker"}:
-            sidebar.select("settings")
             settings_page = pages.get("settings")
-            if settings_page is not None and hasattr(settings_page, "select_tab"):
-                settings_page.select_tab("运行维护")
+            if settings_page is not None:
+                sidebar.select("settings")
+                if hasattr(settings_page, "select_tab"):
+                    settings_page.select_tab("运行维护")
+                return
+            pending_settings_tab = "运行维护"
+            sidebar.select("settings")
 
     def sync_account_scope() -> None:
         """把顶部栏选中的账户广播给页面。
@@ -459,26 +622,19 @@ def create_main_window(context: DesktopContext | None = None) -> Any:
         """把行情页盘口面板收起状态写入 ui 设置，下次启动直接恢复。"""
         ui.call("update_ui_settings", {"market_side_collapsed": collapsed})
 
-    market_page = pages.get("market")
-    if market_page is not None:
-        market_page.side_collapsed_changed.connect(save_market_side_collapsed)
-
-    for page in pages.values():
-        page.navigation_requested.connect(sidebar.select)
     topbar.global_stop_clicked.connect(toggle_global_stop)
     topbar.notifications_clicked.connect(show_notifications)
     topbar.account_switched.connect(switch_account)
     topbar.status_clicked.connect(on_status_clicked)
-    # 交易所页账户行的切换动作与顶部栏下拉走同一套确认 + 重载流程。
-    exchange_switch = getattr(pages.get("exchange"), "account_switch_requested", None)
-    if exchange_switch is not None:
-        exchange_switch.connect(switch_account)
-    exchange_changed = getattr(pages.get("exchange"), "accounts_changed", None)
-    if exchange_changed is not None:
-        exchange_changed.connect(lambda: refresh_status(force=True))
 
     def apply_theme(new_tokens: Any) -> None:
-        """主题切换后同步自绘控件颜色与原生标题栏配色。"""
+        """主题切换后只刷新可见作用域 QSS、自绘控件与原生标题栏配色。"""
+        qss = ui.theme.stylesheet()
+        sidebar.setStyleSheet(qss)
+        topbar.setStyleSheet(qss)
+        page_overlay.setStyleSheet(qss)
+        style_page(stack.currentWidget())
+        apply_container_palette(new_tokens)
         sidebar.apply_theme(new_tokens)
         topbar.apply_theme(new_tokens)
         # QSS 管不到 DWM 绘制的标题栏，需单独切换明暗。
@@ -554,6 +710,15 @@ def create_main_window(context: DesktopContext | None = None) -> Any:
     # 初始主题不触发监听器，这里按当前令牌显式设置一次标题栏配色。
     set_title_bar_dark(window, tokens.name == "dark")
     return window
+
+
+def _preload_chart_backend() -> None:
+    """预热行情图表依赖，避免首次进入行情页时集中导入导致卡顿。"""
+    try:
+        import pyqtgraph  # noqa: F401
+        from astra_trade.apps.desktop.charts import plot  # noqa: F401
+    except ImportError:
+        pass
 
 
 def _status(value: object) -> str:

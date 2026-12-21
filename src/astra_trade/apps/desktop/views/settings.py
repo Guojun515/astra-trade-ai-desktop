@@ -139,6 +139,7 @@ class SettingsPage(BasePage):
             text="正在保存设置…",
             color=context.theme.tokens.accent,
         )
+        context.theme.add_listener(self._apply_theme)
 
         # Tab 1: 常规偏好 --------------------------------------------------
         general_tab = QWidget(self.tab_stack)
@@ -346,6 +347,10 @@ class SettingsPage(BasePage):
         """切换常规偏好与运行维护页签。"""
         self.tab_stack.setCurrentIndex(0 if name == "常规偏好" else 1)
 
+    def _apply_theme(self, tokens: Any) -> None:
+        """主题切换后同步遮罩指示器主色；局部 QSS 未覆盖时也能跟随主题。"""
+        self._ui_overlay.set_color(tokens.accent)
+
     def select_tab(self, name: str) -> None:
         """对外暴露的页签切换入口，供顶栏进程状态灯点击联动。"""
         self.tabs.set_current(name, emit=True)
@@ -401,8 +406,9 @@ class SettingsPage(BasePage):
     def change_theme(self, index: int) -> None:
         """切换并应用主题；本地即时生效，持久化异步并展示 loading。
 
-        全量重刷应用样式表较慢，先弹出遮罩并渲染一帧再执行，
-        避免点击后界面短暂冻结、看起来像没有响应。
+        全量重刷应用样式表较慢，先弹出遮罩并渲染一帧再执行，避免点击后
+        界面短暂冻结；主题 QSS 先于监听器应用，切完瞬间标题栏、页面主色
+        与遮罩指示器一起切换到新主题，不出现新旧主题混用。
         """
         if self._syncing:
             return
@@ -413,31 +419,27 @@ class SettingsPage(BasePage):
         self.theme.setEnabled(False)
 
         def apply_and_persist() -> None:
-            self.context.theme.set_theme(ThemeName(name))
             app = QApplication.instance()
-            if app is not None:
-                self.context.theme.apply(app)
-            # 主题切换后让遮罩与旋转指示器立即恢复绘制，再发起异步持久化。
-            self._ui_overlay.show_overlay("正在切换主题…")
+            # 一步完成新主题 QSS、自绘控件与标题栏切换，遮罩随样式表更新为新主题。
+            self.context.theme.set_theme(ThemeName(name), app=app)
+            # 阻塞结束后主线程恢复，再显示可正常旋转的指示器与进行中文案。
+            self._ui_overlay.show_overlay("正在切换中…", spinner=True)
             self._ui_overlay.repaint()
             self.theme.setEnabled(True)
-            remaining_ms = max(
-                0,
-                _THEME_MIN_LOADING_MS
-                - int((time.monotonic() - theme_started_at) * 1000),
-            )
+            # 主题重刷会阻塞主线程，最短可见时长从重刷结束算起，
+            # 保证新主题下指示器仍有一段时间真正转动、文字提示不会一闪而过。
             self._persist_ui_settings(
                 {"theme": name},
                 f"主题已保存：{label}",
                 "主题已应用，但写入 SQLite 失败，请检查后台连接",
-                min_visible_ms=remaining_ms,
+                min_visible_ms=_THEME_MIN_LOADING_MS,
             )
 
-        self._ui_overlay.show_overlay("正在切换主题…")
-        # 强制立即重绘一帧，让遮罩与指示器先出现在重活之前。
+        # 阻塞阶段只展示静态文字，避免不转的指示器被误认为卡死。
+        self._ui_overlay.show_overlay("正在切换主题…", spinner=False)
+        # 强制立即重绘一帧，让遮罩与文字提示先出现在主题刷新之前。
         self._ui_overlay.repaint()
         QApplication.processEvents()
-        theme_started_at = time.monotonic()
         QTimer.singleShot(0, apply_and_persist)
 
     def change_depth_color(self, index: int) -> None:

@@ -1242,6 +1242,9 @@ QPushButton#SidebarSectionToggle:hover {{
 QWidget#LoadingOverlay {{
     background-color: {_overlay_rgba(tokens.surface)};
 }}
+QWidget#LoadingOverlay QWidget#LoadingSpinner {{
+    qproperty-loadingColor: {tokens.accent};
+}}
 QLabel#LoadingOverlayText {{
     color: {tokens.text};
     font-size: 12px;
