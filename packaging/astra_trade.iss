@@ -1,4 +1,4 @@
-﻿; AstraTrade AI — Inno Setup 6 安装包脚本
+; AstraTrade AI — Inno Setup 6 安装包脚本
 ;
 ; 前置条件：先执行 PyInstaller 打包，确认 dist\AstraTrade\AstraTrade.exe 存在。
 ; 编译命令（PowerShell）：
