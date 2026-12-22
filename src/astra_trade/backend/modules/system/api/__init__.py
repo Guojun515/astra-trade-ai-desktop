@@ -9,8 +9,8 @@ if TYPE_CHECKING:
     from astra_trade.backend.modules.system.api.health import (
         build_health_router as build_health_router,
     )
-    from astra_trade.backend.modules.system.api.processes import (
-        build_processes_router as build_processes_router,
+    from astra_trade.backend.modules.system.api.lifecycle import (
+        build_lifecycle_router as build_lifecycle_router,
     )
     from astra_trade.backend.modules.system.api.settings import (
         build_settings_router as build_settings_router,
@@ -24,7 +24,7 @@ if TYPE_CHECKING:
 
 _EXPORT_MODULES: dict[str, str] = {
     "build_health_router": "astra_trade.backend.modules.system.api.health",
-    "build_processes_router": "astra_trade.backend.modules.system.api.processes",
+    "build_lifecycle_router": "astra_trade.backend.modules.system.api.lifecycle",
     "build_settings_router": "astra_trade.backend.modules.system.api.settings",
     "build_system_router": "astra_trade.backend.modules.system.api.system",
     "build_status_ws_router": "astra_trade.backend.modules.system.api.websocket",
@@ -41,7 +41,7 @@ def __getattr__(name: str) -> Any:
 
 __all__ = [
     "build_health_router",
-    "build_processes_router",
+    "build_lifecycle_router",
     "build_settings_router",
     "build_status_ws_router",
     "build_system_router",

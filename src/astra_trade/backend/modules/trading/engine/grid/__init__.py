@@ -20,19 +20,23 @@ if TYPE_CHECKING:
     from astra_trade.backend.modules.trading.engine.grid.engine import (
         GridStrategyEngine as GridStrategyEngine,
     )
-    from astra_trade.backend.modules.trading.engine.grid.port import (
+    from astra_trade.backend.modules.trading.engine.grid.engine_port import (
         EngineGridPort as EngineGridPort,
     )
-    from astra_trade.backend.modules.trading.engine.grid.port import (
+    from astra_trade.backend.modules.trading.engine.grid.order_ref import (
+        GridOrderRef as GridOrderRef,
+    )
+    from astra_trade.backend.modules.trading.engine.grid.trading_port import (
         GridTradingPort as GridTradingPort,
     )
 
 _EXPORT_MODULES: dict[str, str] = {
-    "EngineGridPort": "astra_trade.backend.modules.trading.engine.grid.port",
+    "EngineGridPort": "astra_trade.backend.modules.trading.engine.grid.engine_port",
     "GridLevel": "astra_trade.backend.modules.trading.engine.grid.calculator",
+    "GridOrderRef": "astra_trade.backend.modules.trading.engine.grid.order_ref",
     "GridPlan": "astra_trade.backend.modules.trading.engine.grid.calculator",
     "GridStrategyEngine": "astra_trade.backend.modules.trading.engine.grid.engine",
-    "GridTradingPort": "astra_trade.backend.modules.trading.engine.grid.port",
+    "GridTradingPort": "astra_trade.backend.modules.trading.engine.grid.trading_port",
     "calculate_grid": "astra_trade.backend.modules.trading.engine.grid.calculator",
     "margin_requirement": "astra_trade.backend.modules.trading.engine.grid.calculator",
     "round_to_tick": "astra_trade.backend.modules.trading.engine.grid.calculator",
@@ -50,6 +54,7 @@ def __getattr__(name: str) -> Any:
 __all__ = [
     "EngineGridPort",
     "GridLevel",
+    "GridOrderRef",
     "GridPlan",
     "GridStrategyEngine",
     "GridTradingPort",

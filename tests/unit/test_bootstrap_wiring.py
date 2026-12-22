@@ -49,9 +49,12 @@ async def bootstrap(
 
 
 async def test_bootstrap_wires_in_process_dependencies(bootstrap: BackendBootstrap) -> None:
-    """单后台启动器把工具后端、事件发布器与异动触发回调全部装配在进程内。"""
-    assert bootstrap.agent_runtime._worker_tool_backend == bootstrap.worker_runtime.tool_backend_for
-    assert bootstrap.agent_runtime._intel_tool_backend is bootstrap.intel_runtime
+    """单后台启动器把交易账户服务、舆情运行时、事件发布器与异动触发回调全部装配在进程内。"""
+    assert (
+        bootstrap.agent_runtime._trading_service_provider
+        == bootstrap.worker_runtime.account_service_for
+    )
+    assert bootstrap.agent_runtime._intel_service is bootstrap.intel_runtime
     assert bootstrap.intel_runtime._detector._trigger_callback is not None
     assert bootstrap.agent_runtime._event_publisher is not None
 

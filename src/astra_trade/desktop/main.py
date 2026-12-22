@@ -57,7 +57,7 @@ def main() -> int:
     splash: AstraSplashScreen | None = None
     if not skip_splash:
         splash = AstraSplashScreen()
-        splash.set_module_status("supervisor", "loading")
+        splash.set_module_status("backend", "loading")
         splash.set_status("正在加载桌面界面…")
         splash.show()
         splash.pump(320)

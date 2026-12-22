@@ -1,6 +1,6 @@
-"""Trading Worker 侧的 Agent 工具后端实现。
+"""交易账户服务：向 Agent 提供账户绑定的行情、风控、策略与交易能力。
 
-Agent 只能通过这里访问行情、账户、策略与交易；所有交易调用最终落到
+Agent 只能通过本服务访问行情、账户、策略与交易；所有交易调用最终落到
 统一 Trading Engine 与 Risk Manager。
 """
 
@@ -134,8 +134,8 @@ def _suggest_grid_quantity(
     return max(cap, Decimal("1"))
 
 
-class WorkerToolBackend:
-    """实现 :class:`ToolBackend` 的 Worker 后端。"""
+class TradingAccountService:
+    """按账户绑定的交易服务（行情/账户/风控/策略/交易）。"""
 
     def __init__(
         self,
@@ -1323,4 +1323,4 @@ def _strategy_dict(strategy: Any) -> dict[str, Any]:
     }
 
 
-__all__ = ["WorkerToolBackend"]
+__all__ = ["TradingAccountService"]

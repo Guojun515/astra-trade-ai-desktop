@@ -5,9 +5,9 @@ from __future__ import annotations
 from dataclasses import replace
 from decimal import Decimal
 
+from astra_trade.backend.infra.ports import MarketData
 from astra_trade.backend.modules.trading.engine.direct import DirectRunResult, DirectStrategyEngine
 from astra_trade.backend.modules.trading.engine.grid import GridStrategyEngine
-from astra_trade.backend.modules.trading.engine.protocols import MarketData
 from astra_trade.backend.modules.trading.repository import StrategyRepository
 from astra_trade.backend.modules.trading.service import RiskManager
 from astra_trade.common.domain.strategy import (

@@ -6,28 +6,28 @@ import importlib
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from astra_trade.backend.modules.market.engine.indicators.atr import (
-        calculate_atr as calculate_atr,
-    )
-    from astra_trade.backend.modules.market.engine.indicators.atr import (
-        stop_distance as stop_distance,
-    )
-    from astra_trade.backend.modules.market.engine.indicators.atr import (
-        stop_loss_price as stop_loss_price,
-    )
-    from astra_trade.backend.modules.market.engine.indicators.atr import (
-        take_profit_price as take_profit_price,
-    )
     from astra_trade.backend.modules.market.engine.indicators.summary import (
         summarize_klines as summarize_klines,
     )
+    from astra_trade.common.domain.atr import (
+        calculate_atr as calculate_atr,
+    )
+    from astra_trade.common.domain.atr import (
+        stop_distance as stop_distance,
+    )
+    from astra_trade.common.domain.atr import (
+        stop_loss_price as stop_loss_price,
+    )
+    from astra_trade.common.domain.atr import (
+        take_profit_price as take_profit_price,
+    )
 
 _EXPORT_MODULES: dict[str, str] = {
-    "calculate_atr": "astra_trade.backend.modules.market.engine.indicators.atr",
-    "stop_distance": "astra_trade.backend.modules.market.engine.indicators.atr",
-    "stop_loss_price": "astra_trade.backend.modules.market.engine.indicators.atr",
+    "calculate_atr": "astra_trade.common.domain.atr",
+    "stop_distance": "astra_trade.common.domain.atr",
+    "stop_loss_price": "astra_trade.common.domain.atr",
     "summarize_klines": "astra_trade.backend.modules.market.engine.indicators.summary",
-    "take_profit_price": "astra_trade.backend.modules.market.engine.indicators.atr",
+    "take_profit_price": "astra_trade.common.domain.atr",
 }
 
 

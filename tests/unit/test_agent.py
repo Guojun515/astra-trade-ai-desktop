@@ -34,7 +34,7 @@ from astra_trade.backend.modules.llm.adapters.openai_client import OpenAIClient
 from astra_trade.backend.modules.llm.errors import LlmInvalidResponse, LlmUnavailable
 from astra_trade.backend.modules.llm.models.dto.model_response import ModelResponse
 from astra_trade.backend.modules.llm.service.router_service import LlmRouter, TaskRoute
-from astra_trade.backend.modules.trading.service.tool_backend import WorkerToolBackend
+from astra_trade.backend.modules.trading.service import TradingAccountService
 
 
 class FakeLlm:
@@ -488,9 +488,9 @@ def test_calculate_grid_tool_schema_exposes_grid_params() -> None:
 
 async def test_scope_from_status_extracts_primary_account() -> None:
     """交易服务返回的账户归属能被 Agent 正确读取。"""
-    from astra_trade.backend.modules.trading.service.tool_backend import WorkerToolBackend
+    from astra_trade.backend.modules.trading.service import TradingAccountService
 
-    backend = WorkerToolBackend(
+    backend = TradingAccountService(
         market=None,  # type: ignore[arg-type]
         trading=None,  # type: ignore[arg-type]
         strategies=None,  # type: ignore[arg-type]
@@ -862,7 +862,7 @@ async def test_worker_get_position_exposes_notional() -> None:
         async def positions(self) -> list[PositionSnapshot]:
             return [position]
 
-    backend = WorkerToolBackend.__new__(WorkerToolBackend)
+    backend = TradingAccountService.__new__(TradingAccountService)
     backend._trading = _Trading()  # type: ignore[attr-defined]
 
     items = await backend.get_position("BTC-USDT")
@@ -2214,9 +2214,9 @@ async def test_agent_runtime_allows_manual_run_when_auto_schedule_disabled(
     monkeypatch.setattr(AgentRuntime, "_publish_event", _noop_publish)
 
     runtime = AgentRuntime()
-    runtime.attach_tool_backends(
-        worker_tool_backend=_RemoteBackendStub(),
-        intel_tool_backend=_RemoteBackendStub(),
+    runtime.attach_services(
+        trading_service=_RemoteBackendStub(),
+        intel_runtime=_RemoteBackendStub(),
     )
     runtime.provider_repository = AIProviderRepository(
         session_factory, secret_box=SecretBox(generate_fernet_key())

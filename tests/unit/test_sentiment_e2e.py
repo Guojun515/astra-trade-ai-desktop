@@ -252,7 +252,7 @@ async def test_sentiment_capability_uses_injected_in_process_backend(tmp_path: P
             seen.append(symbol)
             return snapshot
 
-    capability = build_sentiment_capability(settings, backend_provider=lambda: _Backend())
+    capability = build_sentiment_capability(settings, intel_provider=lambda: _Backend())
     registry = CapabilityRegistry()
     registry.register(capability)
     sections = await registry.collect_sections(["BTC-USDT"], settings)

@@ -18,7 +18,7 @@ from astra_trade.backend.modules.system.common import (
     KEEP_DAYS_MAX,
     KEEP_DAYS_MIN,
 )
-from astra_trade.common.utils.memory import own_rss, process_rss
+from astra_trade.common.utils.memory import own_rss
 from astra_trade.common.utils.time import utc_now_ms
 
 
@@ -30,15 +30,8 @@ def build_system_router(ctx: GatewayContext, app: FastAPI) -> APIRouter:
     require_token = ctx.require_token
 
     def _memory_snapshot() -> dict[str, int | None]:
-        """采集 Supervisor 与各子进程的常驻内存（字节）。
-
-        子进程未运行时 ``pid`` 为空，对应值直接给 ``None``，
-        由界面显示为 ``--``，不参与释放量统计。
-        """
-        snapshot: dict[str, int | None] = {"supervisor": own_rss()}
-        for process in manager.snapshot().processes:
-            snapshot[process.name] = process_rss(process.pid)
-        return snapshot
+        """采集后台服务进程的常驻内存（字节）。"""
+        return {"backend": own_rss()}
 
     def _job_statuses() -> list[dict[str, Any]]:
         """读取受管后台 job 的状态快照；不含该能力的替身管理器返回空列表。"""
@@ -93,11 +86,11 @@ def build_system_router(ctx: GatewayContext, app: FastAPI) -> APIRouter:
                 database.parent / f"{database.name}-wal"
             ),
             "pid": os.getpid(),
-            # 各进程常驻内存，供设置页展示与清理前后对比。
+            # 后台服务常驻内存，供设置页展示与清理前后对比。
             "memory": _memory_snapshot(),
             # 上次内存清理时间（UTC 毫秒）持久化在 sys_config，重启后仍可回显。
             "last_cleanup_ms": await _system_service.read_last_cleanup_ms(),
-            "processes": [item.model_dump() for item in manager.snapshot().processes],
+            "backend": manager.status().model_dump(),
             "jobs": _job_statuses(),
         }
 
@@ -149,7 +142,7 @@ def build_system_router(ctx: GatewayContext, app: FastAPI) -> APIRouter:
         before = _memory_snapshot()
         cleanup_details: dict[str, Any] = {}
         # 行情残留与 TTL 缓存在交易运行时内，是内存残留的主要来源。
-        # 清理失败时仍要继续清 Supervisor 自己，因此这里吞掉异常。
+        # 清理失败时仍要继续清后台服务自身，因此这里吞掉异常。
         try:
             cleanup = ctx.worker_cleanup
             if cleanup is None:

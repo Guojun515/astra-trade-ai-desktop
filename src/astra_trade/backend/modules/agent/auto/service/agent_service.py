@@ -7,7 +7,7 @@ import json
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import suppress
 from decimal import Decimal
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import structlog
 
@@ -23,9 +23,11 @@ from astra_trade.backend.modules.agent.common import (
     _decimal_or_none,
 )
 from astra_trade.backend.modules.agent.repository import AgentRepository
-from astra_trade.backend.modules.agent.tools.adapters import ToolBackend
 from astra_trade.common.domain.agent import AgentTradeMode
 from astra_trade.common.utils.time import utc_now_ms
+
+if TYPE_CHECKING:
+    from astra_trade.backend.modules.trading.service import TradingAccountService
 
 logger = structlog.get_logger(__name__)
 
@@ -43,7 +45,7 @@ class AgentService(ContextBuilderMixin, DecisionExecutorMixin, ReverseProbeMixin
     def __init__(
         self,
         repository: AgentRepository,
-        backend: ToolBackend,
+        backend: TradingAccountService,
         workflow: WorkflowRunner,
         on_call: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
         section_collector: Callable[[list[str]], Awaitable[dict[str, object]]] | None = None,

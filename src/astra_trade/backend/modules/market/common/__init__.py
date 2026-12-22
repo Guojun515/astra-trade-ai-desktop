@@ -10,16 +10,16 @@ if TYPE_CHECKING:
     from astra_trade.backend.modules.market.common.freshness import (
         MarketFreshnessGuard as MarketFreshnessGuard,
     )
-    from astra_trade.backend.modules.market.common.periods import PERIOD_MS as PERIOD_MS
-    from astra_trade.backend.modules.market.common.periods import period_ms as period_ms
     from astra_trade.backend.modules.market.common.store import KlineStore as KlineStore
+    from astra_trade.common.domain.market import PERIOD_MS as PERIOD_MS
+    from astra_trade.common.domain.market import period_ms as period_ms
 
 _EXPORT_MODULES: dict[str, str] = {
     "KlineStore": "astra_trade.backend.modules.market.common.store",
     "MarketFreshnessGuard": "astra_trade.backend.modules.market.common.freshness",
-    "PERIOD_MS": "astra_trade.backend.modules.market.common.periods",
+    "PERIOD_MS": "astra_trade.common.domain.market",
     "TTLCache": "astra_trade.backend.modules.market.common.cache",
-    "period_ms": "astra_trade.backend.modules.market.common.periods",
+    "period_ms": "astra_trade.common.domain.market",
 }
 
 

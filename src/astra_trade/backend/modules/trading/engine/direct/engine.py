@@ -11,12 +11,12 @@ import structlog
 
 from astra_trade.backend.infra.ports import (
     AgentDecisionLookup,
+    MarketData,
     SignalStatusUpdater,
 )
 from astra_trade.backend.modules.exchange.service import LeverageConfigService
 from astra_trade.backend.modules.trading.engine.direct.planner import build_direct_plan
 from astra_trade.backend.modules.trading.engine.engine import TradingEngine
-from astra_trade.backend.modules.trading.engine.protocols import MarketData
 from astra_trade.backend.modules.trading.repository import StrategyRepository
 from astra_trade.backend.modules.trading.service import RiskManager
 from astra_trade.common.domain.risk import ProtectionStatus

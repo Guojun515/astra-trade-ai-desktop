@@ -1,64 +1,29 @@
-"""Intel Worker 提供的只读舆情 MCP 工具注册器。"""
+"""Intel 模块提供的只读舆情工具注册器。"""
 
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any
 
 from astra_trade.backend.modules.agent.tools.common import ToolDefinition, ToolRegistry
 
-
-class IntelToolBackend(Protocol):
-    """Intel 工具后端协议。"""
-
-    async def get_sentiment_snapshot(self, symbol: str) -> dict[str, Any]:
-        """获取指定币种的聚合舆情快照。"""
-        ...
-
-    async def get_sentiment_history(self, symbol: str, metric: str, window: str) -> dict[str, Any]:
-        """获取情绪指标时间序列。"""
-        ...
-
-    async def get_news(
-        self,
-        *,
-        symbol: str | None = None,
-        since_hours: int = 6,
-        min_importance: int = 0,
-        lang: str | None = None,
-        limit: int = 20,
-    ) -> dict[str, Any]:
-        """查询轻量新闻摘要列表。"""
-        ...
-
-    async def get_news_detail(self, item_id: str) -> dict[str, Any]:
-        """按 ID 读取新闻详情（含 3 天内完整原文）。"""
-        ...
-
-    async def search_news(
-        self,
-        query: str,
-        *,
-        since_hours: int = 6,
-        limit: int = 10,
-    ) -> dict[str, Any]:
-        """按需调用实时外部搜索（受免费额度月度预算限制）。"""
-        ...
+if TYPE_CHECKING:
+    from astra_trade.backend.modules.intel.service import IntelRuntime
 
 
-def build_intel_tool_registry(backend: IntelToolBackend) -> ToolRegistry:
-    """注册 Intel Worker 对外暴露的全部只读舆情工具。"""
+def build_intel_tool_registry(intel: IntelRuntime) -> ToolRegistry:
+    """注册 Intel 对外暴露的全部只读舆情工具。"""
     registry = ToolRegistry()
 
     async def get_sentiment_snapshot(args: Mapping[str, Any]) -> dict[str, Any]:
         symbol = str(args.get("symbol") or "BTC-USDT").strip().upper()
-        return await backend.get_sentiment_snapshot(symbol)
+        return await intel.get_sentiment_snapshot(symbol)
 
     async def get_sentiment_history(args: Mapping[str, Any]) -> dict[str, Any]:
         symbol = str(args.get("symbol") or "MARKET").strip().upper()
         metric = str(args.get("metric") or "fng")
         window = str(args.get("window") or "7d")
-        return await backend.get_sentiment_history(symbol, metric, window)
+        return await intel.get_sentiment_history(symbol, metric, window)
 
     async def get_news(args: Mapping[str, Any]) -> dict[str, Any]:
         symbol = str(args["symbol"]).strip().upper() if args.get("symbol") else None
@@ -66,7 +31,7 @@ def build_intel_tool_registry(backend: IntelToolBackend) -> ToolRegistry:
         min_importance = max(0, min(int(args.get("min_importance") or 0), 5))
         lang = str(args["lang"]) if args.get("lang") else None
         limit = max(1, min(int(args.get("limit") or 20), 20))
-        return await backend.get_news(
+        return await intel.get_news(
             symbol=symbol,
             since_hours=since_hours,
             min_importance=min_importance,
@@ -78,7 +43,7 @@ def build_intel_tool_registry(backend: IntelToolBackend) -> ToolRegistry:
         item_id = str(args.get("item_id") or "").strip()
         if not item_id:
             return {"error": "缺少 item_id"}
-        return await backend.get_news_detail(item_id)
+        return await intel.get_news_detail(item_id)
 
     async def search_news(args: Mapping[str, Any]) -> dict[str, Any]:
         query = str(args.get("query") or "").strip()
@@ -86,7 +51,7 @@ def build_intel_tool_registry(backend: IntelToolBackend) -> ToolRegistry:
             return {"error": "缺少搜索关键词 query"}
         since_hours = max(1, min(int(args.get("since_hours") or 6), 168))
         limit = max(1, min(int(args.get("limit") or 10), 10))
-        return await backend.search_news(query, since_hours=since_hours, limit=limit)
+        return await intel.search_news(query, since_hours=since_hours, limit=limit)
 
     registry.register(
         ToolDefinition(
@@ -163,4 +128,4 @@ def build_intel_tool_registry(backend: IntelToolBackend) -> ToolRegistry:
     return registry
 
 
-__all__ = ["IntelToolBackend", "build_intel_tool_registry"]
+__all__ = ["build_intel_tool_registry"]

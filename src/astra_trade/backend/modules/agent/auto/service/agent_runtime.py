@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import structlog
 
@@ -35,7 +35,6 @@ from astra_trade.backend.modules.agent.repository import (
     SignalRepository,
 )
 from astra_trade.backend.modules.agent.tools import build_tool_registry
-from astra_trade.backend.modules.agent.tools.adapters import ToolBackend
 from astra_trade.backend.modules.agent.tools.common import ToolRegistry
 from astra_trade.backend.modules.agent.tools.service import ToolService, ToolSourceService
 from astra_trade.backend.modules.llm.adapters import (
@@ -56,6 +55,9 @@ from astra_trade.common.config import Settings, get_settings
 from astra_trade.common.domain.agent import AgentRuntimeConfig, AgentTradeMode
 from astra_trade.common.utils.time import utc_now_ms
 
+if TYPE_CHECKING:
+    from astra_trade.backend.modules.trading.service import TradingAccountService
+
 logger = structlog.get_logger(__name__)
 
 
@@ -72,8 +74,8 @@ class AgentRuntime:
         session_factory = get_sessionmaker()
         self._session_factory = session_factory
         self._managed_loops = managed_loops
-        self._worker_tool_backend: Any = None
-        self._intel_tool_backend: Any | None = None
+        self._trading_service_provider: Any = None
+        self._intel_service: Any | None = None
         self._event_publisher: Callable[[dict[str, Any]], Awaitable[None]] | None = None
         self.settings = settings or get_settings()
         self.repository = AgentRepository(session_factory)
@@ -100,7 +102,7 @@ class AgentRuntime:
         self.uses_langgraph = False
         # 当前循环指向的交易所/账户，用于决策与模型调用留档。
         self._account_scope: dict[str, Any] = {}
-        self._backend: ToolBackend | None = None
+        self._backend: TradingAccountService | None = None
         self.tool_service: ToolService | None = None
         self.tool_source_service = ToolSourceService(self.tool_descriptors)
         self.scanner: SetupScanner | None = None
@@ -111,7 +113,7 @@ class AgentRuntime:
         self.capabilities.register(
             build_sentiment_capability(
                 self.settings,
-                backend_provider=lambda: self._intel_tool_backend,
+                intel_provider=lambda: self._intel_service,
             )
         )
         self.request_queue = AnalysisRequestQueue()
@@ -123,32 +125,32 @@ class AgentRuntime:
         """注入实时事件发布回调（由单后台启动器连接到行情总线）。"""
         self._event_publisher = publisher
 
-    def attach_tool_backends(
+    def attach_services(
         self,
         *,
-        worker_tool_backend: Any = None,
-        intel_tool_backend: Any | None = None,
+        trading_service: Any = None,
+        intel_runtime: Any | None = None,
     ) -> None:
-        """注入进程内工具后端服务对象。
+        """注入进程内交易账户服务与舆情运行时。
 
-        ``worker_tool_backend`` 也可传入返回当前后端对象的无参工厂，
-        以便在交易运行时重载账户后仍指向最新的主账户运行时。
+        ``trading_service`` 可传入返回当前主账户服务的无参工厂，
+        以便运行重载账户后仍指向最新的服务对象。
         """
-        self._worker_tool_backend = worker_tool_backend
-        self._intel_tool_backend = intel_tool_backend
+        self._trading_service_provider = trading_service
+        self._intel_service = intel_runtime
 
     def build_tool_registry(self) -> ToolRegistry:
         """构建 Agent 内置工具注册表（行情 / 交易 / 舆情）。
 
         Returns:
-            含全部已注入后端工具的注册表。
+            含全部已注入服务的工具注册表。
         """
-        worker_backend = self._worker_tool_backend
-        backend = worker_backend() if callable(worker_backend) else worker_backend
+        provider = self._trading_service_provider
+        service = provider() if callable(provider) else provider
         return build_tool_registry(
-            backend,
+            service,
             trade_mode=self.agent_config.trade_mode,
-            intel_backend=self._intel_tool_backend,
+            intel_runtime=self._intel_service,
         )
 
     def tool_descriptors(self) -> list[dict[str, Any]]:
@@ -321,24 +323,24 @@ class AgentRuntime:
         assert self.router is not None  # 上面已赋值，帮助类型检查器缩窄
         self.default_model = default_model
 
-        if self._worker_tool_backend is not None:
-            factory = self._worker_tool_backend
-            backend: ToolBackend = factory() if callable(factory) else factory
+        if self._trading_service_provider is not None:
+            factory = self._trading_service_provider
+            service: TradingAccountService = factory() if callable(factory) else factory
         else:
-            # 单后台模式下工具后端由 bootstrap 注入进程内服务对象；
-            # 缺失说明装配不完整，直接失败而不是回退到跨进程 HTTP 协议。
-            raise RuntimeError("未注入交易工具后端，无法启动 Agent 工具层")
-        self._backend = backend
+            # 单后台模式下交易服务由 bootstrap 注入进程内对象；
+            # 缺失说明装配不完整，直接失败。
+            raise RuntimeError("未注入交易服务，无法启动 Agent")
+        self._backend = service
         if not self.settings.intel_enabled:
-            intel_backend = None
-        elif self._intel_tool_backend is not None:
-            intel_backend = self._intel_tool_backend
+            intel_runtime = None
+        elif self._intel_service is not None:
+            intel_runtime = self._intel_service
         else:
-            raise RuntimeError("未注入舆情工具后端，无法启动 Agent 工具层")
+            raise RuntimeError("未注入舆情运行时，无法启动 Agent 工具层")
         registry = build_tool_registry(
-            backend,
+            service,
             trade_mode=config.trade_mode,
-            intel_backend=intel_backend,
+            intel_runtime=intel_runtime,
         )
         self._tool_registry = registry
         self.tool_service = ToolService(registry)
@@ -351,8 +353,8 @@ class AgentRuntime:
         )
         self.enabled = bool(config.enabled)
         self.uses_langgraph = workflow.uses_langgraph
-        self.scanner = SetupScanner(backend, self.signal_repository)
-        outcome_tracker = OutcomeTracker(self.signal_repository, backend)
+        self.scanner = SetupScanner(service, self.signal_repository)
+        outcome_tracker = OutcomeTracker(self.signal_repository, service)
         self.bar_scheduler = BarCloseScheduler(
             scanner=self.scanner,
             signal_repository=self.signal_repository,
@@ -365,7 +367,7 @@ class AgentRuntime:
         # 无论自动调度是否开启，只要模型可用即构造 service，以支持手动「立即分析」。
         self.service = AgentService(
             self.repository,
-            backend,
+            service,
             workflow,
             on_call=self._on_cycle,
             section_collector=lambda syms: self.capabilities.collect_sections(syms, self.settings),

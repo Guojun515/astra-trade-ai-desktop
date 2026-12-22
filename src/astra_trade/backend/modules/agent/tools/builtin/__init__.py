@@ -10,9 +10,6 @@ if TYPE_CHECKING:
         build_tool_registry as build_tool_registry,
     )
     from astra_trade.backend.modules.agent.tools.builtin.intel import (
-        IntelToolBackend as IntelToolBackend,
-    )
-    from astra_trade.backend.modules.agent.tools.builtin.intel import (
         build_intel_tool_registry as build_intel_tool_registry,
     )
     from astra_trade.backend.modules.agent.tools.builtin.market import (
@@ -23,7 +20,6 @@ if TYPE_CHECKING:
     )
 
 _EXPORT_MODULES: dict[str, str] = {
-    "IntelToolBackend": "astra_trade.backend.modules.agent.tools.builtin.intel",
     "build_intel_tool_registry": "astra_trade.backend.modules.agent.tools.builtin.intel",
     "build_market_tools": "astra_trade.backend.modules.agent.tools.builtin.market",
     "build_tool_registry": "astra_trade.backend.modules.agent.tools.builtin.builder",
@@ -40,7 +36,6 @@ def __getattr__(name: str) -> Any:
 
 
 __all__ = [
-    "IntelToolBackend",
     "build_intel_tool_registry",
     "build_market_tools",
     "build_tool_registry",

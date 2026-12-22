@@ -73,7 +73,7 @@ def _is_pid_running_windows(pid: int) -> bool:
         kernel32.CloseHandle(handle)
 
 
-class SupervisorInstance:
+class BackendInstance:
     """后台进程单实例锁（基于 PID 文件）。"""
 
     def __init__(self, pid_file: Path) -> None:
@@ -156,7 +156,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--host", default=None, help="监听地址，默认取配置")
     parser.add_argument("--port", type=int, default=None, help="监听端口，默认取配置")
     parser.add_argument(
-        "--no-processes",
+        "--no-runtime",
         action="store_true",
         help="只启动 API，不启动后台模块运行时（调试用）",
     )
@@ -187,23 +187,23 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     # ---------- 单实例保护 ----------
-    instance = SupervisorInstance(settings.pid_path)
+    instance = BackendInstance(settings.pid_path)
     if not instance.acquire():
         log.error(
-            "supervisor.already_running",
+            "backend.already_running",
             pid=instance.pid,
-            message="已有 Supervisor 实例在运行",
+            message="已有后台服务实例在运行",
         )
         return 1
 
-    # 直接启动 Supervisor 时也确保迁移完成；Launcher 启动时已提前执行。
+    # 直接启动后台服务时也确保迁移完成；Launcher 启动时已提前执行。
     try:
         from astra_trade.backend.infra.db import upgrade
 
         upgrade()
     except Exception as exc:
         instance.release()
-        log.error("supervisor.migration_failed", error=str(exc))
+        log.error("backend.migration_failed", error=str(exc))
         return 1
 
     # ---------- 令牌与单进程运行时 ----------
@@ -212,13 +212,13 @@ def main(argv: list[str] | None = None) -> int:
     app = create_app(
         manager,
         token,
-        start_processes=not args.no_processes,
+        start_runtime=not args.no_runtime,
         bootstrap=manager,
     )
 
     try:
         log.info(
-            "supervisor.start",
+            "backend.start",
             app=settings.app_name,
             environment=settings.environment,
             version=__version__,
@@ -226,7 +226,7 @@ def main(argv: list[str] | None = None) -> int:
             port=settings.api_port,
             pid=instance.pid,
         )
-        # Uvicorn 负责 HTTP/WebSocket 服务；lifespan 负责子进程启停。
+        # Uvicorn 负责 HTTP/WebSocket 服务；lifespan 负责模块运行时启停。
         # ``log_config=None`` 让它沿用到 configure_logging 的 root handlers，
         # 这样开发环境能看到实时输出，文件日志也保留 uvicorn 的启动/访问记录。
         uvicorn.run(
@@ -242,7 +242,7 @@ def main(argv: list[str] | None = None) -> int:
         # 无论正常退出还是异常，都释放 PID 锁与令牌文件。
         instance.release()
         delete_token(settings.token_path)
-        log.info("supervisor.stop", pid=instance.pid)
+        log.info("backend.stop", pid=instance.pid)
 
     return 0
 

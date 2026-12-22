@@ -51,7 +51,7 @@ from astra_trade.backend.modules.market.api import (
 )
 from astra_trade.backend.modules.system.api import (
     build_health_router,
-    build_processes_router,
+    build_lifecycle_router,
     build_settings_router,
     build_status_ws_router,
     build_system_router,
@@ -83,7 +83,7 @@ async def _prune_market_history(cutoff_ms: int) -> int:
 def create_app(
     manager: BackendBootstrap,
     token: str,
-    start_processes: bool = True,
+    start_runtime: bool = True,
     *,
     bootstrap: BackendBootstrap | None = None,
     worker_runtime: Any | None = None,
@@ -96,7 +96,7 @@ def create_app(
     Args:
         manager: 运行时管理器（生产为单进程 ``BackendBootstrap``，测试可注入替身）。
         token: 内部访问令牌。
-        start_processes: 应用启动时是否自动启动后台运行时（测试时可关闭）。
+        start_runtime: 应用启动时是否自动启动后台运行时（测试时可关闭）。
         bootstrap: 单进程启动器；传入时复用其中的运行时与行情转发器。
         worker_runtime: 交易运行时；省略时取启动器提供的实例。
         agent_runtime: Agent 运行时；省略时取启动器提供的实例。
@@ -159,7 +159,7 @@ def create_app(
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         """管理应用启动与关闭时的后台运行时生命周期。"""
-        if start_processes:
+        if start_runtime:
             await manager.start_all()
             if market_relay is not None:
                 market_relay.start()
@@ -193,7 +193,7 @@ def create_app(
     # 路由按模块汇总挂载；模块内顺序保持与原网关一致，避免静态路径被参数路由抢先匹配。
     for builder in (
         build_health_router,
-        build_processes_router,
+        build_lifecycle_router,
         build_system_router,
         build_settings_router,
         build_status_ws_router,

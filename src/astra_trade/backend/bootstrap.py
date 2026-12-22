@@ -10,9 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import os
-from collections import deque
 from collections.abc import Awaitable, Callable
-from pathlib import Path
 from typing import Any
 
 import structlog
@@ -20,7 +18,7 @@ import structlog
 from astra_trade import __version__
 from astra_trade.backend.jobs import JobManager
 from astra_trade.common.config import Settings
-from astra_trade.common.contracts import ProcessStatusDTO, SupervisorStatusDTO
+from astra_trade.common.contracts import BackendStatusDTO, RuntimeStatusDTO
 from astra_trade.common.utils.time import utc_now_ms
 
 logger = structlog.get_logger(__name__)
@@ -38,15 +36,6 @@ INTEL_AGGREGATE_JOB_NAME = "intel.aggregate"
 INTEL_RETENTION_JOB_NAME = "intel.retention"
 
 
-def _tail_lines(path: Path, lines: int) -> str:
-    """读取文件最后 N 行；文件不存在时返回空串。"""
-    if not path.exists():
-        return ""
-    with path.open("r", encoding="utf-8", errors="replace") as handle:
-        # deque(maxlen) 只保留最后 N 行，避免读取整个大文件。
-        return "".join(deque(handle, maxlen=max(lines, 1)))
-
-
 class BackendBootstrap:
     """单一后台进程内的运行时与行情总线生命周期管理。
 
@@ -55,7 +44,6 @@ class BackendBootstrap:
     """
 
     _RUNTIME_NAMES = ("worker", "agent", "intel")
-    _ALL_NAMES: frozenset[str] = frozenset({"supervisor", "backend", "worker", "agent", "intel"})
 
     def __init__(
         self,
@@ -95,9 +83,9 @@ class BackendBootstrap:
             trigger_callback=self.agent_runtime.submit_external_trigger,
             managed_loops=True,
         )
-        self.agent_runtime.attach_tool_backends(
-            worker_tool_backend=self.worker_runtime.tool_backend_for,
-            intel_tool_backend=self.intel_runtime if settings.intel_enabled else None,
+        self.agent_runtime.attach_services(
+            trading_service=self.worker_runtime.account_service_for,
+            intel_runtime=self.intel_runtime if settings.intel_enabled else None,
         )
         self.agent_runtime.attach_event_publisher(self._publish_agent_event)
         self.market_relay = InProcessMarketRelay(
@@ -169,21 +157,15 @@ class BackendBootstrap:
         """设置状态变化监听器。"""
         self._listener = listener
 
-    def _runtime_for(self, name: str) -> Any:
-        """按名称取运行时；未知名称抛出 KeyError。"""
-        if name not in self._ALL_NAMES:
-            raise KeyError(f"未知进程: {name}")
-        return {
-            "worker": self.worker_runtime,
-            "agent": self.agent_runtime,
-            "intel": self.intel_runtime,
-        }.get(name)
-
     async def _start_runtime_locked(self, name: str) -> None:
         """在生命周期锁内启动单个模块运行时（失败记录为 error 而不抛出）。"""
         if name in self._started or self._states.get(name) in {"running", "starting"}:
             return
-        runtime = self._runtime_for(name)
+        runtime: Any = {
+            "worker": self.worker_runtime,
+            "agent": self.agent_runtime,
+            "intel": self.intel_runtime,
+        }.get(name)
         if runtime is None:
             return
         self._states[name] = "starting"
@@ -204,7 +186,11 @@ class BackendBootstrap:
         state = self._states.get(name, "stopped")
         if state in {"stopped", "disabled"} and name not in self._started:
             return
-        runtime = self._runtime_for(name)
+        runtime: Any = {
+            "worker": self.worker_runtime,
+            "agent": self.agent_runtime,
+            "intel": self.intel_runtime,
+        }.get(name)
         if runtime is not None:
             self._states[name] = "stopping"
             try:
@@ -232,7 +218,7 @@ class BackendBootstrap:
                     continue
                 await self._start_runtime_locked(name)
             self.jobs.start_all()
-            await self._emit("supervisor")
+            await self._publish_status()
 
     async def stop_all(self) -> None:
         """按逆序停止全部进程内模块运行时。"""
@@ -241,39 +227,12 @@ class BackendBootstrap:
             for name in reversed(self._RUNTIME_NAMES):
                 await self._stop_runtime_locked(name)
             self._started_at_ms = None
-            await self._emit("supervisor")
+            await self._publish_status()
 
-    async def start(self, name: str) -> None:
-        """启动指定服务；``supervisor/backend`` 等价于启动全部运行时。"""
-        if name in {"supervisor", "backend"}:
-            await self.start_all()
-            return
-        self._runtime_for(name)
-        async with self._lifecycle_lock:
-            await self._start_runtime_locked(name)
-            await self._emit(name)
-
-    async def stop(self, name: str) -> None:
-        """停止指定服务；``supervisor/backend`` 等价于停止全部运行时。"""
-        if name in {"supervisor", "backend"}:
-            await self.stop_all()
-            return
-        self._runtime_for(name)
-        async with self._lifecycle_lock:
-            await self._stop_runtime_locked(name)
-            await self._emit(name)
-
-    async def restart(self, name: str) -> None:
-        """重启指定服务；``supervisor/backend`` 等价于重启全部运行时。"""
-        if name in {"supervisor", "backend"}:
-            await self.stop_all()
-            await self.start_all()
-            return
-        self._runtime_for(name)
-        async with self._lifecycle_lock:
-            await self._stop_runtime_locked(name)
-            await self._start_runtime_locked(name)
-            await self._emit(name)
+    async def restart_all(self) -> None:
+        """按逆序停止后重新启动全部运行时与受管 job。"""
+        await self.stop_all()
+        await self.start_all()
 
     def _backend_state(self) -> str:
         """聚合进程内运行时状态，生成单一后台服务状态。"""
@@ -287,56 +246,30 @@ class BackendBootstrap:
             return "starting"
         return "stopped"
 
-    def _backend_status(self) -> ProcessStatusDTO:
-        """构造单一后台服务状态 DTO。"""
-        state = self._backend_state()
+    def status(self) -> BackendStatusDTO:
+        """获取后台服务及其模块运行时状态快照。"""
         errors = "; ".join(
             f"{name}: {error}" for name, error in sorted(self._errors.items()) if error
         )
-        return ProcessStatusDTO(
-            name="supervisor",
-            role="backend",
-            pid=os.getpid() if state in {"healthy", "starting", "error"} else None,
-            state=state,
-            restarts=0,
-            health_port=self._settings.api_port,
-            started_at_ms=self._started_at_ms,
-            last_exit_code=None,
-            last_error=errors or None,
+        runtimes = tuple(
+            RuntimeStatusDTO(
+                name=name,
+                state=self._states.get(name, "stopped"),
+                started_at_ms=(
+                    self._started_at_ms if self._states.get(name) == "running" else None
+                ),
+                last_error=self._errors.get(name),
+            )
+            for name in self._RUNTIME_NAMES
         )
-
-    def snapshot(self) -> SupervisorStatusDTO:
-        """获取单后台进程状态快照（仅包含一个后台服务条目）。"""
-        return SupervisorStatusDTO(
-            supervisor_pid=os.getpid(),
+        return BackendStatusDTO(
+            pid=os.getpid(),
             version=__version__,
-            processes=(self._backend_status(),),
+            state=self._backend_state(),
+            started_at_ms=self._started_at_ms,
+            last_error=errors or None,
+            runtimes=runtimes,
         )
-
-    def get_status(self, name: str) -> ProcessStatusDTO:
-        """获取服务状态；后台整体使用 ``supervisor/backend``。"""
-        if name in {"supervisor", "backend"}:
-            return self._backend_status()
-        if name not in self._RUNTIME_NAMES:
-            raise KeyError(f"未知进程: {name}")
-        state = self._states.get(name, "stopped")
-        return ProcessStatusDTO(
-            name=name,
-            role=name,
-            pid=os.getpid() if state in {"running", "starting", "error"} else None,
-            state=state,
-            restarts=0,
-            health_port=self._settings.api_port,
-            started_at_ms=self._started_at_ms if state == "running" else None,
-            last_exit_code=None,
-            last_error=self._errors.get(name),
-        )
-
-    def tail_log(self, name: str, lines: int = 200) -> str:
-        """读取后台统一日志尾部。"""
-        if name not in self._ALL_NAMES:
-            raise KeyError(f"未知进程: {name}")
-        return _tail_lines(self._settings.logs_dir / "astra_trade.log", lines)
 
     def register_job(
         self,
@@ -381,15 +314,15 @@ class BackendBootstrap:
         if relay is not None:
             await relay.stop()
 
-    async def _emit(self, name: str) -> None:
-        """向监听器广播状态变化事件。"""
+    async def _publish_status(self) -> None:
+        """向监听器广播后台状态变化事件。"""
         if self._listener is None:
             return
         event = {
-            "type": "process",
-            "process": self.get_status(name).model_dump(),
+            "type": "backend_status",
+            "status": self.status().model_dump(),
         }
         try:
             await self._listener(event)
         except Exception:
-            logger.exception("backend.emit_failed", process=name)
+            logger.exception("backend.emit_failed")

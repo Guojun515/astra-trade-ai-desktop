@@ -6,13 +6,11 @@ import importlib
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from astra_trade.backend.modules.agent.tools.adapters.base import ToolBackend as ToolBackend
     from astra_trade.backend.modules.agent.tools.adapters.base import (
         ToolSourceAdapter as ToolSourceAdapter,
     )
 
 _EXPORT_MODULES: dict[str, str] = {
-    "ToolBackend": "astra_trade.backend.modules.agent.tools.adapters.base",
     "ToolSourceAdapter": "astra_trade.backend.modules.agent.tools.adapters.base",
 }
 
@@ -26,6 +24,5 @@ def __getattr__(name: str) -> Any:
 
 
 __all__ = [
-    "ToolBackend",
     "ToolSourceAdapter",
 ]

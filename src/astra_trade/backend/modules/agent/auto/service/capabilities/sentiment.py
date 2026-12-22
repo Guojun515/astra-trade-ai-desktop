@@ -36,25 +36,25 @@ def _compact_event(ev: dict[str, Any], now_ms: int) -> dict[str, Any]:
 def build_sentiment_capability(
     settings: Settings,
     *,
-    backend_provider: Callable[[], Any | None] | None = None,
+    intel_provider: Callable[[], Any | None] | None = None,
 ) -> Capability:
     """构建舆情能力模块，启用 ``intel_enabled`` 时向 Agent 注入上下文与任务定义。
 
     Args:
         settings: 全局配置，用于判定能力是否启用。
-        backend_provider: 返回进程内舆情工具后端的回调；由 AgentRuntime 注入。
+        intel_provider: 返回舆情运行时的回调；由 AgentRuntime 注入。
     """
 
     async def fetch_sentiment_context(symbols: list[str]) -> dict[str, Any] | None:
         if not symbols:
             return None
-        backend = backend_provider() if backend_provider is not None else None
-        if backend is None:
-            raise RuntimeError("未注入舆情工具后端")
+        intel = intel_provider() if intel_provider is not None else None
+        if intel is None:
+            raise RuntimeError("未注入舆情服务")
         now_ms = utc_now_ms()
         compact: dict[str, Any] = {}
         for sym in symbols:
-            snap = await backend.get_sentiment_snapshot(sym)
+            snap = await intel.get_sentiment_snapshot(sym)
             if not isinstance(snap, dict):
                 continue
             comp = snap.get("components") or {}

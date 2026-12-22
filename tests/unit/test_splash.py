@@ -27,12 +27,12 @@ def test_splash_geometry_and_module_status() -> None:
     assert splash.findChildren(QLabel) == []
     assert splash._version.startswith("v")
 
-    splash.set_module_status("supervisor", "ready")
+    splash.set_module_status("backend", "ready")
     splash.set_module_status("agent", "ready")
     splash.set_module_status("worker", "loading")
     app.processEvents()
     assert splash.module_states == {
-        "supervisor": "ready",
+        "backend": "ready",
         "agent": "ready",
         "worker": "loading",
     }
@@ -51,10 +51,10 @@ def test_splash_legacy_status_and_finish_callback() -> None:
     loading = StartupLoading()
     loading.show()
     loading.set_status("正在启动后台服务…")
-    assert loading.module_states["supervisor"] == "loading"
+    assert loading.module_states["backend"] == "loading"
     loading.set_status("正在等待 Agent / Trading Worker 就绪…")
     assert loading.module_states == {
-        "supervisor": "ready",
+        "backend": "ready",
         "agent": "ready",
         "worker": "loading",
     }

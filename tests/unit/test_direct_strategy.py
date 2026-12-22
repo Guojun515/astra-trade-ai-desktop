@@ -15,16 +15,16 @@ from astra_trade.backend.modules.market.common.in_memory import InMemoryMarketDa
 from astra_trade.backend.modules.trading.engine.direct.engine import DirectStrategyEngine
 from astra_trade.backend.modules.trading.engine.dispatcher import StrategyEngine
 from astra_trade.backend.modules.trading.engine.engine import TradingEngine
+from astra_trade.backend.modules.trading.engine.grid import EngineGridPort
 from astra_trade.backend.modules.trading.engine.grid.engine import GridStrategyEngine
-from astra_trade.backend.modules.trading.engine.grid.port import EngineGridPort
 from astra_trade.backend.modules.trading.repository.risk_repository import RiskRepository
 from astra_trade.backend.modules.trading.repository.strategy_repository import StrategyRepository
 from astra_trade.backend.modules.trading.repository.trading_repository import TradingRepository
+from astra_trade.backend.modules.trading.service import TradingAccountService
 from astra_trade.backend.modules.trading.service.account_service import AccountManager
 from astra_trade.backend.modules.trading.service.order_service import OrderManager
 from astra_trade.backend.modules.trading.service.position_service import PositionManager
 from astra_trade.backend.modules.trading.service.risk_service import RiskManager
-from astra_trade.backend.modules.trading.service.tool_backend import WorkerToolBackend
 from astra_trade.common.domain.risk import RiskConfig, RiskRecordType, TakeProfitMode
 from astra_trade.common.domain.strategy import (
     DirectConfig,
@@ -391,7 +391,7 @@ async def test_worker_create_strategy_keeps_account_scope(
     direct = DirectStrategyEngine(strategies, trading, risk, market)
     grid = GridStrategyEngine(strategies, EngineGridPort(trading), risk, market)
     dispatcher = StrategyEngine(strategies, direct, grid, risk, market)
-    backend = WorkerToolBackend(
+    backend = TradingAccountService(
         market=market,
         trading=trading,
         strategies=dispatcher,
@@ -431,7 +431,7 @@ async def test_worker_preflight_reports_margin_limits(
     direct = DirectStrategyEngine(strategies, trading, risk, market)
     grid = GridStrategyEngine(strategies, EngineGridPort(trading), risk, market)
     dispatcher = StrategyEngine(strategies, direct, grid, risk, market)
-    backend = WorkerToolBackend(
+    backend = TradingAccountService(
         market=market,
         trading=trading,
         strategies=dispatcher,
@@ -580,7 +580,7 @@ async def test_worker_create_strategy_budget_follows_risk_limit(
     direct = DirectStrategyEngine(strategies, trading, risk, market)
     grid = GridStrategyEngine(strategies, EngineGridPort(trading), risk, market)
     dispatcher = StrategyEngine(strategies, direct, grid, risk, market)
-    backend = WorkerToolBackend(
+    backend = TradingAccountService(
         market=market,
         trading=trading,
         strategies=dispatcher,
@@ -612,12 +612,12 @@ def _worker_backend(
     trading: TradingEngine,
     strategies: StrategyRepository,
     trading_repo: TradingRepository,
-) -> WorkerToolBackend:
-    """构造只读工具测试用的 Worker 后端。"""
+) -> TradingAccountService:
+    """构造只读工具测试用的交易账户服务。"""
     direct = DirectStrategyEngine(strategies, trading, risk, market)
     grid = GridStrategyEngine(strategies, EngineGridPort(trading), risk, market)
     dispatcher = StrategyEngine(strategies, direct, grid, risk, market)
-    return WorkerToolBackend(
+    return TradingAccountService(
         market=market,
         trading=trading,
         strategies=dispatcher,
@@ -979,7 +979,7 @@ async def test_worker_edit_strategy_updates_direct_parameters(
     # 杠杆由账户-合约配置统一维护，策略编辑不再接受请求里的杠杆值。
     leverage = LeverageRepository(session_factory, account_id=1)
     await leverage.save([{"symbol": "BTC-USDT", "lever_rate": 4}])
-    backend = WorkerToolBackend(
+    backend = TradingAccountService(
         market=market,
         trading=trading,
         strategies=dispatcher,
@@ -1038,7 +1038,7 @@ async def test_worker_edit_strategy_updates_grid_parameters(
     direct = DirectStrategyEngine(strategies, trading, risk, market)
     grid = GridStrategyEngine(strategies, EngineGridPort(trading), risk, market)
     dispatcher = StrategyEngine(strategies, direct, grid, risk, market)
-    backend = WorkerToolBackend(
+    backend = TradingAccountService(
         market=market,
         trading=trading,
         strategies=dispatcher,
@@ -1117,7 +1117,7 @@ async def test_worker_edit_strategy_rejects_active_statuses(
     direct = DirectStrategyEngine(strategies, trading, risk, market)
     grid = GridStrategyEngine(strategies, EngineGridPort(trading), risk, market)
     dispatcher = StrategyEngine(strategies, direct, grid, risk, market)
-    backend = WorkerToolBackend(
+    backend = TradingAccountService(
         market=market,
         trading=trading,
         strategies=dispatcher,
@@ -1155,7 +1155,7 @@ async def test_worker_edit_strategy_rejects_open_position(
     direct = DirectStrategyEngine(strategies, trading, risk, market)
     grid = GridStrategyEngine(strategies, EngineGridPort(trading), risk, market)
     dispatcher = StrategyEngine(strategies, direct, grid, risk, market)
-    backend = WorkerToolBackend(
+    backend = TradingAccountService(
         market=market,
         trading=trading,
         strategies=dispatcher,

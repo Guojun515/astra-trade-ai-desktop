@@ -23,7 +23,7 @@ def build_status_ws_router(ctx: GatewayContext, app: FastAPI) -> APIRouter:
         token: str | None = None,
         request_id: str | None = None,
     ) -> None:
-        """推送 Supervisor 状态变化。"""
+        """推送后台服务状态变化。"""
         if not token or not secrets.compare_digest(token, expected_token):
             # 令牌不匹配时直接关闭连接。
             await websocket.close(code=4401)
@@ -37,7 +37,7 @@ def build_status_ws_router(ctx: GatewayContext, app: FastAPI) -> APIRouter:
                 {
                     "type": "snapshot",
                     "request_id": request_id or new_request_id(),
-                    "status": manager.snapshot().model_dump(),
+                    "status": manager.status().model_dump(),
                 }
             )
             while True:

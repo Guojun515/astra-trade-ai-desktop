@@ -75,7 +75,7 @@ def build_trading_router(ctx: GatewayContext, app: FastAPI) -> APIRouter:
 
         keys = ("account", "pnl", "positions", "strategies", "events", "risk", "worker", "agent")
         payload = dict(await asyncio.gather(*(fetch(key) for key in keys)))
-        payload["supervisor"] = manager.snapshot().model_dump()
+        payload["backend"] = manager.status().model_dump()
         return payload
 
     @router.get("/api/account", dependencies=[Depends(require_token)])

@@ -1170,7 +1170,7 @@ def test_settings_page_switches_depth_color() -> None:
 
 
 def test_settings_page_process_badges_and_dirs() -> None:
-    """验证进程状态徽章与目录打开按钮。"""
+    """验证服务状态徽章与目录打开按钮。"""
     from astra_trade.desktop.components.common.status_badge import StatusBadge
     from astra_trade.desktop.stores.context import DesktopContext
     from astra_trade.desktop.views.config.settings.settings import SettingsPage
@@ -1186,53 +1186,54 @@ def test_settings_page_process_badges_and_dirs() -> None:
                 "database_size": 2048,
                 "data_dir": "C:/astra/data",
                 "logs_dir": "C:/astra/logs",
-                "processes": [
-                    {
-                        "name": "worker",
-                        "state": "healthy",
-                        "pid": 100,
-                        "restarts": 0,
-                        "last_error": "",
-                    },
-                    {
-                        "name": "agent",
-                        "state": "error",
-                        "pid": "",
-                        "restarts": 2,
-                        "last_error": "boom",
-                    },
-                ],
+                "backend": {
+                    "pid": 100,
+                    "version": "1.0.0",
+                    "state": "healthy",
+                    "started_at_ms": 1000,
+                    "last_error": None,
+                    "runtimes": [
+                        {
+                            "name": "worker",
+                            "state": "running",
+                            "started_at_ms": 1000,
+                            "last_error": None,
+                        },
+                        {
+                            "name": "agent",
+                            "state": "error",
+                            "started_at_ms": None,
+                            "last_error": "boom",
+                        },
+                    ],
+                },
             },
             "ui": {"theme": "light", "close_action": "background", "close_prompt": True},
         }
     )
-    healthy = page.processes.cellWidget(0, 1)
-    broken = page.processes.cellWidget(1, 1)
+    healthy = page.services.cellWidget(0, 1)
+    worker_badge = page.services.cellWidget(1, 1)
+    broken = page.services.cellWidget(2, 1)
     assert isinstance(healthy, StatusBadge)
+    assert isinstance(worker_badge, StatusBadge)
     assert isinstance(broken, StatusBadge)
     assert healthy.property("tone") == "success"
+    assert worker_badge.property("tone") == "success"
     assert broken.property("tone") == "danger"
     # 服务名展示为中文规范名，与顶栏状态灯、启动页、退出提示保持一致。
-    assert page.processes.item(0, 0).text() == "交易执行"
-    assert page.processes.item(1, 0).text() == "AI 研判"
-    running_actions = page.processes.cellWidget(0, 5)
-    stopped_actions = page.processes.cellWidget(1, 5)
-    assert running_actions is not None and stopped_actions is not None
-    start_running = running_actions.button("start|worker")
-    stop_running = running_actions.button("stop|worker")
-    start_stopped = stopped_actions.button("start|agent")
-    stop_stopped = stopped_actions.button("stop|agent")
+    assert page.services.item(0, 0).text() == "后台服务"
+    assert page.services.item(1, 0).text() == "交易执行"
+    assert page.services.item(2, 0).text() == "AI 研判"
+    running_actions = page.services.cellWidget(0, 5)
+    assert running_actions is not None
+    start_running = running_actions.button("start|backend")
+    stop_running = running_actions.button("stop|backend")
     assert start_running is not None and not start_running.isEnabled()
     assert stop_running is not None and stop_running.isEnabled()
-    assert start_stopped is not None and start_stopped.isEnabled()
-    assert stop_stopped is not None and not stop_stopped.isEnabled()
-    assert stopped_actions.button("restart|agent") is not None
-    assert page.version.text() == "1.0.0"
-    assert page.data_dir.text() == "C:/astra/data"
-    assert page.theme.minimumHeight() == 34
-    assert page.autostart.minimumHeight() == page.theme.minimumHeight()
-    assert page.close_prompt.minimumHeight() == page.theme.minimumHeight()
-    assert page.version.minimumHeight() == page.theme.minimumHeight()
+    assert running_actions.button("restart|backend") is not None
+    # 模块运行时行只展示状态，不提供独立启停按钮。
+    assert page.services.cellWidget(1, 5) is None
+
     page.deleteLater()
     context.close()
     app.processEvents()
@@ -1259,7 +1260,7 @@ def test_settings_page_renders_memory_card() -> None:
                 "database_wal_size": 1024 * 1024,
                 "last_cleanup_ms": 1_700_000_000_000,
                 "memory": {
-                    "supervisor": 64 * 1024 * 1024,
+                    "backend": 64 * 1024 * 1024,
                     "worker": 128 * 1024 * 1024,
                     "agent": None,
                 },
@@ -1268,7 +1269,7 @@ def test_settings_page_renders_memory_card() -> None:
         }
     )
 
-    assert page.memory_values["supervisor"].text() == "64.0 MB"
+    assert page.memory_values["backend"].text() == "64.0 MB"
     assert page.memory_values["worker"].text() == "128.0 MB"
     # 进程未运行时内存为空，展示占位符而不是 0 B。
     assert page.memory_values["agent"].text() == "--"

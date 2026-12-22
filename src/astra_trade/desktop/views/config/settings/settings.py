@@ -111,7 +111,7 @@ def _time_text(value: Any) -> str:
 
 
 class SettingsPage(BasePage):
-    """主题、开机自启、目录与进程状态。"""
+    """主题、开机自启、目录与服务状态。"""
 
     # 全局配置页：系统级设置不区分交易账户。
     account_scoped = False
@@ -120,7 +120,7 @@ class SettingsPage(BasePage):
         """创建页面。"""
         super().__init__(
             "系统设置",
-            "全局配置：常规偏好、运行环境目录、内存缓存与后台进程管理。",
+            "全局配置：常规偏好、运行环境目录、内存缓存与后台服务管理。",
             context,
             parent,
         )
@@ -262,7 +262,7 @@ class SettingsPage(BasePage):
         self.memory_values: dict[str, QLabel] = {}
         for key, caption in (
             ("desktop", PROCESS_NAME.get("desktop", "桌面界面")),
-            ("supervisor", PROCESS_NAME.get("supervisor", "后台服务")),
+            ("backend", PROCESS_NAME.get("backend", "后台服务")),
             ("worker", PROCESS_NAME.get("worker", "交易执行")),
             ("agent", PROCESS_NAME.get("agent", "AI 研判")),
         ):
@@ -321,12 +321,12 @@ class SettingsPage(BasePage):
         ops_layout.addLayout(top_ops)
 
         # 服务状态
-        self.process_panel = Panel(
+        self.service_panel = Panel(
             "服务状态",
-            "后台服务运行信息（后台服务需重启程序）",
+            "后台服务及各模块运行时信息",
             ops_tab,
         )
-        self.processes = DataTable(
+        self.services = DataTable(
             [
                 Column("服务", resize=QHeaderView.ResizeMode.Fixed, width=160),
                 Column("状态", resize=QHeaderView.ResizeMode.Fixed, width=110),
@@ -335,11 +335,11 @@ class SettingsPage(BasePage):
                 Column("错误"),
                 Column("操作", resize=QHeaderView.ResizeMode.Fixed, width=168),
             ],
-            self.process_panel,
+            self.service_panel,
             sortable=False,
         )
-        self.process_panel.add_widget(self.processes, 1)
-        ops_layout.addWidget(self.process_panel, 1)
+        self.service_panel.add_widget(self.services, 1)
+        ops_layout.addWidget(self.service_panel, 1)
 
         self.tab_stack.addWidget(general_tab)
         self.tab_stack.addWidget(ops_tab)
@@ -570,14 +570,14 @@ class SettingsPage(BasePage):
         show_toast(self, f"清理失败：{message}", self.context.theme.tokens, level="error")
 
     def _render_memory(self, memory: Any) -> None:
-        """渲染各进程内存指标与合计。
+        """渲染各服务内存指标与合计。
 
         Args:
-            memory: 后台返回的进程名到字节数映射；缺失的进程显示 ``--``。
+            memory: 后台返回的服务名到字节数映射；缺失的服务显示 ``--``。
         """
         data = memory if isinstance(memory, dict) else {}
         values: dict[str, Any] = {"desktop": own_rss()}
-        for name in ("supervisor", "worker", "agent"):
+        for name in ("backend", "worker", "agent"):
             values[name] = data.get(name)
         total = 0
         for name, value in values.items():
@@ -635,18 +635,44 @@ class SettingsPage(BasePage):
             # 上次清理时间来自 sys_config，重开程序后仍能回显。
             self._last_cleanup = _time_text(system.get("last_cleanup_ms"))
             self._render_memory(system.get("memory"))
-            processes = system.get("processes") if isinstance(system.get("processes"), list) else []
-            self._render_processes([item for item in processes if isinstance(item, dict)])
+            backend = system.get("backend") if isinstance(system.get("backend"), dict) else {}
+            services: list[dict[str, Any]] = []
+            if backend:
+                services.append(
+                    {
+                        "name": "backend",
+                        "state": str(backend.get("state") or ""),
+                        "pid": backend.get("pid"),
+                        "last_error": backend.get("last_error") or "",
+                        "actions": True,
+                    }
+                )
+                runtimes = (
+                    backend.get("runtimes") if isinstance(backend.get("runtimes"), list) else []
+                )
+                for runtime in runtimes:
+                    if not isinstance(runtime, dict):
+                        continue
+                    services.append(
+                        {
+                            "name": str(runtime.get("name") or ""),
+                            "state": str(runtime.get("state") or ""),
+                            "pid": "",
+                            "last_error": runtime.get("last_error") or "",
+                            "actions": False,
+                        }
+                    )
+            self._render_services(services)
         with contextlib.suppress(Exception):
             self.autostart.setChecked(autostart.is_autostart_enabled())
 
-    def _render_processes(self, processes: list[dict[str, Any]]) -> None:
-        """渲染进程状态表，状态列使用语义徽章。"""
-        self.processes.setRowCount(len(processes))
-        for row, item in enumerate(processes):
+    def _render_services(self, services: list[dict[str, Any]]) -> None:
+        """渲染后台服务与模块运行时状态表，状态列使用语义徽章。"""
+        self.services.setRowCount(len(services))
+        for row, item in enumerate(services):
             state = str(item.get("state") or "--")
             name = str(item.get("name") or "")
-            # 进程名用规范展示名，与顶栏状态灯、启动页、退出提示保持一致。
+            # 服务名用规范展示名，与顶栏状态灯、启动页、退出提示保持一致。
             display = PROCESS_NAME.get(name, name)
             tone = "neutral"
             if state in _OK_STATES:
@@ -654,34 +680,37 @@ class SettingsPage(BasePage):
             elif state in _ERROR_STATES:
                 tone = "danger"
             state_label = code_label(PROCESS_STATE, state)
-            self.processes.set_cell_widget(
-                row, 1, StatusBadge(state_label, tone, self.processes), text=state_label
+            self.services.set_cell_widget(
+                row, 1, StatusBadge(state_label, tone, self.services), text=state_label
             )
-            self.processes.setItem(row, 0, QTableWidgetItem(display))
-            self.processes.setItem(row, 2, QTableWidgetItem(str(item.get("pid") or "")))
-            self.processes.setItem(row, 3, QTableWidgetItem(str(item.get("restarts") or 0)))
-            self.processes.setItem(row, 4, QTableWidgetItem(str(item.get("last_error") or "")))
+            self.services.setItem(row, 0, QTableWidgetItem(display))
+            self.services.setItem(row, 2, QTableWidgetItem(str(item.get("pid") or "")))
+            self.services.setItem(row, 3, QTableWidgetItem("0"))
+            self.services.setItem(row, 4, QTableWidgetItem(str(item.get("last_error") or "")))
+            if not item.get("actions"):
+                self.services.setItem(row, 5, QTableWidgetItem(""))
+                continue
             stopped = state in _STOPPED_STATES
             actions = InlineActionsCell(
                 [
-                    InlineAction("启动", f"start|{name}", enabled=stopped),
-                    InlineAction("停止", f"stop|{name}", "danger", enabled=not stopped),
-                    InlineAction("重启", f"restart|{name}", "danger"),
+                    InlineAction("启动", "start|backend", enabled=stopped),
+                    InlineAction("停止", "stop|backend", "danger", enabled=not stopped),
+                    InlineAction("重启", "restart|backend", "danger"),
                 ],
-                self.processes,
+                self.services,
             )
-            actions.action_triggered.connect(self._on_process_action)
-            self.processes.set_cell_widget(row, 5, actions)
-        self.processes._empty.setVisible(not processes)
-        self.processes._empty.setGeometry(self.processes.viewport().rect())
+            actions.action_triggered.connect(self._on_service_action)
+            self.services.set_cell_widget(row, 5, actions)
+        self.services._empty.setVisible(not services)
+        self.services._empty.setGeometry(self.services.viewport().rect())
 
-    def _on_process_action(self, key: str) -> None:
-        """分发进程行内操作：启动 / 停止 / 重启。"""
-        action, _, name = key.partition("|")
+    def _on_service_action(self, key: str) -> None:
+        """分发后台服务行内操作：启动 / 停止 / 重启。"""
+        action, _, _name = key.partition("|")
         label = _PROCESS_ACTION_LABELS.get(action)
-        if not name or label is None:
+        if label is None:
             return
-        display = PROCESS_NAME.get(name, name)
+        display = PROCESS_NAME.get("backend", "后台服务")
         if action in {"stop", "restart"} and not confirm(
             self,
             f"{label}{display}",
@@ -689,7 +718,7 @@ class SettingsPage(BasePage):
             danger=True,
         ):
             return
-        result = self.context.call(f"{action}_process", name)
+        result = self.context.call(f"{action}_backend")
         if result is None:
             error(self, f"{label}失败", self.context.last_error_exc or self.context.last_error)
             return

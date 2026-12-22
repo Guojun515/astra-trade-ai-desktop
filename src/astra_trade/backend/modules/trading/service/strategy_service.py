@@ -12,7 +12,7 @@ from astra_trade.common.domain.strategy import StrategyValidationError
 
 
 class StrategyCommandBackend(Protocol):
-    """策略写操作后端协议（由 ``WorkerToolBackend`` 实现）。"""
+    """策略写操作协议（由 ``TradingAccountService`` 实现）。"""
 
     async def check_strategy_risk(self, params: Mapping[str, Any]) -> dict[str, Any]:
         """预检策略计划，不创建策略或下单。"""

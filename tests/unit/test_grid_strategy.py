@@ -7,12 +7,12 @@ from decimal import Decimal
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from astra_trade.backend.modules.market.common.in_memory import InMemoryMarketData
+from astra_trade.backend.modules.trading.engine.grid import EngineGridPort, GridOrderRef
 from astra_trade.backend.modules.trading.engine.grid.calculator import (
     calculate_grid,
     margin_requirement,
 )
 from astra_trade.backend.modules.trading.engine.grid.engine import GridStrategyEngine
-from astra_trade.backend.modules.trading.engine.grid.port import EngineGridPort, GridOrderRef
 from astra_trade.backend.modules.trading.repository.risk_repository import RiskRepository
 from astra_trade.backend.modules.trading.repository.strategy_repository import StrategyRepository
 from astra_trade.backend.modules.trading.repository.trading_repository import TradingRepository

@@ -677,7 +677,7 @@ async def create_strategy_from_runtime(
     body: Mapping[str, Any],
 ) -> dict[str, Any]:
     """创建策略（Agent/UI 共用）；策略归属于 account 指定的账户。"""
-    return await create_strategy_command(runtime.tool_backend_for(account), dict(body))
+    return await create_strategy_command(runtime.account_service_for(account), dict(body))
 
 
 async def edit_strategy_from_runtime(
@@ -688,7 +688,7 @@ async def edit_strategy_from_runtime(
 ) -> dict[str, Any]:
     """编辑未启动或已停止且无持仓、无委托的策略。"""
     payload = {**body, "strategy_id": strategy_id}
-    return await edit_strategy_command(runtime.tool_backend_for(account), dict(payload))
+    return await edit_strategy_command(runtime.account_service_for(account), dict(payload))
 
 
 async def migrate_strategy_from_runtime(
@@ -699,7 +699,7 @@ async def migrate_strategy_from_runtime(
 ) -> dict[str, Any]:
     """迁移未成交限价挂单策略：撤销旧挂单并按新信号改价重挂。"""
     payload = {**body, "strategy_id": strategy_id}
-    return await migrate_strategy_command(runtime.tool_backend_for(account), dict(payload))
+    return await migrate_strategy_command(runtime.account_service_for(account), dict(payload))
 
 
 async def run_strategy_action(

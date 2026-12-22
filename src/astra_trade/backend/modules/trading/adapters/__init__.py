@@ -6,12 +6,12 @@ import importlib
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from astra_trade.backend.modules.trading.adapters.base import TradingAdapter as TradingAdapter
+    from astra_trade.backend.infra.ports import TradingAdapter as TradingAdapter
     from astra_trade.backend.modules.trading.adapters.ports import PriceProvider as PriceProvider
 
 _EXPORT_MODULES: dict[str, str] = {
     "PriceProvider": "astra_trade.backend.modules.trading.adapters.ports",
-    "TradingAdapter": "astra_trade.backend.modules.trading.adapters.base",
+    "TradingAdapter": "astra_trade.backend.infra.ports",
 }
 
 

@@ -38,7 +38,9 @@ from astra_trade.backend.modules.trading.service.account_runtime import (
     UnsupportedExchangeError,
     placeholder_account_config,
 )
-from astra_trade.backend.modules.trading.service.tool_backend import WorkerToolBackend
+from astra_trade.backend.modules.trading.service.trading_account_service import (
+    TradingAccountService,
+)
 from astra_trade.common.config import Settings, get_settings
 
 logger = structlog.get_logger(__name__)
@@ -343,10 +345,10 @@ class TradingWorkerRuntime:
         except Exception as exc:
             logger.warning("worker.kline_session_mode_load_failed", error=str(exc))
 
-    def tool_backend_for(self, key: str | None = None) -> WorkerToolBackend:
-        """构造指向指定账户的进程内工具后端（默认主账户）。"""
+    def account_service_for(self, key: str | None = None) -> TradingAccountService:
+        """构造指向指定账户的交易服务（默认主账户）。"""
         target = self.account(key) if key is not None else self.primary
-        return WorkerToolBackend(
+        return TradingAccountService(
             market=target.market,
             trading=target.trading,
             strategies=target.strategies,

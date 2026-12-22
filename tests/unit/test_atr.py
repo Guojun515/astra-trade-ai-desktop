@@ -7,7 +7,7 @@ from decimal import Decimal
 import pytest
 
 from astra_trade.backend.modules.exchange.models.dto.exchange import Kline
-from astra_trade.backend.modules.market.engine.indicators.atr import (
+from astra_trade.common.domain.atr import (
     AtrError,
     calculate_atr,
     calculate_atr_result,

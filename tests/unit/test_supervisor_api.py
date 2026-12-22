@@ -7,21 +7,17 @@ from typing import Any
 from fastapi.testclient import TestClient
 
 from astra_trade.backend.app import create_app
-from astra_trade.common.contracts.system import ProcessStatusDTO, SupervisorStatusDTO
+from astra_trade.common.contracts.system import BackendStatusDTO, RuntimeStatusDTO
 
 TOKEN = "test-token"
 HEADERS = {"X-Astra-Token": TOKEN}
-KNOWN_PROCESSES = {"agent", "worker"}
 
 
 class FakeManager:
-    """用于 API 测试的进程管理器替身。"""
+    """用于 API 测试的后台启动器替身。"""
 
     def __init__(self) -> None:
-        """初始化调用记录、生命周期标记与监听器占位。"""
-        self.started: list[str] = []
-        self.stopped: list[str] = []
-        self.restarted: list[str] = []
+        """初始化调用记录与监听器占位。"""
         self.start_all_called = False
         self.stop_all_called = False
         self.listener: Any = None
@@ -42,91 +38,23 @@ class FakeManager:
         """记录已调用全部停止。"""
         self.stop_all_called = True
 
-    async def start(self, name: str) -> None:
-        """记录单个进程的启动调用。
-
-        Args:
-            name: 被启动的进程名。
-        """
-        self.started.append(name)
-
-    async def stop(self, name: str) -> None:
-        """记录单个进程的停止调用。
-
-        Args:
-            name: 被停止的进程名。
-        """
-        self.stopped.append(name)
-
-    async def restart(self, name: str) -> None:
-        """记录单个进程的重启调用。
-
-        Args:
-            name: 被重启的进程名。
-        """
-        self.restarted.append(name)
-
-    def snapshot(self) -> SupervisorStatusDTO:
-        """返回只包含 agent 进程的固定状态快照。
-
-        Returns:
-            用于断言 API 响应的 Supervisor 状态。
-        """
-        return SupervisorStatusDTO(
-            supervisor_pid=123,
+    def status(self) -> BackendStatusDTO:
+        """返回固定后台服务状态快照。"""
+        return BackendStatusDTO(
+            pid=123,
             version="0.2.2",
-            processes=(self._status("agent"),),
+            state="healthy",
+            started_at_ms=1000,
+            runtimes=(
+                RuntimeStatusDTO(name="worker", state="running", started_at_ms=1000),
+                RuntimeStatusDTO(name="agent", state="running", started_at_ms=1000),
+                RuntimeStatusDTO(name="intel", state="disabled"),
+            ),
         )
 
-    def get_status(self, name: str) -> ProcessStatusDTO:
-        """返回指定进程的状态。
-
-        Args:
-            name: 进程名。
-
-        Returns:
-            该进程的状态 DTO。
-
-        Raises:
-            KeyError: 当进程名不在已知列表中时。
-        """
-        if name not in KNOWN_PROCESSES:
-            raise KeyError(f"未知进程: {name}")
-        return self._status(name)
-
-    def tail_log(self, name: str, lines: int = 200) -> str:
-        """返回指定进程的模拟日志尾部。
-
-        Args:
-            name: 进程名。
-            lines: 请求的日志行数，此处不影响固定返回值。
-
-        Returns:
-            两行固定日志内容。
-
-        Raises:
-            KeyError: 当进程名不在已知列表中时。
-        """
-        if name not in KNOWN_PROCESSES:
-            raise KeyError(f"未知进程: {name}")
-        return "line-1\nline-2"
-
-    @staticmethod
-    def _status(name: str) -> ProcessStatusDTO:
-        """构造指定名称的停止状态 DTO。
-
-        Args:
-            name: 进程名。
-
-        Returns:
-            状态为 stopped 的进程状态。
-        """
-        return ProcessStatusDTO(
-            name=name,
-            role=name,
-            state="stopped",
-            health_port=8766,
-        )
+    def job_statuses(self) -> list[dict[str, Any]]:
+        """返回空 job 状态列表。"""
+        return []
 
 
 def _build_client() -> tuple[TestClient, FakeManager]:
@@ -136,7 +64,7 @@ def _build_client() -> tuple[TestClient, FakeManager]:
         测试客户端及其使用的 FakeManager。
     """
     manager = FakeManager()
-    app = create_app(manager, TOKEN, start_processes=False)  # type: ignore[arg-type]
+    app = create_app(manager, TOKEN, start_runtime=False)  # type: ignore[arg-type]
     return TestClient(app), manager
 
 
@@ -165,7 +93,7 @@ def test_request_id_is_added_and_echoed() -> None:
 
 
 def test_status_requires_token() -> None:
-    """验证状态接口拒绝匿名请求，并在令牌正确时返回 Supervisor PID。"""
+    """验证状态接口拒绝匿名请求，并在令牌正确时返回后台 PID。"""
     client, _ = _build_client()
     with client:
         assert client.get("/api/status").status_code == 401
@@ -173,46 +101,26 @@ def test_status_requires_token() -> None:
         response = client.get("/api/status", headers=HEADERS)
 
     assert response.status_code == 200
-    assert response.json()["supervisor_pid"] == 123
+    assert response.json()["pid"] == 123
+    assert response.json()["state"] == "healthy"
 
 
-def test_process_actions() -> None:
-    """验证启动、停止、重启接口分别把动作转发给进程管理器。"""
+def test_backend_actions() -> None:
+    """验证后台启停/重启接口调用启动器生命周期并返回最新状态。"""
     client, manager = _build_client()
     with client:
-        assert client.post("/api/processes/agent/start", headers=HEADERS).status_code == 200
-        assert client.post("/api/processes/agent/stop", headers=HEADERS).status_code == 200
-        assert client.post("/api/processes/agent/restart", headers=HEADERS).status_code == 200
+        started = client.post("/api/backend/start", headers=HEADERS)
+        stopped = client.post("/api/backend/stop", headers=HEADERS)
+        restarted = client.post("/api/backend/restart", headers=HEADERS)
 
-    assert manager.started == ["agent"]
-    assert manager.stopped == ["agent"]
-    assert manager.restarted == ["agent"]
-
-
-def test_process_logs() -> None:
-    """验证日志接口按进程名返回日志内容。"""
-    client, _ = _build_client()
-    with client:
-        response = client.get(
-            "/api/processes/agent/logs",
-            headers=HEADERS,
-            params={"lines": 50},
-        )
-
-    assert response.status_code == 200
-    assert response.json()["content"] == "line-1\nline-2"
-
-
-def test_unknown_process_returns_404() -> None:
-    """验证操作未知进程时返回 404。"""
-    client, _ = _build_client()
-    with client:
-        response = client.post(
-            "/api/processes/unknown/start",
-            headers=HEADERS,
-        )
-
-    assert response.status_code == 404
+    assert started.status_code == 200
+    assert stopped.status_code == 200
+    assert restarted.status_code == 200
+    assert started.json()["status"]["pid"] == 123
+    assert stopped.json()["message"] == "后台服务已停止"
+    assert restarted.json()["message"] == "后台服务已重启"
+    assert manager.start_all_called is True
+    assert manager.stop_all_called is True
 
 
 def test_websocket_sends_snapshot() -> None:
@@ -222,7 +130,7 @@ def test_websocket_sends_snapshot() -> None:
         event = websocket.receive_json()
 
     assert event["type"] == "snapshot"
-    assert event["status"]["supervisor_pid"] == 123
+    assert event["status"]["pid"] == 123
 
 
 def test_lifespan_does_not_autostart_when_disabled() -> None:

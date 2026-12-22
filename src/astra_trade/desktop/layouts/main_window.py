@@ -406,7 +406,7 @@ def create_main_window(context: DesktopContext | None = None) -> Any:
         if name == "htx":
             sidebar.select("exchange")
             return
-        if name in {"supervisor", "agent", "worker"}:
+        if name in {"backend", "agent", "worker"}:
             settings_page = pages.get("settings")
             if settings_page is not None:
                 sidebar.select("settings")
@@ -472,22 +472,21 @@ def create_main_window(context: DesktopContext | None = None) -> Any:
                     refresh_status()
                 return
             load_ui_settings_deferred()
-            supervisor = data.get("status")
-            if hasattr(supervisor, "model_dump"):
-                supervisor = supervisor.model_dump()
-            supervisor = supervisor if isinstance(supervisor, dict) else {}
-            raw_processes = supervisor.get("processes")
-            # Pydantic 的 tuple 字段在 model_dump() 后仍是 tuple，不能只接受
-            # list，否则进程列表会被误判为空，Agent / Worker 永远显示离线。
-            processes = list(raw_processes) if isinstance(raw_processes, (list, tuple)) else []
-            states = {
+            status_payload = data.get("status")
+            if hasattr(status_payload, "model_dump"):
+                status_payload = status_payload.model_dump()
+            status_payload = status_payload if isinstance(status_payload, dict) else {}
+            raw_runtimes = status_payload.get("runtimes")
+            # Pydantic 的 tuple 字段在 model_dump() 后仍是 tuple，两种序列都接受。
+            runtimes = list(raw_runtimes) if isinstance(raw_runtimes, (list, tuple)) else []
+            runtime_states = {
                 str(item.get("name")): str(item.get("state"))
-                for item in processes
+                for item in runtimes
                 if isinstance(item, dict)
             }
-            # status 请求失败时 fetch 会填入 error 字段；此时拿不到进程
-            # 列表，灯色应表示“不可达”而不是“已连接但未就绪”。
-            status_error = str(supervisor.get("error") or "") if not processes else ""
+            backend_state = str(status_payload.get("state") or "")
+            # status 请求失败时 fetch 会填入 error 字段；此时拿不到状态，灯色应表示“不可达”。
+            status_error = str(status_payload.get("error") or "") if not backend_state else ""
             exchange = data.get("exchange")
             exchange = exchange if isinstance(exchange, dict) else {}
             risk = data.get("risk")
@@ -498,20 +497,16 @@ def create_main_window(context: DesktopContext | None = None) -> Any:
                 if isinstance(selectable, list)
                 else []
             )
-            if not processes:
-                supervisor_status = "offline" if status_error else "warning"
+            if not backend_state:
+                backend_status = "offline" if status_error else "warning"
                 agent_status = "offline"
                 worker_status = "offline"
             else:
-                backend_status = _status(states.get("supervisor"))
-                if "supervisor" not in states:
-                    # 兼容仅返回 agent/worker 列表的旧快照。
-                    backend_status = "ok"
-                supervisor_status = backend_status
-                agent_status = _status(states["agent"]) if "agent" in states else backend_status
-                worker_status = _status(states["worker"]) if "worker" in states else backend_status
+                backend_status = _status(backend_state)
+                agent_status = _status(runtime_states.get("agent", backend_state))
+                worker_status = _status(runtime_states.get("worker", backend_state))
             topbar.set_statuses(
-                supervisor=supervisor_status,
+                backend=backend_status,
                 agent=agent_status,
                 worker=worker_status,
                 htx=("ok" if exchange.get("configured") else "warning"),
@@ -519,7 +514,7 @@ def create_main_window(context: DesktopContext | None = None) -> Any:
             # 读取失败时灯转离线并在悬停展示原因，避免“黄色警告”被误解
             # 为服务仍在运行；成功后清除上一轮的原因。
             tip_reason = f"无法读取后台状态：{status_error}" if status_error else ""
-            for name in ("supervisor", "agent", "worker"):
+            for name in ("backend", "agent", "worker"):
                 topbar.set_status_reason(name, tip_reason)
             exchange_error = (
                 str(exchange.get("error") or "") if not exchange.get("configured") else ""
@@ -533,8 +528,8 @@ def create_main_window(context: DesktopContext | None = None) -> Any:
             applied_account_id = topbar.current_account_id()
             sync_account_scope()
             sidebar.set_backend_status(
-                "ok" if processes else "warning",
-                "后台运行中" if processes else "等待后台",
+                "ok" if backend_state else "warning",
+                "后台运行中" if backend_state else "等待后台",
             )
             topbar.set_kill_switch(bool(risk.get("global_stop")))
             if status_pending:

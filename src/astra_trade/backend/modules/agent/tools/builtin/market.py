@@ -7,9 +7,8 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from astra_trade.backend.modules.agent.tools.adapters import ToolBackend
 from astra_trade.backend.modules.agent.tools.common import ToolDefinition, ToolRegistry
 from astra_trade.backend.modules.market.service import (
     BarFrame,
@@ -17,12 +16,15 @@ from astra_trade.backend.modules.market.service import (
     summarize_klines,
 )
 
+if TYPE_CHECKING:
+    from astra_trade.backend.modules.trading.service import TradingAccountService
 
-def build_market_tools(backend: ToolBackend) -> ToolRegistry:
+
+def build_market_tools(service: TradingAccountService) -> ToolRegistry:
     """构建行情类工具注册表。
 
     Args:
-        backend: 工具后端（由 ``trading`` 服务层的进程内实现提供）。
+        service: 交易账户服务（提供行情、ATR 与网格计算能力）。
 
     Returns:
         仅含行情类工具的注册表。
@@ -32,14 +34,14 @@ def build_market_tools(backend: ToolBackend) -> ToolRegistry:
     async def get_market_data(args: Mapping[str, Any]) -> dict[str, Any]:
         """获取实时行情。"""
         symbol = str(args.get("symbol") or "BTC-USDT")
-        return await backend.get_market_data(symbol)
+        return await service.get_market_data(symbol)
 
     async def get_kline(args: Mapping[str, Any]) -> dict[str, Any]:
         """获取已完成 K 线。"""
         symbol = str(args.get("symbol") or "BTC-USDT")
         timeframe = normalize_timeframe(str(args.get("timeframe") or "1h"))
         limit = int(args.get("limit") or 100)
-        items = await backend.get_kline(symbol, timeframe, limit)
+        items = await service.get_kline(symbol, timeframe, limit)
         frame = BarFrame.from_klines(items, symbol=symbol, timeframe=timeframe)
         return {
             "symbol": symbol,
@@ -54,18 +56,18 @@ def build_market_tools(backend: ToolBackend) -> ToolRegistry:
         symbol = str(args.get("symbol") or "BTC-USDT")
         timeframe = str(args.get("timeframe") or "1h")
         period = int(args.get("period") or 14)
-        return await backend.calculate_atr(symbol, timeframe, period)
+        return await service.calculate_atr(symbol, timeframe, period)
 
     async def calculate_grid(args: Mapping[str, Any]) -> dict[str, Any]:
         """计算网格参数。"""
         symbol = str(args.get("symbol") or "BTC-USDT")
         params = {key: value for key, value in args.items() if key != "symbol"}
-        return await backend.calculate_grid(symbol, **params)
+        return await service.calculate_grid(symbol, **params)
 
     async def get_derivatives_sentiment(args: Mapping[str, Any]) -> dict[str, Any]:
         """获取衍生品情绪指标。"""
         symbol = str(args.get("symbol") or "BTC-USDT")
-        return await backend.get_derivatives_sentiment(symbol)
+        return await service.get_derivatives_sentiment(symbol)
 
     registry.register(
         ToolDefinition(

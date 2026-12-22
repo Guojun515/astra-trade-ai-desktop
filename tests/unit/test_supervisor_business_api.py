@@ -42,7 +42,7 @@ def build_client() -> tuple[TestClient, FakeWorkerRuntime]:
     app = create_app(
         manager,  # type: ignore[arg-type]
         TOKEN,
-        start_processes=False,
+        start_runtime=False,
         worker_runtime=runtime,
         agent_runtime=FakeAgentRuntime(),
     )
@@ -166,7 +166,7 @@ def test_dashboard_aggregates(monkeypatch: object) -> None:
     payload = response.json()
     assert payload["account"]["equity"] == "1000"
     assert payload["strategies"][0]["strategy_id"] == "str_1"
-    assert payload["supervisor"]["supervisor_pid"] == 123
+    assert payload["backend"]["pid"] == 123
 
 
 def test_dashboard_keeps_total_pnl_without_range(monkeypatch: object) -> None:
@@ -738,8 +738,8 @@ def test_system_cleanup_memory_scope(monkeypatch: object) -> None:
     payload = response.json()
     assert payload["scope"] == "memory"
     assert payload["released_bytes"] >= 0
-    # 无论子进程是否运行，Supervisor 自身都应出现在快照中。
-    assert "supervisor" in payload["before"]
+    # 后台服务自身应出现在快照中。
+    assert "backend" in payload["before"]
     assert payload["details"]["worker"] == {"deep": False, "expired_cache": 0}
     # 本次清理时间同时返回并写入 sys_config。
     assert payload["last_cleanup_ms"] > 0
@@ -766,7 +766,7 @@ def test_system_cleanup_survives_worker_failure(monkeypatch: object) -> None:
     app = create_app(  # type: ignore[arg-type]
         manager,
         TOKEN,
-        start_processes=False,
+        start_runtime=False,
         worker_runtime=_BrokenWorkerRuntime(),
         agent_runtime=FakeAgentRuntime(),
     )
@@ -824,7 +824,7 @@ def test_system_info_reports_memory_and_wal(monkeypatch: object) -> None:
     client, _ = build_client()
     with client:
         payload = client.get("/api/system/info", headers=HEADERS).json()
-    assert "supervisor" in payload["memory"]
+    assert "backend" in payload["memory"]
     assert payload["database_wal_size"] >= 0
 
 
@@ -864,7 +864,7 @@ def test_system_info_reports_job_statuses(monkeypatch: object) -> None:
     app = create_app(
         manager,  # type: ignore[arg-type]
         TOKEN,
-        start_processes=False,
+        start_runtime=False,
         worker_runtime=FakeWorkerRuntime(),
         agent_runtime=FakeAgentRuntime(),
     )

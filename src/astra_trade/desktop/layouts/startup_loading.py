@@ -40,17 +40,17 @@ from astra_trade import __version__
 from astra_trade.desktop.styles.app_icon import load_app_icon
 from astra_trade.desktop.styles.icons import logo_pixmap
 
-ModuleName = Literal["supervisor", "agent", "worker"]
+ModuleName = Literal["backend", "agent", "worker"]
 ModuleStatus = Literal["pending", "loading", "ready"]
 
-_MODULE_ORDER: tuple[ModuleName, ...] = ("supervisor", "agent", "worker")
+_MODULE_ORDER: tuple[ModuleName, ...] = ("backend", "agent", "worker")
 _MODULE_LABELS: dict[str, str] = {
-    "supervisor": "后台服务",
+    "backend": "后台服务",
     "agent": "AI 研判",
     "worker": "交易执行",
 }
 _MODULE_WEIGHTS: dict[str, float] = {
-    "supervisor": 0.36,
+    "backend": 0.36,
     "agent": 0.30,
     "worker": 0.34,
 }
@@ -149,7 +149,7 @@ class AstraSplashScreen(QWidget):
         """线程安全地更新模块状态。
 
         Args:
-            module: ``supervisor`` / ``agent`` / ``worker``。
+            module: ``backend`` / ``agent`` / ``worker``。
             status: ``pending`` / ``loading`` / ``ready``。
         """
         if module not in _MODULE_LABELS or status not in {
@@ -218,17 +218,17 @@ class AstraSplashScreen(QWidget):
         if "等待后台" in text or "等待 Agent" in text:
             self._set_states(
                 {
-                    "supervisor": "ready",
+                    "backend": "ready",
                     "agent": "ready",
                     "worker": "loading",
                 }
             )
         elif "已就绪" in text or "打开界面" in text:
-            self._set_states({"supervisor": "ready", "agent": "ready", "worker": "ready"})
+            self._set_states({"backend": "ready", "agent": "ready", "worker": "ready"})
         elif "加载桌面" in text:
             self._set_states(
                 {
-                    "supervisor": "loading",
+                    "backend": "loading",
                     "agent": "pending",
                     "worker": "pending",
                 }
@@ -236,7 +236,7 @@ class AstraSplashScreen(QWidget):
         elif "构建" in text:
             self._set_states(
                 {
-                    "supervisor": "ready",
+                    "backend": "ready",
                     "agent": "loading",
                     "worker": "loading",
                 }
@@ -244,7 +244,7 @@ class AstraSplashScreen(QWidget):
         elif "启动后台" in text or "初始化数据库" in text:
             self._set_states(
                 {
-                    "supervisor": "loading",
+                    "backend": "loading",
                     "agent": "pending",
                     "worker": "pending",
                 }
@@ -252,7 +252,7 @@ class AstraSplashScreen(QWidget):
         else:
             self._set_states(
                 {
-                    "supervisor": "loading",
+                    "backend": "loading",
                     "agent": "pending",
                     "worker": "pending",
                 }

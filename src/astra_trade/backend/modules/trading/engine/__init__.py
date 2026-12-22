@@ -6,14 +6,14 @@ import importlib
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from astra_trade.backend.infra.ports import MarketData as MarketData
     from astra_trade.backend.modules.trading.engine.dispatcher import (
         StrategyEngine as StrategyEngine,
     )
     from astra_trade.backend.modules.trading.engine.engine import TradingEngine as TradingEngine
-    from astra_trade.backend.modules.trading.engine.protocols import MarketData as MarketData
 
 _EXPORT_MODULES: dict[str, str] = {
-    "MarketData": "astra_trade.backend.modules.trading.engine.protocols",
+    "MarketData": "astra_trade.backend.infra.ports",
     "StrategyEngine": "astra_trade.backend.modules.trading.engine.dispatcher",
     "TradingEngine": "astra_trade.backend.modules.trading.engine.engine",
 }

@@ -528,7 +528,7 @@ def test_worker_ws_market_without_hub() -> None:
         async def stop_all(self) -> None:
             return None
 
-    app = create_app(_MinimalManager(), "test-token", start_processes=False)  # type: ignore[arg-type]
+    app = create_app(_MinimalManager(), "test-token", start_runtime=False)  # type: ignore[arg-type]
     client = TestClient(app)
     with client.websocket_connect("/ws/market?token=test-token") as ws:
         event = ws.receive_json()

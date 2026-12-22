@@ -8,14 +8,14 @@ from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
 from astra_trade.backend.app import create_app
-from astra_trade.common.contracts.system import ProcessStatusDTO, SupervisorStatusDTO
+from astra_trade.common.contracts.system import BackendStatusDTO, RuntimeStatusDTO
 
 TOKEN = "snapshot-token"
 HEADERS = {"X-Astra-Token": TOKEN}
 
 
 class FakeManager:
-    """用于路由快照的最小进程管理器替身。"""
+    """用于路由快照的最小后台启动器替身。"""
 
     def set_listener(self, listener: Any) -> None:
         """记录监听器。"""
@@ -27,51 +27,28 @@ class FakeManager:
     async def stop_all(self) -> None:
         """跳过停止。"""
 
-    async def start(self, name: str) -> None:
-        """跳过单进程启动。"""
-
-    async def stop(self, name: str) -> None:
-        """跳过单进程停止。"""
-
-    async def restart(self, name: str) -> None:
-        """跳过单进程重启。"""
-
-    def snapshot(self) -> SupervisorStatusDTO:
-        """返回固定单后台快照。"""
-        return SupervisorStatusDTO(
-            supervisor_pid=123,
+    def status(self) -> BackendStatusDTO:
+        """返回固定后台状态快照。"""
+        return BackendStatusDTO(
+            pid=123,
             version="snapshot",
-            processes=(
-                ProcessStatusDTO(
-                    name="supervisor",
-                    role="backend",
-                    pid=123,
-                    state="healthy",
-                    restarts=0,
-                    health_port=8765,
-                ),
+            state="healthy",
+            started_at_ms=1000,
+            runtimes=(
+                RuntimeStatusDTO(name="worker", state="running", started_at_ms=1000),
+                RuntimeStatusDTO(name="agent", state="running", started_at_ms=1000),
+                RuntimeStatusDTO(name="intel", state="disabled"),
             ),
         )
 
-    def get_status(self, name: str) -> ProcessStatusDTO:
-        """返回固定状态。"""
-        return ProcessStatusDTO(
-            name=name,
-            role="backend",
-            pid=123,
-            state="healthy",
-            restarts=0,
-            health_port=8765,
-        )
-
-    def tail_log(self, name: str, lines: int = 200) -> str:
-        """返回固定日志。"""
-        return ""
+    def job_statuses(self) -> list[dict[str, Any]]:
+        """返回空 job 状态列表。"""
+        return []
 
 
 def _routes() -> list[tuple[str, str]]:
     """提取应用全部 HTTP 路由与 WebSocket 路径。"""
-    app = create_app(FakeManager(), TOKEN, start_processes=False)
+    app = create_app(FakeManager(), TOKEN, start_runtime=False)
     items: list[tuple[str, str]] = []
 
     def walk(route_list: list[Any]) -> None:
@@ -129,6 +106,9 @@ def test_gateway_route_snapshot() -> None:
         ("/api/ai/tasks/{task}", "PUT"),
         ("/api/ai/token-stats", "GET"),
         ("/api/analysis/pnl", "GET"),
+        ("/api/backend/restart", "POST"),
+        ("/api/backend/start", "POST"),
+        ("/api/backend/stop", "POST"),
         ("/api/config-changes", "GET"),
         ("/api/config-changes/{change_id}/rollback", "POST"),
         ("/api/dashboard", "GET"),
@@ -165,10 +145,6 @@ def test_gateway_route_snapshot() -> None:
         ("/api/orders/{local_order_id}/cancel", "POST"),
         ("/api/positions", "GET"),
         ("/api/positions/close", "POST"),
-        ("/api/processes/{name}/logs", "GET"),
-        ("/api/processes/{name}/restart", "POST"),
-        ("/api/processes/{name}/start", "POST"),
-        ("/api/processes/{name}/stop", "POST"),
         ("/api/risk/config", "GET"),
         ("/api/risk/config", "PUT"),
         ("/api/risk/kill-switch", "POST"),
@@ -197,7 +173,7 @@ def test_gateway_route_snapshot() -> None:
 
 def test_key_response_schema_snapshot() -> None:
     """关键接口的响应字段保持兼容。"""
-    app = create_app(FakeManager(), TOKEN, start_processes=False)
+    app = create_app(FakeManager(), TOKEN, start_runtime=False)
     with TestClient(app) as client:
         health = client.get("/api/health")
         assert health.status_code == 200
@@ -207,13 +183,13 @@ def test_key_response_schema_snapshot() -> None:
         status = client.get("/api/status", headers=HEADERS)
         payload = status.json()
         assert status.status_code == 200
-        assert set(payload) == {"supervisor_pid", "version", "processes"}
-        process = payload["processes"][0]
-        assert {
-            "name",
-            "role",
+        assert set(payload) == {
             "pid",
+            "version",
             "state",
-            "restarts",
-            "health_port",
-        } <= set(process)
+            "started_at_ms",
+            "last_error",
+            "runtimes",
+        }
+        runtime = payload["runtimes"][0]
+        assert {"name", "state", "started_at_ms", "last_error"} <= set(runtime)

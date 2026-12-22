@@ -14,8 +14,8 @@ from typing import Any
 
 import structlog
 
-from astra_trade.backend.modules.market.common.periods import period_ms
 from astra_trade.backend.modules.market.repository import MarketKlineRepository
+from astra_trade.common.domain.market import period_ms
 from astra_trade.common.utils.time import utc_now_ms
 
 logger = structlog.get_logger(__name__)

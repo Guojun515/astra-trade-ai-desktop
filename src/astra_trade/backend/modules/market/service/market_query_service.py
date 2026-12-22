@@ -77,9 +77,9 @@ async def _resolve_day_open(
     cache_key = (symbol.upper(), mode, bucket_ms)
     if cache_key in state.day_open_cache:
         return state.day_open_cache[cache_key]
-    backend = runtime.tool_backend_for(account)
+    service = runtime.account_service_for(account)
     try:
-        items = await backend.get_kline(symbol, "1d", 3)
+        items = await service.get_kline(symbol, "1d", 3)
         for bar in reversed(list(items or [])):
             if not isinstance(bar, dict):
                 continue
@@ -200,7 +200,7 @@ async def market_data(
 ) -> dict[str, Any]:
     """行情与 K 线：按账户取数，两者并行并走 TTL 缓存。"""
     state = market_query_state(runtime)
-    backend = runtime.tool_backend_for(account)
+    service = runtime.account_service_for(account)
     scope = account or "primary"
     mode = current_session_mode(runtime)
     try:
@@ -209,12 +209,12 @@ async def market_data(
         ticker, klines = await asyncio.gather(
             state.market_cache.get_or_load(
                 f"ticker:{scope}:{symbol}",
-                lambda: backend.get_market_data(symbol),
+                lambda: service.get_market_data(symbol),
                 _TICKER_TTL_SECONDS,
             ),
             state.market_cache.get_or_load(
                 f"kline:{scope}:{symbol}:{timeframe}:{limit}:{mode}",
-                lambda: backend.get_kline(symbol, timeframe, limit),
+                lambda: service.get_kline(symbol, timeframe, limit),
                 _KLINE_TTL_SECONDS.get(timeframe, _DEFAULT_KLINE_TTL_SECONDS),
             ),
         )

@@ -127,6 +127,9 @@ if TYPE_CHECKING:
     from astra_trade.backend.modules.trading.service.strategy_service import (
         migrate_strategy as migrate_strategy,
     )
+    from astra_trade.backend.modules.trading.service.trading_account_service import (
+        TradingAccountService as TradingAccountService,
+    )
 
 _EXPORT_MODULES: dict[str, str] = {
     "AccountManager": "astra_trade.backend.modules.trading.service.account_service",
@@ -135,6 +138,7 @@ _EXPORT_MODULES: dict[str, str] = {
     "PositionManager": "astra_trade.backend.modules.trading.service.position_service",
     "RiskManager": "astra_trade.backend.modules.trading.service.risk_service",
     "StrategyCommandBackend": "astra_trade.backend.modules.trading.service.strategy_service",
+    "TradingAccountService": "astra_trade.backend.modules.trading.service.trading_account_service",
     "TradingWorkerRuntime": "astra_trade.backend.modules.trading.service.runtime",
     "UnknownStrategyAction": "astra_trade.backend.modules.trading.service.query_service",
     "build_default_runtime": "astra_trade.backend.modules.trading.service.runtime",
@@ -188,6 +192,7 @@ __all__ = [
     "PositionManager",
     "RiskManager",
     "StrategyCommandBackend",
+    "TradingAccountService",
     "TradingWorkerRuntime",
     "UnknownStrategyAction",
     "build_default_runtime",

@@ -365,7 +365,7 @@ class IntelRuntime:
             "search_providers": sorted(self._search_services.keys()),
         }
 
-    # ---------- IntelToolBackend 实现 ----------
+    # ---------- 只读舆情查询接口 ----------
 
     async def get_sentiment_snapshot(self, symbol: str) -> dict[str, Any]:
         """读取指定币种最新快照；无数据时返回中性占位。"""

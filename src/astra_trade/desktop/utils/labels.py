@@ -117,7 +117,7 @@ PROCESS_STATE: dict[str, str] = {
 # 后台服务显示名：API 返回内部小写编码，界面统一展示中文服务名称，
 # 与顶栏状态灯、启动页模块、系统设置与退出提示保持一致。
 PROCESS_NAME: dict[str, str] = {
-    "supervisor": "后台服务",
+    "backend": "后台服务",
     "agent": "AI 研判",
     "worker": "交易执行",
     "intel": "舆情采集",

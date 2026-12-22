@@ -38,8 +38,8 @@ class FakeMarket:
         }
 
 
-class FakeToolBackend:
-    """记录工具后端调用的假实现。"""
+class FakeTradingAccountService:
+    """记录交易服务调用的假实现。"""
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, dict[str, Any]]] = []
@@ -70,10 +70,10 @@ class FakeRuntime:
 
     def __init__(self) -> None:
         self.market = FakeMarket()
-        self.tools = FakeToolBackend()
+        self.tools = FakeTradingAccountService()
 
-    def tool_backend_for(self, account: str | None = None) -> FakeToolBackend:
-        """返回工具后端替身。"""
+    def account_service_for(self, account: str | None = None) -> FakeTradingAccountService:
+        """返回交易服务替身。"""
         return self.tools
 
 
@@ -117,7 +117,7 @@ def build_client() -> tuple[TestClient, FakeRuntime]:
     app = create_app(  # type: ignore[arg-type]
         FakeManager(),
         TOKEN,
-        start_processes=False,
+        start_runtime=False,
         worker_runtime=runtime,
     )
     return TestClient(app), runtime

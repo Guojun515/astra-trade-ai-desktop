@@ -54,8 +54,8 @@ class TopStatusBar(QFrame):
         layout.addWidget(self._divider(20))
 
         # 状态灯说明随悬停提示展示；前三个是后台服务，HTX 是交易所连接状态。
-        self.supervisor_dot = StatusDot(
-            PROCESS_NAME["supervisor"],
+        self.backend_dot = StatusDot(
+            PROCESS_NAME["backend"],
             tokens,
             self,
             description="后台核心服务：统一管理配置、行情与策略调度",
@@ -76,7 +76,7 @@ class TopStatusBar(QFrame):
             "HTX", tokens, self, description="交易所连接状态：已配置 HTX 凭证即可连接"
         )
         for key, dot in (
-            ("supervisor", self.supervisor_dot),
+            ("backend", self.backend_dot),
             ("agent", self.agent_dot),
             ("worker", self.worker_dot),
             ("htx", self.htx_dot),
@@ -165,19 +165,19 @@ class TopStatusBar(QFrame):
         self.notify_button.setIcon(
             make_icon("bell", tokens.muted, size=17, selected_color=tokens.text)
         )
-        for dot in (self.supervisor_dot, self.agent_dot, self.worker_dot, self.htx_dot):
+        for dot in (self.backend_dot, self.agent_dot, self.worker_dot, self.htx_dot):
             dot.apply_theme(tokens)
 
     def set_statuses(
         self,
         *,
-        supervisor: str = "offline",
+        backend: str = "offline",
         agent: str = "offline",
         worker: str = "offline",
         htx: str = "offline",
     ) -> None:
         """更新各状态灯。"""
-        self.supervisor_dot.set_status(supervisor)
+        self.backend_dot.set_status(backend)
         self.agent_dot.set_status(agent)
         self.worker_dot.set_status(worker)
         self.htx_dot.set_status(htx)
@@ -301,7 +301,7 @@ class TopStatusBar(QFrame):
         """更新指定状态灯悬停提示中的原因行。
 
         Args:
-            name: ``supervisor`` / ``agent`` / ``worker`` / ``htx``。
+            name: ``backend`` / ``agent`` / ``worker`` / ``htx``。
             reason: 人话原因；空串表示清除。
         """
         dot = getattr(self, f"{name}_dot", None)
@@ -311,7 +311,7 @@ class TopStatusBar(QFrame):
     def show_disconnected(self, reason: str = "") -> None:
         """后台不可用状态；原因写入各灯悬停提示。"""
         self.set_statuses(
-            supervisor="error",
+            backend="error",
             agent="offline",
             worker="offline",
             htx="offline",
@@ -321,7 +321,7 @@ class TopStatusBar(QFrame):
             tip = f"无法连接后台：{text or reason}"
         else:
             tip = "无法连接后台服务"
-        for name in ("supervisor", "agent", "worker", "htx"):
+        for name in ("backend", "agent", "worker", "htx"):
             self.set_status_reason(name, tip)
 
 

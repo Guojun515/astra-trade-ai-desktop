@@ -7,9 +7,8 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from astra_trade.backend.modules.agent.tools.adapters import ToolBackend
 from astra_trade.backend.modules.agent.tools.common import ToolDefinition, ToolError, ToolRegistry
 from astra_trade.backend.modules.trading.service import (
     create_strategy as create_strategy_service,
@@ -22,16 +21,19 @@ from astra_trade.backend.modules.trading.service import (
 )
 from astra_trade.common.domain.agent import AgentTradeMode
 
+if TYPE_CHECKING:
+    from astra_trade.backend.modules.trading.service import TradingAccountService
+
 
 def build_trading_tools(
-    backend: ToolBackend,
+    service: TradingAccountService,
     *,
     trade_mode: AgentTradeMode = AgentTradeMode.AUTO,
 ) -> ToolRegistry:
     """构建交易类工具注册表。
 
     Args:
-        backend: 工具后端（由 ``trading`` 服务层的进程内实现提供）。
+        service: 交易账户服务（提供账户、风控、策略与交易操作）。
         trade_mode: Agent 交易模式；非 AUTO 时限制模型可直接创建的策略模式。
 
     Returns:
@@ -41,28 +43,28 @@ def build_trading_tools(
 
     async def get_account_info(_: Mapping[str, Any]) -> dict[str, Any]:
         """获取账户信息。"""
-        return await backend.get_account_info()
+        return await service.get_account_info()
 
     async def get_risk_config(_: Mapping[str, Any]) -> dict[str, Any]:
         """获取风控上限。"""
-        return await backend.get_risk_config()
+        return await service.get_risk_config()
 
     async def get_strategies(_: Mapping[str, Any]) -> dict[str, Any]:
         """获取策略运行状态。"""
-        return {"items": await backend.get_strategies()}
+        return {"items": await service.get_strategies()}
 
     async def check_strategy_risk(args: Mapping[str, Any]) -> dict[str, Any]:
         """预检策略计划。"""
-        return await backend.check_strategy_risk(args)
+        return await service.check_strategy_risk(args)
 
     async def get_position(args: Mapping[str, Any]) -> dict[str, Any]:
         """获取持仓。"""
         symbol = args.get("symbol")
-        return {"items": await backend.get_position(str(symbol) if symbol else None)}
+        return {"items": await service.get_position(str(symbol) if symbol else None)}
 
     async def get_order(args: Mapping[str, Any]) -> dict[str, Any]:
         """查询订单。"""
-        order = await backend.get_order(str(args.get("order_id") or ""))
+        order = await service.get_order(str(args.get("order_id") or ""))
         return {"order": order}
 
     async def create_strategy(args: Mapping[str, Any]) -> dict[str, Any]:
@@ -72,34 +74,34 @@ def build_trading_tools(
             raise ToolError(
                 f"当前 Agent 交易模式为 {trade_mode.value}，不允许直接创建 {mode.value}"
             )
-        checker = getattr(backend, "check_strategy_risk", None)
+        checker = getattr(service, "check_strategy_risk", None)
         if checker is None:
-            raise ToolError("交易后端缺少策略风控预检能力，拒绝创建策略")
-        return await create_strategy_service(backend, args)
+            raise ToolError("交易服务缺少策略风控预检能力，拒绝创建策略")
+        return await create_strategy_service(service, args)
 
     async def update_strategy(args: Mapping[str, Any]) -> dict[str, Any]:
         """调整策略参数。"""
-        return await backend.update_strategy(args)
+        return await service.update_strategy(args)
 
     async def edit_strategy(args: Mapping[str, Any]) -> dict[str, Any]:
         """编辑未启动策略。"""
-        return await edit_strategy_service(backend, args)
+        return await edit_strategy_service(service, args)
 
     async def stop_strategy(args: Mapping[str, Any]) -> dict[str, Any]:
         """停止策略。"""
-        return await backend.stop_strategy(str(args.get("strategy_id") or ""))
+        return await service.stop_strategy(str(args.get("strategy_id") or ""))
 
     async def execute_trade(args: Mapping[str, Any]) -> dict[str, Any]:
         """请求交易执行。"""
-        return await backend.execute_trade(args)
+        return await service.execute_trade(args)
 
     async def close_position(args: Mapping[str, Any]) -> dict[str, Any]:
         """请求平仓。"""
-        return await backend.close_position(args)
+        return await service.close_position(args)
 
     async def migrate_strategy(args: Mapping[str, Any]) -> dict[str, Any]:
         """迁移未成交限价挂单策略。"""
-        return await migrate_strategy_service(backend, args)
+        return await migrate_strategy_service(service, args)
 
     registry.register(
         ToolDefinition(

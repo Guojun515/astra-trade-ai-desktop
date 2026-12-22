@@ -10,7 +10,7 @@ from typing import Any
 
 import httpx
 
-from astra_trade.common.contracts.system import ProcessActionResponse, SupervisorStatusDTO
+from astra_trade.common.contracts.system import BackendActionResponse, BackendStatusDTO
 from astra_trade.common.utils.token import TOKEN_HEADER
 
 _STRATEGY_WRITE_TIMEOUT_SECONDS = 15.0
@@ -50,74 +50,33 @@ class SupervisorApiClient:
         payload = response.json()
         return payload if isinstance(payload, dict) else {}
 
-    def status(self) -> SupervisorStatusDTO:
-        """获取 Supervisor 与子进程状态。
+    def status(self) -> BackendStatusDTO:
+        """获取后台服务及各模块运行时状态。
 
         Returns:
-            当前 Supervisor 状态快照。
+            当前后台服务状态快照。
         """
         response = self._client.get("/api/status")
         _ensure_ok(response)
-        return SupervisorStatusDTO.model_validate(response.json())
+        return BackendStatusDTO.model_validate(response.json())
 
-    def start_process(self, name: str) -> ProcessActionResponse:
-        """启动指定进程。
-
-        Args:
-            name: 进程名称。
-
-        Returns:
-            启动后的进程状态与提示信息。
-        """
-        response = self._client.post(f"/api/processes/{name}/start")
+    def start_backend(self) -> BackendActionResponse:
+        """启动后台模块运行时与受管任务。"""
+        response = self._client.post("/api/backend/start")
         _ensure_ok(response)
-        return ProcessActionResponse.model_validate(response.json())
+        return BackendActionResponse.model_validate(response.json())
 
-    def stop_process(self, name: str) -> ProcessActionResponse:
-        """停止指定进程。
-
-        Args:
-            name: 进程名称。
-
-        Returns:
-            停止后的进程状态与提示信息。
-        """
-        response = self._client.post(f"/api/processes/{name}/stop")
+    def stop_backend(self) -> BackendActionResponse:
+        """停止后台模块运行时与受管任务。"""
+        response = self._client.post("/api/backend/stop")
         _ensure_ok(response)
-        return ProcessActionResponse.model_validate(response.json())
+        return BackendActionResponse.model_validate(response.json())
 
-    def restart_process(self, name: str) -> ProcessActionResponse:
-        """重启指定进程。
-
-        Args:
-            name: 进程名称。
-
-        Returns:
-            重启后的进程状态与提示信息。
-        """
-        response = self._client.post(f"/api/processes/{name}/restart")
+    def restart_backend(self) -> BackendActionResponse:
+        """重启后台模块运行时与受管任务。"""
+        response = self._client.post("/api/backend/restart")
         _ensure_ok(response)
-        return ProcessActionResponse.model_validate(response.json())
-
-    def process_logs(self, name: str, lines: int = 200) -> str:
-        """读取进程日志尾部。
-
-        Args:
-            name: 进程名称。
-            lines: 读取行数，默认 200。
-
-        Returns:
-            日志文本；响应缺少 ``content`` 时返回空串。
-        """
-        response = self._client.get(
-            f"/api/processes/{name}/logs",
-            params={"lines": lines},
-        )
-        _ensure_ok(response)
-        payload = response.json()
-        if isinstance(payload, dict):
-            return str(payload.get("content", ""))
-        return ""
+        return BackendActionResponse.model_validate(response.json())
 
     def _get_json(self, path: str, *, timeout: float | None = None, **params: Any) -> Any:
         """GET 并返回 JSON。"""
@@ -763,7 +722,7 @@ class SupervisorApiClient:
         return _as_list(self._get_json("/api/accounts"))
 
     def shutdown(self) -> dict[str, Any]:
-        """停止后台 Supervisor 与全部子进程。"""
+        """停止后台服务并退出后台进程。"""
         payload = self._post_json("/api/shutdown")
         return payload if isinstance(payload, dict) else {}
 

@@ -13,14 +13,15 @@ from typing import Any
 
 import structlog
 
+from astra_trade.backend.infra.ports import MarketData
 from astra_trade.backend.modules.exchange.service import LeverageConfigService
 from astra_trade.backend.modules.trading.engine.grid.calculator import (
     GridLevel,
     GridPlan,
     calculate_grid,
 )
-from astra_trade.backend.modules.trading.engine.grid.port import GridOrderRef, GridTradingPort
-from astra_trade.backend.modules.trading.engine.protocols import MarketData
+from astra_trade.backend.modules.trading.engine.grid.order_ref import GridOrderRef
+from astra_trade.backend.modules.trading.engine.grid.trading_port import GridTradingPort
 from astra_trade.backend.modules.trading.repository import StrategyRepository
 from astra_trade.backend.modules.trading.service import RiskManager
 from astra_trade.common.domain.risk import ProtectionStatus
