@@ -74,7 +74,7 @@ class FakeManager:
         """
         return SupervisorStatusDTO(
             supervisor_pid=123,
-            version="0.2.1",
+            version="0.2.2",
             processes=(self._status("agent"),),
         )
 

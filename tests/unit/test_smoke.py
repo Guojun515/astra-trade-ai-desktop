@@ -12,7 +12,7 @@ from astra_trade.common.utils.time import from_utc_ms, utc_now_ms
 
 def test_version() -> None:
     """验证包版本号与当前发布版本一致。"""
-    assert __version__ == "0.2.1"
+    assert __version__ == "0.2.2"
 
 
 def test_decimal_arithmetic() -> None:
