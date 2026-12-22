@@ -18,7 +18,7 @@ from typing import Any
 
 SIZES = (16, 24, 32, 48, 64, 128, 256)
 ROOT = Path(__file__).resolve().parent.parent
-ASSETS = ROOT / "src" / "astra_trade" / "apps" / "desktop" / "assets"
+ASSETS = ROOT / "src" / "astra_trade" / "desktop" / "assets"
 DEFAULT_SOURCE = ASSETS / "app_icon.png"
 
 

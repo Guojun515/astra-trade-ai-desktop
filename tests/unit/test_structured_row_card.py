@@ -22,7 +22,7 @@ def test_structured_row_card_layout() -> None:
     """验证摘要条插槽、多列主体与固定宽度操作区。"""
     from PySide6.QtWidgets import QLabel, QPushButton, QWidget
 
-    from astra_trade.apps.desktop.widgets.structured_row_card import (
+    from astra_trade.desktop.components.common.structured_row_card import (
         RowColumn,
         StructuredRowCard,
     )
@@ -57,7 +57,7 @@ def test_structured_row_card_fixed_column_and_heights() -> None:
     """验证固定宽度列与自定义摘要/主体高度。"""
     from PySide6.QtWidgets import QLabel
 
-    from astra_trade.apps.desktop.widgets.structured_row_card import (
+    from astra_trade.desktop.components.common.structured_row_card import (
         RowColumn,
         StructuredRowCard,
     )

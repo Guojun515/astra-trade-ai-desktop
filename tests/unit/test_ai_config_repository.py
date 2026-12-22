@@ -5,15 +5,19 @@ from __future__ import annotations
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from astra_trade.libs.common.security.secrets import SecretBox, generate_fernet_key
-from astra_trade.libs.domain.agent import AgentRuntimeConfig
-from astra_trade.libs.llm.tasks import TASK_MARKET_ANALYSIS, TASK_STRATEGY_DECISION, TASK_TOOL_CALL
-from astra_trade.libs.storage.repositories.ai import (
+from astra_trade.backend.infra.security.secrets import SecretBox, generate_fernet_key
+from astra_trade.backend.modules.llm.constants import (
+    TASK_MARKET_ANALYSIS,
+    TASK_STRATEGY_DECISION,
+    TASK_TOOL_CALL,
+)
+from astra_trade.backend.modules.llm.repository.llm_repository import (
     AgentConfigRepository,
     AIModelRepository,
     AIProviderRepository,
     AITaskBindingRepository,
 )
+from astra_trade.common.domain.agent import AgentRuntimeConfig
 
 
 def _provider_repository(

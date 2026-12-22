@@ -7,17 +7,11 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from astra_trade.libs.domain.errors import AdapterRejectedError, AdapterUnavailableError
-from astra_trade.libs.domain.trading import (
-    OrderRequest,
-    OrderSide,
-    OrderStatus,
-    OrderType,
-    PositionSide,
+from astra_trade.backend.modules.exchange.adapters.htx.common.errors import (
+    HtxApiError,
+    HtxTransportError,
 )
-from astra_trade.libs.exchange.htx.trading.perp import HtxPerpAdapter
-from astra_trade.libs.exchange.htx.transport.errors import HtxApiError, HtxTransportError
-from astra_trade.libs.exchange.htx.transport.models import (
+from astra_trade.backend.modules.exchange.adapters.htx.common.models import (
     HtxAccountBalance,
     HtxCancelResult,
     HtxFill,
@@ -26,6 +20,15 @@ from astra_trade.libs.exchange.htx.transport.models import (
     HtxOrderDetail,
     HtxPlaceOrderResult,
     HtxPosition,
+)
+from astra_trade.backend.modules.exchange.adapters.htx.trading.perp import HtxPerpAdapter
+from astra_trade.common.domain.errors import AdapterRejectedError, AdapterUnavailableError
+from astra_trade.common.domain.trading import (
+    OrderRequest,
+    OrderSide,
+    OrderStatus,
+    OrderType,
+    PositionSide,
 )
 
 

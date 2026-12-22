@@ -9,17 +9,18 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from astra_trade.apps.intel.pipeline import (
-    LlmTagger,
-    NarrativeGenerator,
+from astra_trade.backend.infra.db.model_registry import Base
+from astra_trade.backend.modules.intel.adapters.base import RawNewsItem
+from astra_trade.backend.modules.intel.repository.intel_repository import IntelRepository
+from astra_trade.backend.modules.intel.service.pipeline.aggregator import (
     SentimentAggregator,
     news_time_decay_weight,
-    normalize_news_item,
-    rule_tag_item,
 )
-from astra_trade.apps.intel.providers import RawNewsItem
-from astra_trade.libs.llm.model_response import ModelResponse
-from astra_trade.libs.storage.intel import IntelRepository, init_intel_db
+from astra_trade.backend.modules.intel.service.pipeline.llm_tagger import LlmTagger
+from astra_trade.backend.modules.intel.service.pipeline.narrative import NarrativeGenerator
+from astra_trade.backend.modules.intel.service.pipeline.normalizer import normalize_news_item
+from astra_trade.backend.modules.intel.service.pipeline.rule_tagger import rule_tag_item
+from astra_trade.backend.modules.llm.models.dto.model_response import ModelResponse
 
 
 class _FakeLlmClient:
@@ -72,9 +73,10 @@ def test_normalizer_and_rule_tagger() -> None:
 
 async def test_llm_tagger_batch_and_token_budget(tmp_path: Path) -> None:
     """LlmTagger 批量更新 ai_summary 与打分，超出每日 Token 上限时自动降级。"""
-    db_path = tmp_path / "astra_intel.db"
+    db_path = tmp_path / "intel.db"
     engine = create_async_engine(f"sqlite+aiosqlite:///{db_path.as_posix()}", future=True)
-    await init_intel_db(engine)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
     sf = async_sessionmaker(bind=engine, expire_on_commit=False, autoflush=False)
     try:
         repo = IntelRepository(sf)
@@ -168,9 +170,10 @@ async def test_narrative_dirty_flag_and_aggregator(tmp_path: Path) -> None:
     assert fake_client.calls == 1
 
     # 聚合器落盘校验。
-    db_path = tmp_path / "astra_intel.db"
+    db_path = tmp_path / "intel.db"
     engine = create_async_engine(f"sqlite+aiosqlite:///{db_path.as_posix()}", future=True)
-    await init_intel_db(engine)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
     sf = async_sessionmaker(bind=engine, expire_on_commit=False, autoflush=False)
     try:
         repo = IntelRepository(sf)
@@ -209,7 +212,8 @@ async def test_aggregator_6h_window_4h_top_events_and_renormalizes_without_news(
     """超过 6h 的旧闻不参与聚合，4~6h 新闻不进 top_events，无新闻时按比例归一化权重。"""
     db_path = tmp_path / "intel_window.db"
     engine = create_async_engine(f"sqlite+aiosqlite:///{db_path.as_posix()}", future=True)
-    await init_intel_db(engine)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
     sf = async_sessionmaker(bind=engine, expire_on_commit=False, autoflush=False)
     try:
         repo = IntelRepository(sf)

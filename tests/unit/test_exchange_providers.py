@@ -9,28 +9,28 @@ import pytest
 from fakes import FakeMarketData
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from astra_trade.apps.worker.accounts import AccountRuntime
-from astra_trade.libs.common.config import Settings
-from astra_trade.libs.domain.account import ExchangeAccountConfig, ExchangeConfig
-from astra_trade.libs.domain.trading import OrderRequest, OrderSide, OrderStatus, OrderType
-from astra_trade.libs.exchange.htx.market import HtxMarketProvider
-from astra_trade.libs.exchange.htx.trading.perp import HtxPerpAdapter
-from astra_trade.libs.exchange.htx.trading.provider import HtxLiveTradingSession
-from astra_trade.libs.exchange.hub import ExchangeMarketHub
-from astra_trade.libs.exchange.market import ExchangeMarket, backfill_limit
-from astra_trade.libs.exchange.providers import (
+from astra_trade.backend.modules.exchange.adapters.base import ProviderContext
+from astra_trade.backend.modules.exchange.adapters.htx.market.provider import HtxMarketProvider
+from astra_trade.backend.modules.exchange.adapters.htx.trading.perp import HtxPerpAdapter
+from astra_trade.backend.modules.exchange.adapters.htx.trading.provider import HtxLiveTradingSession
+from astra_trade.backend.modules.exchange.adapters.hub import ExchangeMarketHub
+from astra_trade.backend.modules.exchange.adapters.market import ExchangeMarket, backfill_limit
+from astra_trade.backend.modules.exchange.adapters.registry import (
     DEMO_MODE,
     LIVE_MODE,
     ExchangeProviderRegistry,
-    ProviderContext,
     UnsupportedExchangeError,
     default_provider_registry,
 )
-from astra_trade.libs.exchange.simulated import (
+from astra_trade.backend.modules.exchange.adapters.simulated.provider import (
     SimulatedTradingProvider,
     SimulatedTradingSession,
 )
-from astra_trade.libs.exchange.simulated.adapter import SimulatedTradingAdapter
+from astra_trade.backend.modules.exchange.adapters.simulated.trading import SimulatedTradingAdapter
+from astra_trade.backend.modules.trading.service.account_runtime import AccountRuntime
+from astra_trade.common.config.settings import Settings
+from astra_trade.common.domain.account import ExchangeAccountConfig, ExchangeConfig
+from astra_trade.common.domain.trading import OrderRequest, OrderSide, OrderStatus, OrderType
 
 SYMBOL = "BTC-USDT"
 
@@ -85,13 +85,9 @@ def _config(
     )
 
 
-def _context(
-    settings: Settings,
-    session_factory: async_sessionmaker[AsyncSession],
-    config: ExchangeAccountConfig,
-) -> ProviderContext:
+def _context(settings: Settings, config: ExchangeAccountConfig) -> ProviderContext:
     """构造提供者上下文。"""
-    return ProviderContext(settings=settings, config=config, session_factory=session_factory)
+    return ProviderContext(settings=settings, config=config)
 
 
 def _market_order(volume: str = "1") -> OrderRequest:
@@ -141,7 +137,7 @@ def test_registry_requires_credentials_follows_implementation() -> None:
     registry = default_provider_registry()
     assert registry.requires_credentials(_config(demo=True)) is False
     assert registry.requires_credentials(_config(demo=False)) is True
-    # 未实现的交易所按“需要凭证”处理，加载时跳过而不是让 Worker 崩溃。
+    # 未实现的交易所按“需要凭证”处理，加载时跳过而不是让后台服务崩溃。
     assert (
         registry.requires_credentials(_config(demo=False, exchange_code="okx", credentials=True))
         is True
@@ -155,9 +151,7 @@ def test_backfill_limit_caps_request_size() -> None:
     assert backfill_limit("1min", 0, 60_000 * 5_000) == 2000
 
 
-async def test_market_hub_shares_one_instance_per_exchange(
-    session_factory: async_sessionmaker[AsyncSession], tmp_path: Path
-) -> None:
+async def test_market_hub_shares_one_instance_per_exchange(tmp_path: Path) -> None:
     """同一交易所的多个账户共用一个行情实例；不同交易所各自独立。"""
     registry = ExchangeProviderRegistry()
     provider = _StubMarketProvider()
@@ -165,9 +159,9 @@ async def test_market_hub_shares_one_instance_per_exchange(
     hub = ExchangeMarketHub(registry)
     settings = Settings(data_dir=tmp_path)
 
-    first = hub.acquire(_context(settings, session_factory, _config(account_id=2)))
-    second = hub.acquire(_context(settings, session_factory, _config(account_id=3)))
-    other = hub.acquire(_context(settings, session_factory, _config(exchange_id=7, account_id=4)))
+    first = hub.acquire(_context(settings, _config(account_id=2)))
+    second = hub.acquire(_context(settings, _config(account_id=3)))
+    other = hub.acquire(_context(settings, _config(exchange_id=7, account_id=4)))
 
     assert first is second
     assert other is not first
@@ -185,9 +179,7 @@ async def test_market_hub_shares_one_instance_per_exchange(
     assert hub.size == 0
 
 
-async def test_market_hub_release_counts_references(
-    session_factory: async_sessionmaker[AsyncSession], tmp_path: Path
-) -> None:
+async def test_market_hub_release_counts_references(tmp_path: Path) -> None:
     """引用计数归零才释放行情；重复释放安全。"""
     registry = ExchangeProviderRegistry()
     provider = _StubMarketProvider()
@@ -195,8 +187,8 @@ async def test_market_hub_release_counts_references(
     hub = ExchangeMarketHub(registry)
     settings = Settings(data_dir=tmp_path)
 
-    hub.acquire(_context(settings, session_factory, _config(account_id=2)))
-    hub.acquire(_context(settings, session_factory, _config(account_id=3)))
+    hub.acquire(_context(settings, _config(account_id=2)))
+    hub.acquire(_context(settings, _config(account_id=3)))
 
     await hub.release(1)
     assert provider.closed == 0
@@ -247,16 +239,12 @@ async def test_market_session_backfills_and_filters_klines() -> None:
     await session.aclose()
 
 
-async def test_simulated_trading_uses_exchange_market(
-    session_factory: async_sessionmaker[AsyncSession], tmp_path: Path
-) -> None:
+async def test_simulated_trading_uses_exchange_market(tmp_path: Path) -> None:
     """模拟交易只替换交易侧：成交价与浮动盈亏来自交易所公共行情。"""
     market = FakeMarketData("1000")
     settings = Settings(data_dir=tmp_path)
     provider = SimulatedTradingProvider()
-    session = provider.build_trading(
-        _context(settings, session_factory, _config(demo=True)), market
-    )
+    session = provider.build_trading(_context(settings, _config(demo=True)), market)
     assert isinstance(session, SimulatedTradingSession)
 
     await session.sync_position_mode()
@@ -275,13 +263,11 @@ async def test_simulated_trading_uses_exchange_market(
     await session.aclose()
 
 
-async def test_live_trading_session_exposes_htx_adapter(
-    session_factory: async_sessionmaker[AsyncSession], tmp_path: Path
-) -> None:
+async def test_live_trading_session_exposes_htx_adapter(tmp_path: Path) -> None:
     """实盘交易会话提供 HTX 适配器，且不参与本地撮合。"""
     settings = Settings(data_dir=tmp_path)
     session = default_provider_registry().build_trading(
-        _context(settings, session_factory, _config(demo=False)), FakeMarketData()
+        _context(settings, _config(demo=False)), FakeMarketData()
     )
     assert isinstance(session, HtxLiveTradingSession)
     assert isinstance(session.adapter, HtxPerpAdapter)

@@ -6,8 +6,11 @@ from decimal import Decimal
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from astra_trade.libs.storage.models.strategy import StrategyDirectConfig, StrategyInfo
-from astra_trade.libs.storage.repositories.leverage import LeverageRepository
+from astra_trade.backend.modules.exchange.repository.leverage_repository import LeverageRepository
+from astra_trade.backend.modules.trading.models.entity.strategy import (
+    StrategyDirectConfig,
+    StrategyInfo,
+)
 
 
 async def _seed_direct_strategy(

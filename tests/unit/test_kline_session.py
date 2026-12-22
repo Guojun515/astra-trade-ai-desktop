@@ -5,10 +5,9 @@ from __future__ import annotations
 from decimal import Decimal
 from typing import Any
 
-from astra_trade.apps.agent.scanner import due_symbols_at, next_bar_close_ms
-from astra_trade.apps.desktop.viewmodels.context import parse_ui_settings
-from astra_trade.apps.worker.tool_backend.worker import WorkerToolBackend
-from astra_trade.libs.market.kline_session import (
+from astra_trade.backend.modules.agent.auto.job import due_symbols_at, next_bar_close_ms
+from astra_trade.backend.modules.trading.service.tool_backend import WorkerToolBackend
+from astra_trade.common.domain.kline_session import (
     DAY_MS,
     HOUR_MS,
     KlineSessionMode,
@@ -17,6 +16,7 @@ from astra_trade.libs.market.kline_session import (
     resample_daily_from_1h,
     session_offset_ms,
 )
+from astra_trade.desktop.stores.context import parse_ui_settings
 
 
 def _make_1h_bars(start_ms: int, count: int) -> list[dict[str, Any]]:

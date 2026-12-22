@@ -14,7 +14,7 @@ pytestmark = pytest.mark.skipif(
 
 def test_light_tokens_follow_new_canvas_and_card() -> None:
     """验证第一阶段画布、卡片边框与行线 token。"""
-    from astra_trade.apps.desktop.theme.tokens import LIGHT_TOKENS
+    from astra_trade.desktop.styles.tokens import LIGHT_TOKENS
 
     assert LIGHT_TOKENS.bg == "#F4F6FA"
     assert LIGHT_TOKENS.surface == "#FFFFFF"
@@ -29,8 +29,8 @@ def test_data_table_column_configuration_and_empty_state() -> None:
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QApplication, QHeaderView
 
-    from astra_trade.apps.desktop.widgets.data_table import ROW_HEIGHT, Column, DataTable
-    from astra_trade.apps.desktop.widgets.empty_state import EmptyStateWidget
+    from astra_trade.desktop.components.common.data_table import ROW_HEIGHT, Column, DataTable
+    from astra_trade.desktop.components.common.empty_state import EmptyStateWidget
 
     app = QApplication.instance() or QApplication([])
     table = DataTable(
@@ -79,7 +79,7 @@ def test_status_badge_tones_and_dot() -> None:
     """验证状态徽章语义色与圆点。"""
     from PySide6.QtWidgets import QApplication
 
-    from astra_trade.apps.desktop.widgets.status_badge import StatusBadge
+    from astra_trade.desktop.components.common.status_badge import StatusBadge
 
     app = QApplication.instance() or QApplication([])
     badge = StatusBadge("运行中", "success", dot=True)
@@ -96,8 +96,8 @@ def test_status_dot_tooltip_keeps_description_after_refresh() -> None:
     """验证状态灯悬停提示包含服务说明，且状态刷新后不被覆盖。"""
     from PySide6.QtWidgets import QApplication
 
-    from astra_trade.apps.desktop.theme.tokens import LIGHT_TOKENS
-    from astra_trade.apps.desktop.widgets.status_dot import StatusDot
+    from astra_trade.desktop.components.common.status_dot import StatusDot
+    from astra_trade.desktop.styles.tokens import LIGHT_TOKENS
 
     app = QApplication.instance() or QApplication([])
     dot = StatusDot(
@@ -134,7 +134,7 @@ def test_segmented_control_changed_signal() -> None:
     """验证分段控件互斥与 changed 信号。"""
     from PySide6.QtWidgets import QApplication
 
-    from astra_trade.apps.desktop.widgets.segmented_control import SegmentedControl
+    from astra_trade.desktop.components.common.segmented_control import SegmentedControl
 
     app = QApplication.instance() or QApplication([])
     control = SegmentedControl(["今日", "7日", "30日"])
@@ -157,7 +157,7 @@ def test_empty_state_action_and_message() -> None:
     """验证空态组件文案与主操作。"""
     from PySide6.QtWidgets import QApplication
 
-    from astra_trade.apps.desktop.widgets.empty_state import EmptyStateWidget
+    from astra_trade.desktop.components.common.empty_state import EmptyStateWidget
 
     app = QApplication.instance() or QApplication([])
     state = EmptyStateWidget(
@@ -182,9 +182,9 @@ def test_form_label_mark_is_centered_and_theme_driven() -> None:
     """验证必填星号默认红色、中途非必填只置灰不隐藏，颜色走 QSS。"""
     from PySide6.QtWidgets import QApplication, QFormLayout, QLineEdit
 
-    from astra_trade.apps.desktop.theme.styles import build_stylesheet
-    from astra_trade.apps.desktop.theme.tokens import DARK_TOKENS, LIGHT_TOKENS
-    from astra_trade.apps.desktop.widgets.forms import REQUIRED_MARK, FormLabel, form_row
+    from astra_trade.desktop.components.common.forms import REQUIRED_MARK, FormLabel, form_row
+    from astra_trade.desktop.styles.styles import build_stylesheet
+    from astra_trade.desktop.styles.tokens import DARK_TOKENS, LIGHT_TOKENS
 
     app = QApplication.instance() or QApplication([])
     # U+2217（ASTERISK OPERATOR）字形本身垂直居中，U+002A 会明显偏上。
@@ -234,7 +234,7 @@ def test_inline_actions_tone_and_signal() -> None:
     """验证操作列文字按钮与危险色。"""
     from PySide6.QtWidgets import QApplication
 
-    from astra_trade.apps.desktop.widgets.inline_actions import (
+    from astra_trade.desktop.components.common.inline_actions import (
         InlineAction,
         InlineActionsCell,
     )
@@ -264,8 +264,8 @@ def test_toast_floats_at_top_center() -> None:
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QApplication, QLabel, QWidget
 
-    from astra_trade.apps.desktop.theme.tokens import LIGHT_TOKENS
-    from astra_trade.apps.desktop.widgets.toast import show_toast
+    from astra_trade.desktop.components.common.toast import show_toast
+    from astra_trade.desktop.styles.tokens import LIGHT_TOKENS
 
     app = QApplication.instance() or QApplication([])
 
@@ -303,8 +303,8 @@ def test_toast_clips_overlong_message() -> None:
     """验证超长错误（如网关 JSON）会被压成一段并截断。"""
     from PySide6.QtWidgets import QApplication, QLabel, QWidget
 
-    from astra_trade.apps.desktop.theme.tokens import LIGHT_TOKENS
-    from astra_trade.apps.desktop.widgets.toast import show_toast
+    from astra_trade.desktop.components.common.toast import show_toast
+    from astra_trade.desktop.styles.tokens import LIGHT_TOKENS
 
     app = QApplication.instance() or QApplication([])
     host = QWidget()
@@ -324,8 +324,8 @@ def test_cell_widget_hides_item_text() -> None:
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QApplication, QHeaderView
 
-    from astra_trade.apps.desktop.widgets.data_table import Column, DataTable
-    from astra_trade.apps.desktop.widgets.inline_actions import (
+    from astra_trade.desktop.components.common.data_table import Column, DataTable
+    from astra_trade.desktop.components.common.inline_actions import (
         InlineAction,
         InlineActionsCell,
     )
@@ -358,7 +358,7 @@ def test_cell_widget_hides_item_text() -> None:
 
 def test_money_text_uses_two_zeros_for_whole_values() -> None:
     """金额小数全零时保留两位，非零时保留 8 位精度。"""
-    from astra_trade.apps.desktop.viewmodels.formatting import decimal_text, signed_text
+    from astra_trade.desktop.utils.formatting import decimal_text, signed_text
 
     assert decimal_text("1000") == "1,000.00"
     assert decimal_text("1000.00") == "1,000.00"

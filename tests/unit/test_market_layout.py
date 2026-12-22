@@ -20,9 +20,9 @@ def _app() -> Any:
 
 
 def _show_page(width: int) -> tuple[Any, Any, Any]:
-    from astra_trade.apps.desktop.theme.styles import build_stylesheet
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.market import MarketPage
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.styles.styles import build_stylesheet
+    from astra_trade.desktop.views.overview.market.market import MarketPage
 
     app = _app()
     context = DesktopContext()
@@ -53,7 +53,7 @@ def _show_page(width: int) -> tuple[Any, Any, Any]:
 @pytest.mark.parametrize("width", [1280, 1920])
 def test_market_list_keeps_price_and_change_fully_visible(width: int) -> None:
     """两种窗口宽度下价格与涨跌胶囊都不被压缩或裁切。"""
-    from astra_trade.apps.desktop.widgets.market_row import CoinBadge
+    from astra_trade.desktop.components.trading.market_row import CoinBadge
 
     app, context, page = _show_page(width)
     assert page.market_panel.width() == 270

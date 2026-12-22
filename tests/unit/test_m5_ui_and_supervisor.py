@@ -7,56 +7,40 @@ import importlib.util
 from pathlib import Path
 from typing import Any
 
-import httpx
 import pytest
 from fastapi.testclient import TestClient
 from test_supervisor_api import FakeManager
 
-from astra_trade.apps.supervisor.api import create_app
-from astra_trade.libs.common.config import get_settings
-from astra_trade.libs.storage.db import dispose_engine, get_engine
-from astra_trade.libs.storage.models import Base
+from astra_trade.backend.app import create_app
+from astra_trade.backend.infra.db.engine import dispose_engine, get_engine
+from astra_trade.backend.infra.db.model_registry import Base
+from astra_trade.common.config.settings import get_settings
 
 TOKEN = "test-token"
 HEADERS = {"X-Astra-Token": TOKEN}
 
 
-class _MockWorkerClient:
-    async def request(
-        self,
-        method: str,
-        path: str,
-        *,
-        json: Any = None,
-        params: dict[str, Any] | None = None,
-        timeout: float | None = None,
-    ) -> Any:
-        if path == "/api/tools":
-            return {
-                "tools": [
-                    {
-                        "name": "get_market_snapshot",
-                        "description": "获取行情快照",
-                        "requires_auth": False,
-                    }
-                ]
+class _MockWorkerRuntime:
+    """提供行情查询所需最小成员的交易运行时替身。"""
+
+    kline_session_mode = "rolling_24h"
+
+
+class _MockAgentRuntime:
+    """提供工具目录与重载方法的 Agent 运行时替身。"""
+
+    async def reload(self) -> None:
+        return None
+
+    def tool_descriptors(self) -> list[dict[str, Any]]:
+        """返回固定工具目录。"""
+        return [
+            {
+                "name": "get_market_snapshot",
+                "description": "获取行情快照",
+                "requires_auth": False,
             }
-        if path == "/api/market/derivatives":
-            return {"summary": {"funding_rate": 0.00012}, "series": [{"value": 0.00012}]}
-        return {"ok": True}
-
-
-class _OfflineIntelClient:
-    async def request(
-        self,
-        method: str,
-        path: str,
-        *,
-        json: Any = None,
-        params: dict[str, Any] | None = None,
-        timeout: float | None = None,
-    ) -> Any:
-        raise httpx.ConnectError("intel offline")
+        ]
 
 
 @pytest.fixture()
@@ -77,8 +61,8 @@ def supervisor_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     app = create_app(
         FakeManager(),
         TOKEN,
-        worker_client=_MockWorkerClient(),
-        intel_client=_OfflineIntelClient(),
+        worker_runtime=_MockWorkerRuntime(),
+        agent_runtime=_MockAgentRuntime(),
     )
     with TestClient(app) as client:
         yield client
@@ -127,12 +111,11 @@ def test_supervisor_prompts_crud_and_preview(supervisor_client: TestClient) -> N
 
 
 def test_supervisor_tools_and_intel_degradation(supervisor_client: TestClient) -> None:
-    """工具目录聚合 worker/intel 状态；Intel 离线时快照优雅降级且数据源密钥脱敏。"""
+    """工具目录由 agent 模块统一提供；Intel 离线时快照优雅降级且数据源密钥脱敏。"""
     tools_resp = supervisor_client.get("/api/agent/tools", headers=HEADERS)
     assert tools_resp.status_code == 200
     tools_data = tools_resp.json()
-    assert tools_data["services"]["worker"] == "online"
-    assert tools_data["services"]["intel"] == "offline"
+    assert tools_data["services"]["agent"] == "online"
     assert any(t["name"] == "get_market_snapshot" for t in tools_data["tools"])
 
     snap_resp = supervisor_client.get("/api/intel/snapshot?symbols=BTC-USDT", headers=HEADERS)
@@ -171,8 +154,8 @@ def test_agent_config_four_tabs_and_sentiment_tab() -> None:
     """AgentConfigPage 拥有 4 个页签，第 4 页签挂载免费舆情数据源配置。"""
     from PySide6.QtWidgets import QApplication
 
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.agent_config import AgentConfigPage
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.views.config.agent_config.agent_config import AgentConfigPage
 
     app = QApplication.instance() or QApplication([])
     context = DesktopContext()
@@ -213,8 +196,8 @@ def test_market_page_sentiment_badges_and_panel_linkage() -> None:
     """MarketPage 页头情绪胶囊随快照更新，且切换交易对联动底部舆情板块。"""
     from PySide6.QtWidgets import QApplication
 
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.market import MarketPage
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.views.overview.market.market import MarketPage
 
     app = QApplication.instance() or QApplication([])
     context = DesktopContext()
@@ -254,8 +237,8 @@ def test_agent_config_fetch_apply_and_prompt_titles() -> None:
     """AgentConfigPage.fetch_data/apply_data 正确回填监控交易对与任务绑定，且提示词标题支持换行不截断。"""
     from PySide6.QtWidgets import QApplication
 
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.agent_config import AgentConfigPage
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.views.config.agent_config.agent_config import AgentConfigPage
 
     class _FakeClient:
         def agent_config(self) -> dict[str, Any]:
@@ -274,7 +257,13 @@ def test_agent_config_fetch_apply_and_prompt_titles() -> None:
             return [{"model_id": "m1", "label": "GPT-4o"}]
 
         def exchanges(self) -> list[dict[str, Any]]:
-            return [{"exchange_id": 1, "is_default": True, "symbols": ["BTC-USDT", "ETH-USDT", "SOL-USDT"]}]
+            return [
+                {
+                    "exchange_id": 1,
+                    "is_default": True,
+                    "symbols": ["BTC-USDT", "ETH-USDT", "SOL-USDT"],
+                }
+            ]
 
         def intel_sources(self) -> list[dict[str, Any]]:
             raise RuntimeError("intel offline")
@@ -303,12 +292,17 @@ def test_agent_config_trade_mode_applies_uppercase_and_lowercase() -> None:
     """AgentConfigPage 正确回填后端大写 trade_mode（DIRECT/GRID/AUTO）并保持选中项一致。"""
     from PySide6.QtWidgets import QApplication
 
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.agent_config import AgentConfigPage
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.views.config.agent_config.agent_config import AgentConfigPage
 
     QApplication.instance() or QApplication([])
     page = AgentConfigPage(DesktopContext())
-    for raw_mode, expected in (("DIRECT", "DIRECT"), ("GRID", "GRID"), ("direct", "DIRECT"), ("AUTO", "AUTO")):
+    for raw_mode, expected in (
+        ("DIRECT", "DIRECT"),
+        ("GRID", "GRID"),
+        ("direct", "DIRECT"),
+        ("AUTO", "AUTO"),
+    ):
         page.apply_data(
             {
                 "agent_config": {
@@ -337,8 +331,8 @@ def test_risk_page_constructs_and_applies_trailing_and_atr_tp() -> None:
     """RiskPage 可正常实例化并回填保本移动止损与 AGENT 上限止盈字段。"""
     from PySide6.QtWidgets import QApplication
 
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.risk import RiskPage
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.views.config.risk.risk import RiskPage
 
     QApplication.instance() or QApplication([])
     page = RiskPage(DesktopContext())

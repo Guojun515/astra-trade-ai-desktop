@@ -40,7 +40,7 @@
 ### 顶部状态栏（64px，固定展示）
 
 - **左侧面包屑**：动态展示当前分组与页面（如 `交易 / AI Agent`、`配置 / 模型配置`）。
-- **进程与连接状态胶囊（可点击直达）**：`Supervisor`、`Agent`、`Worker`、`HTX`；点击前三者直接跳转 `系统设置 → 运行维护`，点击 `HTX` 直接跳转 `交易所配置`。
+- **进程与连接状态胶囊（可点击直达）**：`后台服务`、`Agent`、`Worker`、`HTX`；点击前三者直接跳转 `系统设置 → 运行维护`，点击 `HTX` 直接跳转 `交易所配置`。
 - **实盘 / 模拟徽章**：常驻于账户选择器左侧，实盘使用琥珀/浅红警示胶囊，模拟盘使用浅蓝胶囊，避免误操作。
 - **交易账户选择器**：支持多交易所多合约账户分组切换，切换后二次确认并联动全部账户级页面。
 - **通知入口**：铃铛按钮点击后以顶部 Toast 展示最近一次后台错误（无记录时提示「暂无新通知」），完整拦截与异常记录在「交易与风控日志 / 模型日志与审计」查看。
@@ -86,7 +86,7 @@
   - 自定义 `Candles(pg.GraphicsObject)` 使用浮点数据坐标绘制蜡烛，影线为 cosmetic 1px 画笔；实体宽度按当前纵轴缩放比例把逻辑像素换算为价格跨度（约为相邻间距的 55%），避免硬编码数据坐标下限撑坏低价币种画面。
   - 共用 `PriceAxis`、`TimeAxis`、`Crosshair` 抽离至 `charts/plot.py`；蜡烛与成交量共用同一个 `PlotWidget` 画布与时间轴，成交量固定占据底部约 18% 区间绘制。
   - 自适应默认展示约 100 根 K 线，默认请求约 30 天历史（上限 1000 根），支持滚轮缩放、拖动平移、双击复位与主题同步重绘。
-  - 数据来源为 Trading Worker / Supervisor 的 HTTP + WebSocket，UI 不直连交易所。
+  - 数据来源为 Trading Worker / 后台服务 的 HTTP + WebSocket，UI 不直连交易所。
 
 ## 四、交易模块
 
@@ -154,7 +154,7 @@
 - **页头**：标题右侧紧贴实时熔断状态徽章（如绿标 `熔断状态：正常` / 红标 `已熔断`）；右侧为 `重置` 与蓝色 `保存风控配置` 按钮。
 - **一级下划线页签**：`全局风控`、`币种覆盖 (n)`。
 - **全局风控页签**：
-  - 上半区 1:1 双卡：左卡「仓位与限额」（系统交易开关、最大杠杆只读、单策略最大名义仓位、总名义额度仓位）；右卡「止损与止盈」（浅蓝 `AlertBanner` 提示「强制止损 · 由 Supervisor 强制执行」+ `强制开启` 徽章、ATR 三列等宽、止盈模式与距离）。
+  - 上半区 1:1 双卡：左卡「仓位与限额」（系统交易开关、最大杠杆只读、单策略最大名义仓位、总名义额度仓位）；右卡「止损与止盈」（浅蓝 `AlertBanner` 提示「强制止损 · 由 后台服务 强制执行」+ `强制开启` 徽章、ATR 三列等宽、止盈模式与距离）。
   - 下半区紧凑通栏卡：「AI 反向研判」（启用开关、反向置信度阈值、冷却时间）。
 - **币种覆盖页签**：顶部 `+ 新增覆盖` 按钮 + 表格（币种 / 单策略仓位上限 / ATR / 止盈 / 操作），留空字段继承账户默认。
 
@@ -252,7 +252,7 @@ UI 禁止在业务代码硬编码颜色，统一使用语义 token：
 ## 九、UI 代码结构
 
 ```text
-apps/desktop/
+desktop/
 ├── app.py                     # QApplication、主题、启动页、主窗口启动
 ├── main_window.py             # 主窗口：13 项 4 分组导航 + 顶部栏 + 懒加载页面栈
 ├── startup_loading.py         # 深色启动页
@@ -308,8 +308,8 @@ apps/desktop/
 
 ### 边界约束
 
-- UI 只通过 Supervisor 的 HTTP / WebSocket 访问后端，不直接访问 SQLite 或交易所 API。
-- 依赖边界由架构单测约束：`apps.desktop` 仅可依赖 `libs.common`、`libs.domain`、`libs.prompts`，不得引用其它 `apps.*` 或 `libs.storage` / `libs.llm` / `libs.exchange` / `libs.trading` 等内部实现。
+- UI 只通过 后台服务 的 HTTP / WebSocket 访问后端，不直接访问 SQLite 或交易所 API。
+- 依赖边界由架构单测约束：`desktop` 仅可依赖 `common`、`common.domain`、`backend.modules.agent.prompts`，不得引用其它 `apps.*` 或 `backend` / `libs.trading` 等内部实现。
 - 枚举编码在 `viewmodels/labels.py` 统一映射为中文展示，存储与 API 请求体保留英文编码。
 - 错误提示与确认弹窗统一使用 `MessageDialog` 与 `format_api_error`，禁止直接使用 `QMessageBox` 或裸抛异常文本。
 
@@ -317,7 +317,7 @@ apps/desktop/
 
 - 窗口：`580 × 300` 无边框透明居中窗口，内含 `540 × 260` 深蓝黑渐变圆角主卡片与右侧低透明度网格/K 线装饰。
 - 状态胶囊：`Core Engine` / `AI Agent` / `Trading Worker` 支持 `pending / loading / ready` 与脉冲动效；单 `QTimer`（16ms）驱动平滑进度条，全部就绪后淡出关闭。
-- 打包：`packaging/astra_trade.spec` 包含 `apps/desktop/assets` 与多尺寸 `app_icon.ico`，启动链路通过 `ASTRA_SKIP_SPLASH=1` 避免重复展示启动页。
+- 打包：`packaging/astra_trade.spec` 包含 `desktop/assets` 与多尺寸 `app_icon.ico`，启动链路通过 `ASTRA_SKIP_SPLASH=1` 避免重复展示启动页。
 
 ## 十一、预留边界与后续规划
 

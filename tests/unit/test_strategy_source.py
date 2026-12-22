@@ -8,15 +8,15 @@ from decimal import Decimal
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from astra_trade.libs.domain.risk import TakeProfitMode
-from astra_trade.libs.domain.strategy import (
+from astra_trade.backend.modules.trading.repository.strategy_repository import StrategyRepository
+from astra_trade.common.domain.risk import TakeProfitMode
+from astra_trade.common.domain.strategy import (
     DirectConfig,
     StrategyDefinition,
     StrategyMode,
     StrategySource,
     StrategyValidationError,
 )
-from astra_trade.libs.storage.repositories.strategy import StrategyRepository
 
 
 def manual_strategy(strategy_id: str = "str_manual") -> StrategyDefinition:

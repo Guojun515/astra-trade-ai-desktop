@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -9,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from astra_trade import __version__
-from astra_trade.apps.launcher.main import main
+from astra_trade.launcher.main import main
 
 # 非 Windows 平台没有该常量，用 0 表示“不校验脱离标志”。
 _DETACHED = getattr(subprocess, "DETACHED_PROCESS", 0)
@@ -25,8 +26,9 @@ def _capture_supervisor_spawn(
     monkeypatch: pytest.MonkeyPatch, *, log_console: bool, logs_dir: Path
 ) -> dict[str, object]:
     """替换 Popen，抓取启动 Supervisor 时传入的参数。"""
-    from astra_trade.apps.launcher import main as launcher_module
-    from astra_trade.libs.common.config import Settings
+    from astra_trade.common.config.settings import Settings
+
+    launcher_module = importlib.import_module("astra_trade.launcher.main")
 
     captured: dict[str, object] = {}
 
@@ -46,7 +48,7 @@ def test_start_supervisor_inherits_console_in_development(
     """验证开发环境不重定向输出，Supervisor 日志直接进 IDE 控制台。"""
     captured = _capture_supervisor_spawn(monkeypatch, log_console=True, logs_dir=tmp_path)
 
-    assert "astra_trade.apps.supervisor.main" in captured["command"]
+    assert "astra_trade.backend.main" in captured["command"]
     assert "stdout" not in captured
     assert "stderr" not in captured
     flags = captured.get("creationflags", 0)
@@ -84,8 +86,9 @@ def test_stop_supervisor_posts_shutdown_and_waits_exit(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """验证 --restart 路径先调 /api/shutdown，并等到健康检查不再通过。"""
-    from astra_trade.apps.launcher import main as launcher_module
-    from astra_trade.libs.common.config import Settings
+    from astra_trade.common.config.settings import Settings
+
+    launcher_module = importlib.import_module("astra_trade.launcher.main")
 
     posted: list[str] = []
 
@@ -107,8 +110,9 @@ def test_stop_supervisor_fails_fast_on_bad_token(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """验证 401 立即失败：端口上是令牌不同的另一个 Supervisor，不该干等。"""
-    from astra_trade.apps.launcher import main as launcher_module
-    from astra_trade.libs.common.config import Settings
+    from astra_trade.common.config.settings import Settings
+
+    launcher_module = importlib.import_module("astra_trade.launcher.main")
 
     monkeypatch.setattr(
         launcher_module.httpx,
@@ -126,7 +130,7 @@ def test_stop_supervisor_fails_fast_on_bad_token(
 
 def test_tail_log_prefers_process_log(tmp_path: Path) -> None:
     """验证启动失败诊断优先读取 supervisor.log。"""
-    from astra_trade.apps.launcher.main import _tail_log
+    from astra_trade.launcher.main import _tail_log
 
     log_path = tmp_path / "supervisor.log"
     log_path.write_text("supervisor 启动失败\n", encoding="utf-8")
@@ -136,7 +140,7 @@ def test_tail_log_prefers_process_log(tmp_path: Path) -> None:
 
 def test_tail_log_falls_back_to_shared_log(tmp_path: Path) -> None:
     """验证 supervisor.log 为空（开发环境不重定向）时回退到共用日志。"""
-    from astra_trade.apps.launcher.main import _tail_log
+    from astra_trade.launcher.main import _tail_log
 
     log_path = tmp_path / "supervisor.log"
     log_path.write_text("", encoding="utf-8")
@@ -169,8 +173,9 @@ def _prepare_main(
     process: _FakeProcess,
 ) -> None:
     """把 main() 的外部依赖全部换成可断言的桩。"""
-    from astra_trade.apps.launcher import main as launcher_module
-    from astra_trade.libs.common.config import Settings
+    from astra_trade.common.config.settings import Settings
+
+    launcher_module = importlib.import_module("astra_trade.launcher.main")
 
     monkeypatch.setattr(launcher_module, "configure_logging", lambda: None)
     monkeypatch.setattr(launcher_module, "set_windows_app_user_model_id", lambda: None)

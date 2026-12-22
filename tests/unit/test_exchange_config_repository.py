@@ -8,9 +8,9 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from astra_trade.libs.common.security.secrets import SecretBox, generate_fernet_key
-from astra_trade.libs.storage.models.exchange import ExchangeAccount
-from astra_trade.libs.storage.repositories.exchange import ExchangeRepository
+from astra_trade.backend.infra.security.secrets import SecretBox, generate_fernet_key
+from astra_trade.backend.modules.exchange.models.entity.exchange import ExchangeAccount
+from astra_trade.backend.modules.exchange.repository.exchange_repository import ExchangeRepository
 
 
 def _repository(
@@ -279,14 +279,14 @@ async def test_account_scoping_isolates_orders(
     """验证不同账户的订单与持仓互不干扰。"""
     from decimal import Decimal
 
-    from astra_trade.libs.domain.trading import (
+    from astra_trade.backend.modules.trading.repository.trading_repository import TradingRepository
+    from astra_trade.common.domain.trading import (
         OrderRequest,
         OrderSide,
         OrderType,
         PositionSide,
         PositionSnapshot,
     )
-    from astra_trade.libs.storage.repositories.trading import TradingRepository
 
     account_a = TradingRepository(session_factory, exchange_id=1, account_id=1)
     account_b = TradingRepository(session_factory, exchange_id=1, account_id=2)
@@ -331,14 +331,14 @@ async def test_delete_account_cascades_scoped_data(
 
     from sqlalchemy import func
 
-    from astra_trade.libs.storage.models.exchange import AccountLeverage
-    from astra_trade.libs.storage.models.risk import RiskRecord
-    from astra_trade.libs.storage.models.strategy import (
+    from astra_trade.backend.modules.exchange.models.entity.exchange import AccountLeverage
+    from astra_trade.backend.modules.trading.models.entity.risk import RiskRecord
+    from astra_trade.backend.modules.trading.models.entity.strategy import (
         StrategyDirectConfig,
         StrategyExecution,
         StrategyInfo,
     )
-    from astra_trade.libs.storage.models.trading import (
+    from astra_trade.backend.modules.trading.models.entity.trading import (
         TradeAccountSnapshot,
         TradeEvent,
         TradeFill,

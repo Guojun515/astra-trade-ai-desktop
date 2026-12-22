@@ -7,18 +7,22 @@ from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any
 
-from astra_trade.apps.worker.runtime import TradingWorkerRuntime
-from astra_trade.libs.common.time import utc_now_ms
-from astra_trade.libs.exchange.htx.transport.ws import HtxWsMessage
-from astra_trade.libs.exchange.models import (
+from astra_trade.backend.modules.exchange.adapters.htx.client.ws import HtxWsMessage
+from astra_trade.backend.modules.exchange.models.dto.exchange import (
     DepthLevel,
     Kline,
     MarketDepth,
     MarketTrade,
     Ticker,
 )
-from astra_trade.libs.market.freshness import MarketFreshnessGuard
-from astra_trade.libs.market.stream import TRADE_BUFFER_LIMIT, MarketInterestRouter, MarketStreamHub
+from astra_trade.backend.modules.market.common.freshness import MarketFreshnessGuard
+from astra_trade.backend.modules.market.job.market_stream import (
+    TRADE_BUFFER_LIMIT,
+    MarketInterestRouter,
+    MarketStreamHub,
+)
+from astra_trade.backend.modules.trading.service.runtime import TradingWorkerRuntime
+from astra_trade.common.utils.time import utc_now_ms
 
 
 class FakeStreamClient:
@@ -512,16 +516,19 @@ async def test_interest_router_reports_hub_errors() -> None:
 
 
 def test_worker_ws_market_without_hub() -> None:
-    """验证假运行时（无行情总线）时 /ws/market 返回断开状态并关闭。"""
+    """验证无行情中继（无行情总线）时 /ws/market 返回断开状态并关闭。"""
     from fastapi.testclient import TestClient
 
-    from astra_trade.apps.worker.api import create_worker_app
+    from astra_trade.backend.app import create_app
 
-    class MinimalRuntime:
-        market = None
-        tools = None
+    class _MinimalManager:
+        def set_listener(self, listener: object) -> None:
+            self.listener = listener
 
-    app = create_worker_app(MinimalRuntime(), "test-token", start_runtime=False)
+        async def stop_all(self) -> None:
+            return None
+
+    app = create_app(_MinimalManager(), "test-token", start_processes=False)  # type: ignore[arg-type]
     client = TestClient(app)
     with client.websocket_connect("/ws/market?token=test-token") as ws:
         event = ws.receive_json()

@@ -4,22 +4,23 @@ from __future__ import annotations
 
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fakes import FakeMarketData
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from astra_trade.libs.common.security.secrets import SecretBox, generate_fernet_key
-from astra_trade.libs.domain.errors import AdapterRejectedError
-from astra_trade.libs.domain.trading import (
+from astra_trade.backend.infra.security.secrets import SecretBox, generate_fernet_key
+from astra_trade.backend.modules.exchange.adapters.simulated.trading import SimulatedTradingAdapter
+from astra_trade.backend.modules.exchange.repository.exchange_repository import ExchangeRepository
+from astra_trade.common.domain.errors import AdapterRejectedError
+from astra_trade.common.domain.trading import (
     OrderRequest,
     OrderSide,
     OrderStatus,
     OrderType,
     PositionSide,
 )
-from astra_trade.libs.exchange.simulated.adapter import SimulatedTradingAdapter
-from astra_trade.libs.storage.repositories.exchange import ExchangeRepository
 
 SYMBOL = "BTC-USDT"
 
@@ -37,6 +38,24 @@ async def _simulated_account(
     exchange = await repository.save_exchange(exchange_code="htx", demo=True)
     account = await repository.save_account(exchange_id=exchange.id, demo_balance=balance)
     return exchange.id, account.id
+
+
+def _adapter(
+    market: Any,
+    session_factory: async_sessionmaker[AsyncSession],
+    *,
+    account_id: int,
+    **kwargs: Any,
+) -> SimulatedTradingAdapter:
+    """构造模拟交易适配器（虚拟资金由交易所服务层读取）。"""
+    from astra_trade.backend.modules.exchange.service import demo_balance_provider
+
+    return SimulatedTradingAdapter(
+        market,
+        demo_balance_provider(session_factory, account_id),
+        account_id=account_id,
+        **kwargs,
+    )
 
 
 def _market_order(side: OrderSide, volume: str, *, reduce_only: bool = False) -> OrderRequest:
@@ -68,7 +87,7 @@ async def test_market_order_fills_at_current_price(
 ) -> None:
     """市价单立即按模拟价成交，余额按杠杆扣减保证金。"""
     exchange_id, account_id = await _simulated_account(session_factory)
-    adapter = SimulatedTradingAdapter(
+    adapter = _adapter(
         FakeMarketData("1000"), session_factory, account_id=account_id, exchange_id=exchange_id
     )
     await adapter.set_leverage(symbol=SYMBOL, leverage=10)
@@ -102,7 +121,7 @@ async def test_contract_size_scales_notional_and_pnl(
     """模拟盘名义价值、保证金与盈亏必须乘以合约面值（BTC-USDT 0.001）。"""
     _, account_id = await _simulated_account(session_factory, balance="1000")
     market = FakeMarketData("1000")
-    adapter = SimulatedTradingAdapter(market, session_factory, account_id=account_id)
+    adapter = _adapter(market, session_factory, account_id=account_id)
     await adapter.set_leverage(symbol=SYMBOL, leverage=10)
 
     await adapter.place_order(
@@ -154,7 +173,7 @@ async def test_limit_order_waits_until_price_crosses(
     """限价单先挂单，价格穿越后由 poll_fills 撮合。"""
     _, account_id = await _simulated_account(session_factory)
     market = FakeMarketData("1000")
-    adapter = SimulatedTradingAdapter(market, session_factory, account_id=account_id)
+    adapter = _adapter(market, session_factory, account_id=account_id)
 
     order = await adapter.place_order(_limit_buy("900"), client_order_id="client-2")
     assert order.status is OrderStatus.NEW
@@ -177,7 +196,7 @@ async def test_cancel_order_is_idempotent(
 ) -> None:
     """撤单成功；重复撤单与终态订单按幂等成功处理。"""
     _, account_id = await _simulated_account(session_factory)
-    adapter = SimulatedTradingAdapter(FakeMarketData(), session_factory, account_id=account_id)
+    adapter = _adapter(FakeMarketData(), session_factory, account_id=account_id)
     order = await adapter.place_order(_limit_buy("900"), client_order_id="client-3")
 
     first = await adapter.cancel_order(symbol=SYMBOL, order_id=order.exchange_order_id)
@@ -198,7 +217,7 @@ async def test_get_order_rejects_unknown_order(
 ) -> None:
     """查询不存在的订单抛出适配器拒绝错误。"""
     _, account_id = await _simulated_account(session_factory)
-    adapter = SimulatedTradingAdapter(FakeMarketData(), session_factory, account_id=account_id)
+    adapter = _adapter(FakeMarketData(), session_factory, account_id=account_id)
     with pytest.raises(AdapterRejectedError):
         await adapter.get_order(symbol=SYMBOL, order_id="missing")
 
@@ -209,7 +228,7 @@ async def test_reduce_only_requires_matching_position(
     """只减仓单必须对应持仓，且数量不能超过持仓。"""
     _, account_id = await _simulated_account(session_factory)
     market = FakeMarketData("1000")
-    adapter = SimulatedTradingAdapter(market, session_factory, account_id=account_id)
+    adapter = _adapter(market, session_factory, account_id=account_id)
 
     with pytest.raises(AdapterRejectedError):
         await adapter.place_order(
@@ -243,7 +262,7 @@ async def test_increase_position_averages_entry_price(
     """同向加仓按成交量加权更新开仓均价。"""
     _, account_id = await _simulated_account(session_factory)
     market = FakeMarketData("1000")
-    adapter = SimulatedTradingAdapter(market, session_factory, account_id=account_id)
+    adapter = _adapter(market, session_factory, account_id=account_id)
 
     await adapter.place_order(_market_order(OrderSide.BUY, "1"), client_order_id="first")
     market.set_price(SYMBOL, "1200")
@@ -260,9 +279,7 @@ async def test_sell_without_position_opens_short(
 ) -> None:
     """单向持仓模式下卖出开仓即建立空头持仓。"""
     _, account_id = await _simulated_account(session_factory)
-    adapter = SimulatedTradingAdapter(
-        FakeMarketData("1000"), session_factory, account_id=account_id
-    )
+    adapter = _adapter(FakeMarketData("1000"), session_factory, account_id=account_id)
 
     await adapter.place_order(_market_order(OrderSide.SELL, "1"), client_order_id="short")
 
@@ -279,13 +296,11 @@ async def test_state_file_restores_positions_and_respects_trading_switch(
     state_path = tmp_path / "demo" / f"account_{account_id}.json"
     market = FakeMarketData("1000")
 
-    enabled = SimulatedTradingAdapter(
-        market, session_factory, account_id=account_id, state_path=state_path
-    )
+    enabled = _adapter(market, session_factory, account_id=account_id, state_path=state_path)
     await enabled.place_order(_market_order(OrderSide.BUY, "1"), client_order_id="open-1")
     assert state_path.exists()
 
-    readonly = SimulatedTradingAdapter(
+    readonly = _adapter(
         market,
         session_factory,
         account_id=account_id,
@@ -310,7 +325,7 @@ async def test_set_leverage_rejects_non_positive(
 ) -> None:
     """杠杆必须为正整数。"""
     _, account_id = await _simulated_account(session_factory)
-    adapter = SimulatedTradingAdapter(FakeMarketData(), session_factory, account_id=account_id)
+    adapter = _adapter(FakeMarketData(), session_factory, account_id=account_id)
     with pytest.raises(AdapterRejectedError):
         await adapter.set_leverage(symbol=SYMBOL, leverage=0)
 
@@ -322,7 +337,7 @@ async def test_balance_reads_simulated_deposit_from_database(
     repository = _repository(session_factory)
     exchange = await repository.save_exchange(exchange_code="htx", demo=True)
     account = await repository.save_account(exchange_id=exchange.id, demo_balance="100")
-    adapter = SimulatedTradingAdapter(
+    adapter = _adapter(
         FakeMarketData(), session_factory, account_id=account.id, exchange_id=exchange.id
     )
 
@@ -338,7 +353,7 @@ async def test_balance_returns_zero_for_missing_account(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     """账户不存在时回退为 0，避免余额整体不可读。"""
-    adapter = SimulatedTradingAdapter(FakeMarketData(), session_factory, account_id=404)
+    adapter = _adapter(FakeMarketData(), session_factory, account_id=404)
     snapshot = await adapter.get_balance()
     assert snapshot.equity == Decimal("0")
     assert snapshot.available == Decimal("0")
@@ -350,7 +365,7 @@ async def test_get_fills_derives_from_filled_order(
     """模拟盘成交明细由订单推导，平仓订单带已实现盈亏。"""
     _, account_id = await _simulated_account(session_factory)
     market = FakeMarketData("1000")
-    adapter = SimulatedTradingAdapter(market, session_factory, account_id=account_id)
+    adapter = _adapter(market, session_factory, account_id=account_id)
 
     opened = await adapter.place_order(_market_order(OrderSide.BUY, "1"), client_order_id="open")
     open_fills = await adapter.get_fills(symbol=SYMBOL, order_id=opened.exchange_order_id)
@@ -378,9 +393,7 @@ async def test_maker_limit_fill_charges_maker_fee_and_persists(
     _, account_id = await _simulated_account(session_factory, balance="1000")
     state_path = tmp_path / "demo" / f"account_{account_id}.json"
     market = FakeMarketData("1000")
-    adapter = SimulatedTradingAdapter(
-        market, session_factory, account_id=account_id, state_path=state_path
-    )
+    adapter = _adapter(market, session_factory, account_id=account_id, state_path=state_path)
 
     order = await adapter.place_order(_limit_buy("900", "2"), client_order_id="maker-1")
     assert order.status is OrderStatus.NEW
@@ -393,7 +406,5 @@ async def test_maker_limit_fill_charges_maker_fee_and_persists(
     assert fills[0].fee == Decimal("0.36000000")
     assert (await adapter.get_balance()).equity == Decimal("999.64000000")
 
-    reloaded = SimulatedTradingAdapter(
-        market, session_factory, account_id=account_id, state_path=state_path
-    )
+    reloaded = _adapter(market, session_factory, account_id=account_id, state_path=state_path)
     assert (await reloaded.get_balance()).equity == Decimal("999.64000000")

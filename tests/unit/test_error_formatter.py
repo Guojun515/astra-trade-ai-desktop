@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import httpx
 
-from astra_trade.apps.desktop.utils.error_formatter import format_api_error, format_error_text
+from astra_trade.desktop.utils.error_formatter import format_api_error, format_error_text
 
 _BASE = "http://127.0.0.1:8100/api/strategies"
 

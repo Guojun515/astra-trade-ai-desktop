@@ -17,7 +17,7 @@ def test_emits_are_ignored_after_qt_object_deleted() -> None:
     import shiboken6
     from PySide6.QtWidgets import QApplication
 
-    from astra_trade.apps.desktop.services.market_ws import MarketWebSocketThread
+    from astra_trade.desktop.api.market_ws import MarketWebSocketThread
 
     app = QApplication.instance() or QApplication([])
     ws = MarketWebSocketThread("http://127.0.0.1:1", "token")
@@ -44,7 +44,7 @@ def test_stop_marks_signal_source_unavailable() -> None:
     import shiboken6
     from PySide6.QtWidgets import QApplication
 
-    from astra_trade.apps.desktop.services.market_ws import MarketWebSocketThread
+    from astra_trade.desktop.api.market_ws import MarketWebSocketThread
 
     app = QApplication.instance() or QApplication([])
     ws = MarketWebSocketThread("http://127.0.0.1:1", "token")

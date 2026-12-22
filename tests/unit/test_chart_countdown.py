@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from astra_trade.apps.desktop.charts.countdown import (
+from astra_trade.desktop.components.charts.countdown import (
     format_countdown,
     period_seconds,
     period_seconds_from_timestamps,

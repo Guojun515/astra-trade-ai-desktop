@@ -6,16 +6,26 @@ from decimal import Decimal
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from astra_trade.libs.common.time import utc_now_ms
-from astra_trade.libs.domain.risk import RiskConfig
-from astra_trade.libs.domain.strategy import (
+from astra_trade.backend.modules.market.common.in_memory import InMemoryMarketData
+from astra_trade.backend.modules.trading.engine.grid.calculator import (
+    calculate_grid,
+    margin_requirement,
+)
+from astra_trade.backend.modules.trading.engine.grid.engine import GridStrategyEngine
+from astra_trade.backend.modules.trading.engine.grid.port import EngineGridPort, GridOrderRef
+from astra_trade.backend.modules.trading.repository.risk_repository import RiskRepository
+from astra_trade.backend.modules.trading.repository.strategy_repository import StrategyRepository
+from astra_trade.backend.modules.trading.repository.trading_repository import TradingRepository
+from astra_trade.backend.modules.trading.service.risk_service import RiskManager
+from astra_trade.common.domain.risk import RiskConfig
+from astra_trade.common.domain.strategy import (
     GridConfig,
     GridMode,
     StrategyDefinition,
     StrategyMode,
     StrategyStatus,
 )
-from astra_trade.libs.domain.trading import (
+from astra_trade.common.domain.trading import (
     OrderRequest,
     OrderSide,
     OrderSnapshot,
@@ -25,14 +35,7 @@ from astra_trade.libs.domain.trading import (
     PositionSnapshot,
     TimeInForce,
 )
-from astra_trade.libs.market.in_memory import InMemoryMarketData
-from astra_trade.libs.storage.repositories.risk import RiskRepository
-from astra_trade.libs.storage.repositories.strategy import StrategyRepository
-from astra_trade.libs.storage.repositories.trading import TradingRepository
-from astra_trade.libs.strategy.grid.calculator import calculate_grid, margin_requirement
-from astra_trade.libs.strategy.grid.engine import GridStrategyEngine
-from astra_trade.libs.strategy.grid.port import EngineGridPort, GridOrderRef
-from astra_trade.libs.trading.risk.manager import RiskManager
+from astra_trade.common.utils.time import utc_now_ms
 
 
 def grid_config(mode: GridMode = GridMode.NEUTRAL) -> GridConfig:

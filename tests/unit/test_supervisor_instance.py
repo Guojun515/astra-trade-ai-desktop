@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from astra_trade.apps.supervisor.instance import SupervisorInstance, is_pid_running
+from astra_trade.backend.main import SupervisorInstance, is_pid_running
 
 
 def test_current_pid_is_running() -> None:

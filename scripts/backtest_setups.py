@@ -19,8 +19,8 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from astra_trade.apps.agent.scanner.outcome import evaluate_signal_outcome
-from astra_trade.libs.market.features import (
+from astra_trade.backend.modules.agent.auto.job.outcome_tracker import evaluate_signal_outcome
+from astra_trade.backend.modules.market.engine.features import (
     BarFrame,
     DataBundle,
     ScanProfile,
@@ -30,7 +30,7 @@ from astra_trade.libs.market.features import (
     resolve_scan_profile,
     timeframe_ms,
 )
-from astra_trade.libs.market.setups import (
+from astra_trade.backend.modules.market.engine.setups import (
     GateConfig,
     GateContext,
     RuleScorer,

@@ -7,8 +7,8 @@ from decimal import Decimal
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from astra_trade.libs.domain.risk import RiskConfig, RiskConfigError
-from astra_trade.libs.storage.repositories.risk import RiskRepository
+from astra_trade.backend.modules.trading.repository.risk_repository import RiskRepository
+from astra_trade.common.domain.risk import RiskConfig, RiskConfigError
 
 
 async def _repository(

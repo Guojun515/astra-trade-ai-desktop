@@ -5,71 +5,147 @@ from __future__ import annotations
 from decimal import Decimal
 from typing import Any
 
-import httpx
 from fastapi.testclient import TestClient
 from test_supervisor_api import FakeManager
 
-from astra_trade.apps.supervisor.api import create_app
-from astra_trade.libs.domain.account import ExchangeAccountConfig, ExchangeConfig
-from astra_trade.libs.llm.errors import LlmUnavailable
-from astra_trade.libs.llm.model_response import ModelResponse
+from astra_trade.backend.app import create_app
+from astra_trade.backend.modules.llm.errors import LlmUnavailable
+from astra_trade.backend.modules.llm.models.dto.model_response import ModelResponse
+from astra_trade.common.domain.account import ExchangeAccountConfig, ExchangeConfig
 
 TOKEN = "test-token"
 HEADERS = {"X-Astra-Token": TOKEN}
 
 
-class FakeInternalClient:
-    """记录请求并返回预设 JSON 的内部客户端。"""
+class FakeWorkerRuntime:
+    """最小交易运行时替身：具体行情与交易查询由各测试按需打桩。"""
 
-    def __init__(self) -> None:
-        self.calls: list[tuple[str, str, Any, Any]] = []
-
-    async def request(
-        self,
-        method: str,
-        path: str,
-        *,
-        json: Any = None,
-        params: dict[str, Any] | None = None,
-        timeout: float | None = None,
-    ) -> Any:
-        self.calls.append((method, path, json, params))
-        if path == "/api/strategies":
-            return [{"strategy_id": "str_1", "status": "running"}]
-        if path == "/api/risk/config":
-            return {"max_leverage": 10}
-        if path == "/api/positions":
-            return []
-        if path == "/api/account":
-            return {"equity": "1000"}
-        if path == "/api/account/pnl":
-            return {
-                "range_pnl": "500",
-                "total_pnl": "-6.8",
-                "latest_equity": "1500",
-                "updated_at_ms": 1000,
-            }
-        if path == "/api/status":
-            return {"ready": True}
-        if path == "/api/market/tickers":
-            return {"tickers": {"BTC-USDT": {"last_price": "100"}}}
-        if path.startswith("/api/market/"):
-            return {"ticker": {"last_price": "100"}, "klines": []}
-        return {"ok": True}
+    kline_session_mode = "rolling_24h"
 
 
-def build_client() -> tuple[TestClient, FakeInternalClient]:
-    """构造测试客户端与假内部客户端。"""
+class FakeAgentRuntime:
+    """最小 Agent 运行时替身。"""
+
+    def status(self) -> dict[str, Any]:
+        """返回固定状态摘要。"""
+        return {"ready": True}
+
+    def reset_scanner_cache(self) -> None:
+        """清空扫盘缓存（测试空操作）。"""
+        return None
+
+
+def build_client() -> tuple[TestClient, FakeWorkerRuntime]:
+    """构造测试客户端与假交易运行时。"""
     manager = FakeManager()
-    fake = FakeInternalClient()
+    runtime = FakeWorkerRuntime()
     app = create_app(
         manager,  # type: ignore[arg-type]
         TOKEN,
         start_processes=False,
-        worker_client=fake,  # type: ignore[arg-type]
-        agent_client=fake,  # type: ignore[arg-type]
+        worker_runtime=runtime,
+        agent_runtime=FakeAgentRuntime(),
     )
-    return TestClient(app), fake
+    return TestClient(app), runtime
+
+
+def _patch_trading_queries(
+    monkeypatch: Any,
+    calls: list[tuple[str, Any]],
+) -> None:
+    """把交易查询服务打桩并记录调用参数。"""
+    import astra_trade.backend.modules.trading.service.query_service as query_service
+
+    async def fake_account_snapshot(runtime: Any, account: str | None = None) -> dict[str, Any]:
+        calls.append(("account", account))
+        return {"equity": "1000"}
+
+    async def fake_account_pnl(runtime: Any, account: str | None, start_ms: int) -> dict[str, Any]:
+        calls.append(("account_pnl", start_ms))
+        return {
+            "range_pnl": "500",
+            "total_pnl": "-6.8",
+            "latest_equity": "1500",
+            "updated_at_ms": 1000,
+        }
+
+    async def fake_positions(runtime: Any, account: str | None = None) -> list[dict[str, Any]]:
+        calls.append(("positions", account))
+        return []
+
+    async def fake_strategies(runtime: Any, account: str | None = None) -> list[dict[str, Any]]:
+        calls.append(("strategies", account))
+        return [{"strategy_id": "str_1", "status": "running"}]
+
+    async def fake_events(
+        runtime: Any, account: str | None = None, *, limit: int = 100
+    ) -> list[dict[str, Any]]:
+        calls.append(("events", limit))
+        return []
+
+    async def fake_risk_config(runtime: Any, account: str | None = None) -> dict[str, Any]:
+        calls.append(("risk_config", account))
+        return {"max_leverage": 10}
+
+    async def fake_edit_strategy(
+        runtime: Any,
+        account: str | None,
+        strategy_id: str,
+        body: dict[str, Any],
+    ) -> dict[str, Any]:
+        calls.append(("edit_strategy", {"strategy_id": strategy_id, **body}))
+        return {"strategy_id": strategy_id, "status": "draft"}
+
+    async def fake_kill_switch(
+        runtime: Any,
+        account: str | None,
+        body: dict[str, Any],
+    ) -> dict[str, Any]:
+        calls.append(("kill_switch", dict(body)))
+        return {"enable_trading": False, **dict(body)}
+
+    for name, func in {
+        "get_account_snapshot": fake_account_snapshot,
+        "get_account_pnl": fake_account_pnl,
+        "list_positions": fake_positions,
+        "list_strategies": fake_strategies,
+        "list_events": fake_events,
+        "get_risk_config": fake_risk_config,
+        "edit_strategy_from_runtime": fake_edit_strategy,
+        "set_kill_switch": fake_kill_switch,
+    }.items():
+        monkeypatch.setattr(query_service, name, func)
+
+
+def _patch_market_queries(
+    monkeypatch: Any,
+    calls: list[tuple[str, Any]],
+) -> None:
+    """把行情查询服务打桩并记录调用参数。"""
+    import astra_trade.backend.modules.market.service.market_query_service as query_service
+
+    async def fake_tickers(
+        runtime: Any,
+        *,
+        wanted: list[str],
+        account: str | None = None,
+    ) -> dict[str, dict[str, Any]]:
+        calls.append(("tickers", {"wanted": list(wanted), "account": account}))
+        return {"BTC-USDT": {"last_price": "100"}}
+
+    async def fake_market_data(
+        runtime: Any,
+        *,
+        symbol: str,
+        timeframe: str,
+        limit: int,
+        account: str | None = None,
+    ) -> dict[str, Any]:
+        calls.append(("market_data", {"symbol": symbol, "account": account}))
+        return {"ticker": {"last_price": "100"}, "klines": []}
+
+    monkeypatch.setattr(query_service, "market_tickers", fake_tickers)
+    monkeypatch.setattr(query_service, "market_data", fake_market_data)
 
 
 def test_business_api_requires_token() -> None:
@@ -79,8 +155,10 @@ def test_business_api_requires_token() -> None:
         assert client.get("/api/strategies").status_code == 401
 
 
-def test_dashboard_aggregates() -> None:
+def test_dashboard_aggregates(monkeypatch: object) -> None:
     """验证仪表盘聚合账户、持仓、策略与状态。"""
+    calls: list[tuple[str, Any]] = []
+    _patch_trading_queries(monkeypatch, calls)
     client, _ = build_client()
     with client:
         response = client.get("/api/dashboard", headers=HEADERS)
@@ -91,9 +169,11 @@ def test_dashboard_aggregates() -> None:
     assert payload["supervisor"]["supervisor_pid"] == 123
 
 
-def test_dashboard_keeps_total_pnl_without_range() -> None:
+def test_dashboard_keeps_total_pnl_without_range(monkeypatch: object) -> None:
     """未指定区间时累计盈亏仍然返回，只有区间盈亏留空。"""
-    client, fake = build_client()
+    calls: list[tuple[str, Any]] = []
+    _patch_trading_queries(monkeypatch, calls)
+    client, _ = build_client()
     with client:
         response = client.get("/api/dashboard", headers=HEADERS)
     assert response.status_code == 200
@@ -102,13 +182,15 @@ def test_dashboard_keeps_total_pnl_without_range() -> None:
     assert pnl["total_pnl"] == "-6.8"
     assert pnl["range_pnl"] is None
     # 兜底用 0 请求全历史，避免漏传必填参数导致整个请求失败。
-    pnl_params = [call[3] for call in fake.calls if call[1] == "/api/account/pnl"]
-    assert pnl_params and pnl_params[0]["start_ms"] == 0
+    assert ("account_pnl", 0) in calls
 
 
-def test_strategy_and_risk_proxy() -> None:
-    """验证策略与风控请求被转发。"""
-    client, fake = build_client()
+def test_strategy_and_risk_proxy(monkeypatch: object) -> None:
+    """验证策略、风控与行情请求直调进程内服务。"""
+    calls: list[tuple[str, Any]] = []
+    _patch_trading_queries(monkeypatch, calls)
+    _patch_market_queries(monkeypatch, calls)
+    client, _ = build_client()
     with client:
         assert client.get("/api/strategies", headers=HEADERS).status_code == 200
         assert (
@@ -128,21 +210,20 @@ def test_strategy_and_risk_proxy() -> None:
             ).status_code
             == 200
         )
-    paths = [call[1] for call in fake.calls]
-    assert "/api/strategies" in paths
-    method, path, body, _ = fake.calls[-1]
-    assert (method, path, body) == (
-        "PUT",
-        "/api/strategies/str_1",
-        {"name": "修改后的策略"},
+    assert ("strategies", None) in calls
+    assert ("kill_switch", {"enabled": True, "reason": "test"}) in calls
+    assert any(name == "market_data" and args["symbol"] == "BTC-USDT" for name, args in calls)
+    assert calls[-1] == (
+        "edit_strategy",
+        {"strategy_id": "str_1", "name": "修改后的策略"},
     )
-    assert "/api/risk/kill-switch" in paths
-    assert "/api/market/BTC-USDT" in paths
 
 
-def test_market_tickers_are_forwarded_with_symbols() -> None:
-    """验证批量行情请求被转发到 Worker，且不会命中单合约路由。"""
-    client, fake = build_client()
+def test_market_tickers_are_forwarded_with_symbols(monkeypatch: object) -> None:
+    """验证批量行情按 symbols 参数查询，且不会命中单合约路由。"""
+    calls: list[tuple[str, Any]] = []
+    _patch_market_queries(monkeypatch, calls)
+    client, _ = build_client()
     with client:
         response = client.get(
             "/api/market/tickers",
@@ -151,20 +232,24 @@ def test_market_tickers_are_forwarded_with_symbols() -> None:
         )
     assert response.status_code == 200
     assert response.json()["tickers"]["BTC-USDT"]["last_price"] == "100"
-    method, path, _, params = fake.calls[-1]
-    assert (method, path) == ("GET", "/api/market/tickers")
-    assert params == {"symbols": "BTC-USDT,ETH-USDT"}
+    assert (
+        "tickers",
+        {"wanted": ["BTC-USDT", "ETH-USDT"], "account": None},
+    ) in calls
 
 
 def test_account_id_is_forwarded_as_worker_key(monkeypatch: object) -> None:
-    """验证 account_id 解析为运行时键后透传给 Worker，未指定时不附带。"""
-    import astra_trade.apps.supervisor.api as api_module
+    """验证 account_id 解析为运行时键后传给行情/持仓服务，未指定时不附带。"""
+    import astra_trade.backend.modules.exchange.service as exchange_service
 
     async def fake_account_key(account_id: int | None) -> str | None:
         return f"htx-1:futures-{account_id}" if account_id else None
 
-    monkeypatch.setattr(api_module, "_account_key", fake_account_key)  # type: ignore[attr-defined]
-    client, fake = build_client()
+    monkeypatch.setattr(exchange_service, "account_key", fake_account_key)  # type: ignore[attr-defined]
+    calls: list[tuple[str, Any]] = []
+    _patch_trading_queries(monkeypatch, calls)
+    _patch_market_queries(monkeypatch, calls)
+    client, _ = build_client()
     with client:
         assert (
             client.get(
@@ -175,12 +260,12 @@ def test_account_id_is_forwarded_as_worker_key(monkeypatch: object) -> None:
             == 200
         )
         assert client.get("/api/positions", headers=HEADERS).status_code == 200
-    _, path, _, params = fake.calls[-2]
-    assert path == "/api/market/tickers"
-    assert params == {"symbols": "BTC-USDT", "account": "htx-1:futures-5"}
+    assert (
+        "tickers",
+        {"wanted": ["BTC-USDT"], "account": "htx-1:futures-5"},
+    ) in calls
     # 未指定账户时不应附带 account 键，保持与旧版 Worker 契约一致。
-    method, path, _, params = fake.calls[-1]
-    assert (method, path, params) == ("GET", "/api/positions", None)
+    assert ("positions", None) in calls
 
 
 def test_exchange_status_has_no_secret() -> None:
@@ -236,10 +321,10 @@ class FakeExchangeRepository:
 
 def test_deposit_demo_funds_endpoint(monkeypatch: object) -> None:
     """验证充值端点透传金额、返回最新余额并区分错误码。"""
-    import astra_trade.apps.supervisor.api as api_module
+    import astra_trade.backend.modules.exchange.service.exchange_service as exchange_service
 
     repository = FakeExchangeRepository()
-    monkeypatch.setattr(api_module, "_exchange_repository", lambda: repository)  # type: ignore[attr-defined]
+    monkeypatch.setattr(exchange_service, "_exchange_repository", lambda: repository)  # type: ignore[attr-defined]
     client, _ = build_client()
     with client:
         response = client.post(
@@ -267,10 +352,10 @@ def test_deposit_demo_funds_endpoint(monkeypatch: object) -> None:
 
 def test_exchange_cash_flows_endpoint(monkeypatch: object) -> None:
     """验证资金流水端点透传账户与条数，账户不存在时返回 404。"""
-    import astra_trade.apps.supervisor.api as api_module
+    import astra_trade.backend.modules.exchange.service.exchange_service as exchange_service
 
     repository = FakeExchangeRepository()
-    monkeypatch.setattr(api_module, "_exchange_repository", lambda: repository)  # type: ignore[attr-defined]
+    monkeypatch.setattr(exchange_service, "_exchange_repository", lambda: repository)  # type: ignore[attr-defined]
     client, _ = build_client()
     with client:
         response = client.get(
@@ -345,7 +430,7 @@ class FakeLlmClient:
 
 def _ai_fixtures(api_key: str = "sk-test") -> tuple[Any, Any]:
     """构造测试用的模型与供应商配置。"""
-    from astra_trade.libs.llm.models import AIModelConfig, AIProviderConfig
+    from astra_trade.backend.modules.llm.models.dto.llm import AIModelConfig, AIProviderConfig
 
     provider = AIProviderConfig(
         provider_id="prov1",
@@ -360,15 +445,21 @@ def _ai_fixtures(api_key: str = "sk-test") -> tuple[Any, Any]:
 
 def test_ai_model_test_endpoint(monkeypatch: object) -> None:
     """验证单模型测试返回成功信息与延迟，失败不抛 500。"""
-    import astra_trade.apps.supervisor.api as api_module
+    import astra_trade.backend.modules.llm.adapters as llm_adapters
+    import astra_trade.backend.modules.llm.service.model_service as llm_model_service
+    import astra_trade.backend.modules.llm.service.provider_service as llm_provider_service
 
     model, provider = _ai_fixtures()
     fake = FakeLlmClient()
-    monkeypatch.setattr(api_module, "_ai_model_repository", lambda: FakeAIModelRepository(model))  # type: ignore[attr-defined]
     monkeypatch.setattr(
-        api_module, "_ai_provider_repository", lambda: FakeAIProviderRepository(provider)
+        llm_model_service, "_ai_model_repository", lambda: FakeAIModelRepository(model)
     )  # type: ignore[attr-defined]
-    monkeypatch.setattr(api_module, "create_llm_client", lambda p, m: fake)  # type: ignore[attr-defined]
+    monkeypatch.setattr(
+        llm_provider_service,
+        "_ai_provider_repository",
+        lambda: FakeAIProviderRepository(provider),
+    )  # type: ignore[attr-defined]
+    monkeypatch.setattr(llm_adapters, "create_llm_client", lambda p, m: fake)  # type: ignore[attr-defined]
     client, _ = build_client()
     with client:
         ok = client.post("/api/ai/models/m1/test", headers=HEADERS)
@@ -391,7 +482,7 @@ def test_ai_model_test_endpoint(monkeypatch: object) -> None:
 
     # 模型调用失败时返回 ok=false 与原因，界面直接展示。
     broken = FakeLlmClient(error=LlmUnavailable("DeepSeek HTTP 401: unauthorized"))
-    monkeypatch.setattr(api_module, "create_llm_client", lambda p, m: broken)  # type: ignore[attr-defined]
+    monkeypatch.setattr(llm_adapters, "create_llm_client", lambda p, m: broken)  # type: ignore[attr-defined]
     client, _ = build_client()
     with client:
         failed = client.post("/api/ai/models/m1/test", headers=HEADERS)
@@ -402,8 +493,10 @@ def test_ai_model_test_endpoint(monkeypatch: object) -> None:
 
 def test_ai_provider_test_endpoint(monkeypatch: object) -> None:
     """验证供应商测试逐个模型真实请求并汇总结果。"""
-    import astra_trade.apps.supervisor.api as api_module
-    from astra_trade.libs.llm.models import AIModelConfig
+    import astra_trade.backend.modules.llm.adapters as llm_adapters
+    import astra_trade.backend.modules.llm.service.model_service as llm_model_service
+    import astra_trade.backend.modules.llm.service.provider_service as llm_provider_service
+    from astra_trade.backend.modules.llm.models.dto.llm import AIModelConfig
 
     _, provider = _ai_fixtures()
     first = AIModelConfig(model_id="m1", provider_id="prov1", model_name="deepseek-chat")
@@ -419,12 +512,16 @@ def test_ai_provider_test_endpoint(monkeypatch: object) -> None:
         return FakeLlmClient()
 
     monkeypatch.setattr(
-        api_module, "_ai_model_repository", lambda: FakeAIModelRepository(first, second)
+        llm_model_service,
+        "_ai_model_repository",
+        lambda: FakeAIModelRepository(first, second),
     )  # type: ignore[attr-defined]
     monkeypatch.setattr(
-        api_module, "_ai_provider_repository", lambda: FakeAIProviderRepository(provider)
+        llm_provider_service,
+        "_ai_provider_repository",
+        lambda: FakeAIProviderRepository(provider),
     )  # type: ignore[attr-defined]
-    monkeypatch.setattr(api_module, "create_llm_client", factory)  # type: ignore[attr-defined]
+    monkeypatch.setattr(llm_adapters, "create_llm_client", factory)  # type: ignore[attr-defined]
     client, _ = build_client()
     with client:
         partial = client.post("/api/ai/providers/prov1/test", headers=HEADERS)
@@ -450,15 +547,19 @@ def test_ai_provider_test_endpoint(monkeypatch: object) -> None:
 
 def test_ai_provider_test_without_models(monkeypatch: object) -> None:
     """验证供应商下没有模型时不发请求，直接提示先新增模型。"""
-    import astra_trade.apps.supervisor.api as api_module
+    import astra_trade.backend.modules.llm.adapters as llm_adapters
+    import astra_trade.backend.modules.llm.service.model_service as llm_model_service
+    import astra_trade.backend.modules.llm.service.provider_service as llm_provider_service
 
     _, provider = _ai_fixtures()
-    monkeypatch.setattr(api_module, "_ai_model_repository", lambda: FakeAIModelRepository())  # type: ignore[attr-defined]
+    monkeypatch.setattr(llm_model_service, "_ai_model_repository", lambda: FakeAIModelRepository())  # type: ignore[attr-defined]
     monkeypatch.setattr(
-        api_module, "_ai_provider_repository", lambda: FakeAIProviderRepository(provider)
+        llm_provider_service,
+        "_ai_provider_repository",
+        lambda: FakeAIProviderRepository(provider),
     )  # type: ignore[attr-defined]
     calls: list[int] = []
-    monkeypatch.setattr(api_module, "create_llm_client", lambda p, m: calls.append(1))  # type: ignore[attr-defined]
+    monkeypatch.setattr(llm_adapters, "create_llm_client", lambda p, m: calls.append(1))  # type: ignore[attr-defined]
     client, _ = build_client()
     with client:
         response = client.post("/api/ai/providers/prov1/test", headers=HEADERS)
@@ -475,7 +576,7 @@ def test_model_payload_formats_temperature() -> None:
     from decimal import Decimal
     from types import SimpleNamespace
 
-    import astra_trade.apps.supervisor.api as api_module
+    from astra_trade.backend.modules.llm.service.model_service import _model_payload
 
     item = SimpleNamespace(
         model_id="m1",
@@ -489,19 +590,24 @@ def test_model_payload_formats_temperature() -> None:
         is_default=True,
         extra={},
     )
-    payload = api_module._model_payload(item)
+    payload = _model_payload(item)
     assert payload["temperature"] == 0.2
     assert isinstance(payload["temperature"], float)
 
 
 def test_ai_model_test_without_api_key(monkeypatch: object) -> None:
     """验证缺少 API Key 时直接返回可读原因（不发起请求）。"""
-    import astra_trade.apps.supervisor.api as api_module
+    import astra_trade.backend.modules.llm.service.model_service as llm_model_service
+    import astra_trade.backend.modules.llm.service.provider_service as llm_provider_service
 
     model, provider = _ai_fixtures(api_key="")
-    monkeypatch.setattr(api_module, "_ai_model_repository", lambda: FakeAIModelRepository(model))  # type: ignore[attr-defined]
     monkeypatch.setattr(
-        api_module, "_ai_provider_repository", lambda: FakeAIProviderRepository(provider)
+        llm_model_service, "_ai_model_repository", lambda: FakeAIModelRepository(model)
+    )  # type: ignore[attr-defined]
+    monkeypatch.setattr(
+        llm_provider_service,
+        "_ai_provider_repository",
+        lambda: FakeAIProviderRepository(provider),
     )  # type: ignore[attr-defined]
     client, _ = build_client()
     with client:
@@ -531,10 +637,10 @@ class FakeSystemConfigRepository:
 
 def test_ui_theme_settings_api(monkeypatch: object) -> None:
     """验证主题通过 Supervisor API 写入 sys_config。"""
-    import astra_trade.apps.supervisor.api as api_module
+    import astra_trade.backend.modules.system.service.system_service as system_service
 
     repository = FakeSystemConfigRepository()
-    monkeypatch.setattr(api_module, "_system_config_repository", lambda: repository)  # type: ignore[attr-defined]
+    monkeypatch.setattr(system_service, "_system_config_repository", lambda: repository)  # type: ignore[attr-defined]
     client, _ = build_client()
     with client:
         default = client.get("/api/ui/settings", headers=HEADERS)
@@ -577,10 +683,10 @@ def test_ui_theme_settings_api(monkeypatch: object) -> None:
 
 def test_ui_depth_color_settings_api(monkeypatch: object) -> None:
     """验证盘口配色方案的持久化与非法值拦截。"""
-    import astra_trade.apps.supervisor.api as api_module
+    import astra_trade.backend.modules.system.service.system_service as system_service
 
     repository = FakeSystemConfigRepository()
-    monkeypatch.setattr(api_module, "_system_config_repository", lambda: repository)  # type: ignore[attr-defined]
+    monkeypatch.setattr(system_service, "_system_config_repository", lambda: repository)  # type: ignore[attr-defined]
     client, _ = build_client()
     with client:
         default = client.get("/api/ui/settings", headers=HEADERS)
@@ -610,7 +716,7 @@ class FakeMarketRepository:
 
 def _patch_shrink(monkeypatch: object) -> None:
     """把 SQLite 收缩替换成空操作，避免单元测试真的连库。"""
-    import astra_trade.libs.storage.db as db_module
+    import astra_trade.backend.infra.db.engine as db_module
 
     async def noop() -> None:
         return None
@@ -619,13 +725,13 @@ def _patch_shrink(monkeypatch: object) -> None:
 
 
 def test_system_cleanup_memory_scope(monkeypatch: object) -> None:
-    """验证清理内存转发 Worker 并返回前后内存快照。"""
-    import astra_trade.apps.supervisor.api as api_module
+    """验证清理内存同步清理交易运行时缓存并返回前后内存快照。"""
+    import astra_trade.backend.modules.system.service.system_service as system_service
 
     _patch_shrink(monkeypatch)
     repository = FakeSystemConfigRepository()
-    monkeypatch.setattr(api_module, "_system_config_repository", lambda: repository)  # type: ignore[attr-defined]
-    client, fake = build_client()
+    monkeypatch.setattr(system_service, "_system_config_repository", lambda: repository)  # type: ignore[attr-defined]
+    client, _ = build_client()
     with client:
         response = client.post("/api/system/cleanup", headers=HEADERS, json={"scope": "memory"})
     assert response.status_code == 200
@@ -634,42 +740,35 @@ def test_system_cleanup_memory_scope(monkeypatch: object) -> None:
     assert payload["released_bytes"] >= 0
     # 无论子进程是否运行，Supervisor 自身都应出现在快照中。
     assert "supervisor" in payload["before"]
-    assert payload["details"]["worker"] == {"ok": True}
+    assert payload["details"]["worker"] == {"deep": False, "expired_cache": 0}
     # 本次清理时间同时返回并写入 sys_config。
     assert payload["last_cleanup_ms"] > 0
     assert repository.values["system.last_cleanup_ms"] == str(payload["last_cleanup_ms"])
-    method, path, body, _ = fake.calls[-1]
-    assert (method, path) == ("POST", "/api/system/cleanup")
-    assert body == {"deep": False}
 
 
-class _BrokenWorkerClient(FakeInternalClient):
-    """清理接口返回 503 的 Worker，验证 Supervisor 仍能完成本地清理。"""
+class _BrokenWorkerRuntime:
+    """清理时抛出异常的运行时，验证 Supervisor 仍能完成本地清理。"""
 
-    async def request(self, method: str, path: str, **kwargs: Any) -> Any:
-        """对清理路径直接报错。"""
-        if path == "/api/system/cleanup":
-            raise httpx.HTTPStatusError(
-                "worker down",
-                request=httpx.Request(method, "http://127.0.0.1"),
-                response=httpx.Response(503, text="worker down"),
-            )
-        return await super().request(method, path, **kwargs)
+    kline_session_mode = "rolling_24h"
+
+    @property
+    def market_hub(self) -> Any:
+        """在清理读取行情总线时抛错。"""
+        raise RuntimeError("worker down")
 
 
 def test_system_cleanup_survives_worker_failure(monkeypatch: object) -> None:
-    """验证 Worker 不可用时仍返回 200，并把失败写进细节。"""
-    import astra_trade.apps.supervisor.api as api_module
+    """验证交易运行时清理失败时仍返回 200，并把失败写进细节。"""
+    from astra_trade.backend.modules.system.common import CLEANUP_SCOPES
 
     _patch_shrink(monkeypatch)
     manager = FakeManager()
-    broken = _BrokenWorkerClient()
     app = create_app(  # type: ignore[arg-type]
         manager,
         TOKEN,
         start_processes=False,
-        worker_client=broken,
-        agent_client=broken,
+        worker_runtime=_BrokenWorkerRuntime(),
+        agent_runtime=FakeAgentRuntime(),
     )
     with TestClient(app) as client:
         response = client.post(
@@ -677,16 +776,16 @@ def test_system_cleanup_survives_worker_failure(monkeypatch: object) -> None:
         )
     assert response.status_code == 200
     assert "error" in response.json()["details"]["worker"]
-    assert api_module._CLEANUP_SCOPES == ("memory", "market_history")
+    assert CLEANUP_SCOPES == ("memory", "market_history")
 
 
 def test_system_cleanup_market_history_scope(monkeypatch: object) -> None:
     """验证裁剪 K 线按保留天数计算截止时间，并拦截非法参数。"""
-    import astra_trade.apps.supervisor.api as api_module
+    import astra_trade.backend.modules.market.service.market_service as market_service
 
     _patch_shrink(monkeypatch)
     repository = FakeMarketRepository()
-    monkeypatch.setattr(api_module, "_market_repository", lambda: repository)  # type: ignore[attr-defined]
+    monkeypatch.setattr(market_service, "_market_repository", lambda: repository)  # type: ignore[attr-defined]
     client, _ = build_client()
     with client:
         response = client.post(
@@ -716,11 +815,11 @@ def test_system_cleanup_market_history_scope(monkeypatch: object) -> None:
 
 def test_system_info_reports_memory_and_wal(monkeypatch: object) -> None:
     """验证系统信息带上各进程内存与 WAL 体积字段。"""
-    import astra_trade.apps.supervisor.api as api_module
+    import astra_trade.backend.modules.system.service.system_service as system_service
 
     # 拦住 sys_config 读取，避免单元测试去连真实数据库。
     monkeypatch.setattr(  # type: ignore[attr-defined]
-        api_module, "_system_config_repository", lambda: FakeSystemConfigRepository()
+        system_service, "_system_config_repository", lambda: FakeSystemConfigRepository()
     )
     client, _ = build_client()
     with client:
@@ -731,10 +830,10 @@ def test_system_info_reports_memory_and_wal(monkeypatch: object) -> None:
 
 def test_system_info_reports_persisted_cleanup_time(monkeypatch: object) -> None:
     """验证上次清理时间落库后，重启（新建 app）仍能读回。"""
-    import astra_trade.apps.supervisor.api as api_module
+    import astra_trade.backend.modules.system.service.system_service as system_service
 
     repository = FakeSystemConfigRepository()
-    monkeypatch.setattr(api_module, "_system_config_repository", lambda: repository)  # type: ignore[attr-defined]
+    monkeypatch.setattr(system_service, "_system_config_repository", lambda: repository)  # type: ignore[attr-defined]
 
     # 从未清理过：字段为 None，界面显示「尚未执行」。
     client, _ = build_client()
@@ -747,3 +846,28 @@ def test_system_info_reports_persisted_cleanup_time(monkeypatch: object) -> None
     with client:
         payload = client.get("/api/system/info", headers=HEADERS).json()
     assert payload["last_cleanup_ms"] == 1700000000000
+
+
+def test_system_info_reports_job_statuses(monkeypatch: object) -> None:
+    """验证系统信息接口原样上报受管 job 状态快照。"""
+    import astra_trade.backend.modules.system.service.system_service as system_service
+
+    monkeypatch.setattr(  # type: ignore[attr-defined]
+        system_service, "_system_config_repository", lambda: FakeSystemConfigRepository()
+    )
+
+    class _JobManager(FakeManager):
+        def job_statuses(self) -> list[dict[str, Any]]:
+            return [{"name": "system.cleanup", "state": "running", "restarts": 0}]
+
+    manager = _JobManager()
+    app = create_app(
+        manager,  # type: ignore[arg-type]
+        TOKEN,
+        start_processes=False,
+        worker_runtime=FakeWorkerRuntime(),
+        agent_runtime=FakeAgentRuntime(),
+    )
+    with TestClient(app) as client:
+        payload = client.get("/api/system/info", headers=HEADERS).json()
+    assert payload["jobs"] == [{"name": "system.cleanup", "state": "running", "restarts": 0}]

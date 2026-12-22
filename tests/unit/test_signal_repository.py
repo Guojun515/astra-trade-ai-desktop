@@ -10,8 +10,8 @@ from alembic.config import Config
 from sqlalchemy import create_engine, inspect
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from astra_trade.libs.common.config import get_settings
-from astra_trade.libs.storage.repositories.signal import SignalRepository
+from astra_trade.backend.modules.agent.repository.signal_repository import SignalRepository
+from astra_trade.common.config.settings import get_settings
 
 
 def _sample_signal(
@@ -92,7 +92,9 @@ async def test_signal_repository_lifecycle_and_performance(
     )
     await repo.create_signal(
         _sample_signal(
-            "sig-3", dedup_key="BTC-USDT:breakout_retest:long:300", status="gate_rejected",
+            "sig-3",
+            dedup_key="BTC-USDT:breakout_retest:long:300",
+            status="gate_rejected",
             setup_type="breakout_retest",
         )
     )

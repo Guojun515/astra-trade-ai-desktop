@@ -8,16 +8,16 @@ import httpx
 import pytest
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from astra_trade.apps.intel.providers import (
+from astra_trade.backend.infra.db.model_registry import Base
+from astra_trade.backend.modules.intel.adapters.base import BudgetExhaustedError
+from astra_trade.backend.modules.intel.adapters.fear_greed import (
     AlternativeFngProvider,
-    BudgetExhaustedError,
     CmcFngProvider,
-    FreeSearchService,
-    RssFeedProvider,
-    parse_feed_xml,
 )
-from astra_trade.apps.intel.scheduler import SourceRuntimeState
-from astra_trade.libs.storage.intel import IntelRepository, init_intel_db
+from astra_trade.backend.modules.intel.adapters.rss import RssFeedProvider, parse_feed_xml
+from astra_trade.backend.modules.intel.adapters.search import FreeSearchService
+from astra_trade.backend.modules.intel.job.scheduler import SourceRuntimeState
+from astra_trade.backend.modules.intel.repository.intel_repository import IntelRepository
 
 SAMPLE_RSS = """<?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0">
@@ -105,9 +105,10 @@ async def test_fng_and_rss_providers_with_mock_transport() -> None:
 
 async def test_free_search_cache_and_monthly_budget(tmp_path: Path) -> None:
     """搜索命中 15m TTL 缓存不扣费，超过自然月预算立即熔断。"""
-    db_path = tmp_path / "astra_intel.db"
+    db_path = tmp_path / "intel.db"
     engine = create_async_engine(f"sqlite+aiosqlite:///{db_path.as_posix()}", future=True)
-    await init_intel_db(engine)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
     sf = async_sessionmaker(bind=engine, expire_on_commit=False, autoflush=False)
     http_calls = 0
 

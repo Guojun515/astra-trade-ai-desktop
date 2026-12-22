@@ -161,7 +161,7 @@ if not exist "data" mkdir "data"
 if not exist "logs" mkdir "logs"
 
 echo Running database migrations...
-"%VPY%" -c "from astra_trade.libs.storage.migrate import upgrade; upgrade()"
+"%VPY%" -c "from astra_trade.backend.infra.db.migrate import upgrade; upgrade()"
 if errorlevel 1 goto fail
 
 echo Verifying installation...
@@ -176,8 +176,8 @@ echo.
 echo Start commands (run from the project root):
 echo   Launcher + UI:
 echo     .venv\Scripts\python.exe -m astra_trade
-echo   Supervisor only:
-echo     .venv\Scripts\python.exe -m astra_trade.apps.supervisor.main
+echo   Backend only:
+echo     .venv\Scripts\python.exe -m astra_trade.backend.main
 echo   Tests:
 echo     .venv\Scripts\python.exe -m pytest -q
 echo.

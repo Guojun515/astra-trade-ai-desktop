@@ -16,15 +16,15 @@ import pytest_asyncio
 from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-from astra_trade.libs.domain.strategy import (
+from astra_trade.backend.infra.db.model_registry import Base
+from astra_trade.backend.modules.trading.repository.strategy_repository import StrategyRepository
+from astra_trade.common.domain.strategy import (
     DirectConfig,
     GridConfig,
     StrategyDefinition,
     StrategyMode,
     StrategyStatus,
 )
-from astra_trade.libs.storage.models import Base
-from astra_trade.libs.storage.repositories.strategy import StrategyRepository
 
 
 @pytest_asyncio.fixture

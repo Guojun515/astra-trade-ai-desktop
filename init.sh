@@ -161,7 +161,7 @@ fi
 mkdir -p data logs
 
 echo "执行数据库迁移..."
-"$VPY" -c "from astra_trade.libs.storage.migrate import upgrade; upgrade()"
+"$VPY" -c "from astra_trade.backend.infra.db.migrate import upgrade; upgrade()"
 
 echo "验证安装..."
 "$VPY" -m astra_trade --version
@@ -174,8 +174,8 @@ echo
 echo "启动方式（在项目根目录执行）:"
 echo "  一键启动后台 + UI:"
 echo "    .venv/bin/python -m astra_trade"
-echo "  只启动后台 Supervisor:"
-echo "    .venv/bin/python -m astra_trade.apps.supervisor.main"
+echo "  只启动后台服务:"
+echo "    .venv/bin/python -m astra_trade.backend.main"
 echo "  运行测试:"
 echo "    .venv/bin/python -m pytest -q"
 echo

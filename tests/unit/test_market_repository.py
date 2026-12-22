@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from astra_trade.libs.storage.repositories.market import MarketKlineRepository
+from astra_trade.backend.modules.market.repository.market_repository import MarketKlineRepository
 
 
 def _bar(open_time_ms: int, *, closed: bool = True) -> dict[str, object]:

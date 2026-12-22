@@ -31,12 +31,12 @@ ArchitecturesInstallIn64BitMode=x64
 MinVersion=10.0
 OutputDir=..\dist
 OutputBaseFilename=AstraTrade-Setup-{#AppVersion}-x64
-SetupIconFile=..\src\astra_trade\apps\desktop\assets\app_icon.ico
+SetupIconFile=..\src\astra_trade\desktop\assets\app_icon.ico
 UninstallDisplayIcon={app}\{#AppExe}
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
-; 安装/卸载前请求关闭正在运行的 AstraTrade.exe（含 Agent/Worker 子进程）。
+; 安装/卸载前请求关闭正在运行的后台服务与桌面端进程（AstraTrade.exe）。
 CloseApplications=yes
 RestartApplications=no
 

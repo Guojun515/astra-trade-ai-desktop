@@ -21,7 +21,7 @@ from PyInstaller.utils.hooks import collect_submodules
 # SPECPATH 是 spec 文件所在目录（packaging/），其父目录才是仓库根目录。
 ROOT = Path(SPECPATH).resolve().parent
 SRC = ROOT / "src"
-ASSETS = SRC / "astra_trade" / "apps" / "desktop" / "assets"
+ASSETS = SRC / "astra_trade" / "desktop" / "assets"
 APP_ICON = ASSETS / "app_icon.ico"
 
 # 构建时记录仓库根目录，运行时由 dev_runtime_hook.py 读取。
@@ -31,9 +31,9 @@ DEV_ROOT_FILE.write_text(str(ROOT), encoding="utf-8")
 
 datas = [
     (str(ROOT / "alembic.ini"), "."),
-    (str(SRC / "astra_trade" / "libs" / "storage" / "migrations"), "src/astra_trade/libs/storage/migrations"),
-    (str(SRC / "astra_trade" / "libs" / "prompts" / "builtin"), "src/astra_trade/libs/prompts/builtin"),
-    (str(ASSETS), "src/astra_trade/apps/desktop/assets"),
+    (str(SRC / "astra_trade" / "backend" / "infra" / "db" / "migrations"), "src/astra_trade/backend/infra/db/migrations"),
+    (str(SRC / "astra_trade" / "backend" / "modules" / "agent" / "prompts" / "builtin"), "src/astra_trade/backend/modules/agent/prompts/builtin"),
+    (str(ASSETS), "src/astra_trade/desktop/assets"),
     (str(DEV_ROOT_FILE), "."),
 ]
 

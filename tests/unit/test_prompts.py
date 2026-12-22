@@ -5,16 +5,15 @@ from __future__ import annotations
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from astra_trade.libs.prompts import (
-    PromptComposer,
+from astra_trade.backend.modules.agent.prompts.composer import PromptComposer
+from astra_trade.backend.modules.agent.prompts.registry import PromptRegistry, PromptValidationError
+from astra_trade.backend.modules.agent.prompts.section import (
     PromptEditableMode,
     PromptKind,
-    PromptRegistry,
     PromptSection,
-    PromptValidationError,
     matches_when,
 )
-from astra_trade.libs.storage.repositories.prompt import PromptRepository
+from astra_trade.backend.modules.agent.repository.prompt_repository import PromptRepository
 
 
 def test_builtin_prompts_compose_regular_and_reverse_probe() -> None:
@@ -108,3 +107,25 @@ async def test_prompt_repository_crud(
     assert len(items) == 1
     assert await repo.delete_override("decision.role") is True
     assert await repo.list_overrides() == []
+
+
+def test_apply_overrides_skips_invalid_entries_and_continues() -> None:
+    """批量应用覆盖时单条非法记录被跳过，其余合法记录仍生效。"""
+    registry = PromptRegistry()
+    safety_before = registry.get("decision.safety").template
+
+    failed = registry.apply_overrides(
+        [
+            {"key": "decision.role", "content": "坏模式", "mode": "unknown", "version": 2},
+            {"key": "decision.role", "content": "有效覆盖", "mode": "replace", "version": 3},
+            {"key": "decision.safety", "content": "hack", "mode": "replace", "version": 2},
+            {"key": "unknown.key", "content": "忽略", "mode": "replace", "version": 1},
+        ]
+    )
+
+    assert [key for key, _ in failed] == ["decision.role"]
+    assert "unknown" in failed[0][1]
+    assert registry.get("decision.role").template == "有效覆盖"
+    assert registry.get("decision.role").customized is True
+    assert registry.get("decision.role").version == 3
+    assert registry.get("decision.safety").template == safety_before

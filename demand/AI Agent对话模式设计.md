@@ -1,6 +1,6 @@
 # AI Agent 对话模式（AI 助手）功能设计书（v1.3）
 
-> **核心目标**：在**「桌面（`desktop/`，Vue 3 脚手架风格）+ 单一后台（`backend/`，`:8765`）」双常驻进程架构**与**单一主库 `data/astra_trade.db`** 基础上，在 `backend/modules/agent/` 下新增 **`chat/` 对话子域**（与 `auto/` 自动研判、`prompts/` 提示词中心、`tools/` 工具与外部扩展中心同属 `agent` 模块）。用户可以用自然语言查询行情与账户、调用内置工具与提示词模板、生成并创建策略、修改系统参数、读取外部网页与文件、导出 Excel / Markdown / PDF / HTML 等报告。同时**不突破现有安全边界**：AI 不能绕过风控，不能取消强制止损，所有写操作都必须经过「权限策略求值（`Allow / Ask / Deny`）→ 需确认时人工确认 → 风控预检 → 幂等执行」。
+> **核心目标**：在**「桌面（`desktop/`，Vue 3 脚手架风格）+ 单一后台（`backend/`，`:8765`）」双常驻进程架构**与**单一主库 `data/astra_trade.db`** 基础上，在 `backend/modules/agent/` 下新增 **`chat/` 对话子域**（与 `auto/` 自动研判、`prompts/` 提示词中心、`tools/` 工具中心同属 `agent` 模块）。用户可以用自然语言查询行情与账户、调用内置工具与提示词模板、生成并创建策略、修改系统参数、读取外部网页与文件、导出 Excel / Markdown / PDF / HTML 等报告。同时**不突破现有安全边界**：AI 不能绕过风控，不能取消强制止损，所有写操作都必须经过「权限策略求值（`Allow / Ask / Deny`）→ 需确认时人工确认 → 风控预检 → 幂等执行」。
 >
 > **关联文档**：[双进程与模块化重构计划.md](./双进程与模块化重构计划.md) · [设计文档.md](../docs/设计文档.md) · [UI布局设计.md](../docs/UI布局设计.md) · [二期架构演进与舆情接入设计.md](./二期架构演进与舆情接入设计.md) · [波段机会发现系统改造设计.md](./波段机会发现系统改造设计.md)
 
@@ -64,16 +64,16 @@
 
 ## 2. 现状盘点与差距
 
-| 已有基础 | 位置（重构后） | 对话模式中的复用方式 |
+| 已有基础 | 位置（重构后，相对 `src/astra_trade/`） | 对话模式中的复用方式 |
 |---|---|---|
-| 工具注册框架 | `backend/infra/tools/` + 各模块 `tools.py` | 启动时汇聚到 `modules/agent/tools/service/tool_service.py`，按消费方（`auto / chat`）过滤 |
-| 写白名单 | `modules/agent/common/write_whitelist.py` | 在 `modules/agent/chat/common/whitelist.py` 维护独立的 `CHAT_ACTION_WHITELIST` |
-| 多 Provider / 任务模型绑定 | `modules/llm/`、`ai_task_binding` | 新增任务 `chat`（对话）与 `chat_aux`（标题、摘要压缩） |
-| 提示词片段与组合器 | `modules/agent/prompts/` + `PromptService` | 统一按 `key` 编码调用（同模块直调，跨模块如 `intel` 经 `PromptProvider` 注入）；新增 `builtin/{chat,commands}/` |
-| 策略预检 | `modules/trading/service/`（含 clamp 与行情续期） | 进程内直接调用：生成提案时先预检，确认执行前再预检一次 |
-| 舆情搜索 | `modules/intel/adapters/search.py`（Tavily / Exa，带额度与缓存） | 通过 `intel` 模块服务/工具暴露给对话，用作 `search_web` 的默认后端 |
-| 审计 | `agent_tool_call`、`agent_model_call`、`risk_record` | 增加 `source=chat` 与 `session_id` 字段 |
-| UI 预留 | `ai_agent` 左侧工作流栏，`agent_config` 的「工具与 MCP」页签 | 左侧栏增加「对话」分区；MCP 页签补全功能 |
+| 工具注册框架 | `backend/modules/agent/tools/`（`builtin/` + `adapters/` + `service/` + `common/`） | 全部内置工具集中实现在 `tools/builtin/` 并直调各模块 `service/`，`ToolDefinition` / `ToolRegistry` 契约收在 `tools/common/`，`tool_service` 按消费方（`auto / chat`）过滤；业务模块不建 `tools/` |
+| 写白名单 | `backend/modules/agent/common/write_whitelist.py` | 在 `backend/modules/agent/chat/common/whitelist.py` 维护独立的 `CHAT_ACTION_WHITELIST` |
+| 多 Provider / 任务模型绑定 | `backend/modules/llm/`（`models/entity/` 中 `ai_task_binding`） | 新增任务 `chat`（对话）与 `chat_aux`（标题、摘要压缩） |
+| 提示词片段与组合器 | `backend/modules/agent/prompts/`（`prompt_service.py`）+ `backend/infra/ports/prompt.py`（`PromptProvider`） | 统一按 `key` 编码调用（同模块直调，跨模块如 `intel` 经 `PromptProvider` 注入）；在 `prompts/builtin/` 下新增 `chat/`、`commands/` |
+| 策略预检 | `backend/modules/trading/service/`（风控预检与行情续期，工具入口 `backend/modules/agent/tools/builtin/trading.py`）+ `backend/modules/agent/common/limits.py`（名额 clamp） | 进程内直接调用：生成提案时先预检，确认执行前再预检一次 |
+| 舆情搜索 | `backend/modules/intel/adapters/search.py`（Tavily / Exa，带额度与缓存） | 由 `intel` 服务暴露；经 `backend/modules/agent/tools/builtin/chat.py` 中的 `search_web` 包装为默认后端 |
+| 审计 | `agent_tool_call`（`backend/modules/agent/models/entity/`）、`agent_model_call`（`backend/modules/llm/models/entity/`）、`risk_record`（`backend/modules/trading/models/entity/`） | 增加 `source=chat` 与 `session_id` 字段 |
+| UI 预留 | `desktop/views/trading/ai_agent/ai_agent.py` 左侧工作流栏、`desktop/views/config/agent_config/agent_config.py` 的「工具与 MCP」页签 | 左侧栏增加「对话」分区；页签补全外部工具源表单 |
 
 **主要差距**：
 
@@ -81,7 +81,7 @@
 2. 工作流是一次性的「上下文 → 决策」，**没有多轮会话状态和持久化**。
 3. 没有通用的写操作确认流程，也没有声明式的参数注册表。
 4. 没有文件解析、网页抓取、文件导出能力。
-5. MCP 只用于内部工具协议，**没有外部 MCP Client**。
+5. 现有 `apps/agent/tools/server.py` 只是未接线的 FastMCP 包装（暴露整个 `ToolRegistry`，无独立令牌/开关/只读收口，将随重构 M3 删除），项目**没有外部 MCP Client，也没有对外只读 MCP Server**。
 
 ---
 
@@ -91,11 +91,11 @@
 
 依赖 [双进程与模块化重构计划.md](./双进程与模块化重构计划.md)，对话引擎作为 **`backend/modules/agent/chat/`** 子域（与 `auto/`、`prompts/`、`tools/` 同属 `agent` 模块）运行在唯一后台进程 **`backend`（`127.0.0.1:8765`）** 中：
 
-- **优势**：取消所有 `Supervisor ↔ Agent ↔ Worker ↔ Intel` 跨进程 HTTP/SSE 转发；调行情、查信号、做风控预检、改配置、读舆情全部变为**进程内异步方法直调**；对话与自动模式共用 `prompts/` 与 `tools/` 无需跨模块协议；流式回复直接经 `/ws/chat` 推给桌面端。
+- **优势**：取消所有 `Supervisor ↔ Agent ↔ Worker ↔ Intel` 跨进程 HTTP/SSE 转发；调行情、查信号、做风控预检、改配置、读舆情全部变为**进程内异步方法直调**；对话与自动模式共用 `prompts/` 与 `tools/`（内置工具集中在 `tools/builtin/`）无需跨模块协议；流式回复直接经 `/ws/chat` 推给桌面端。
 - **独立于自动调度开关**：`chat` 子域只依赖 `modules/llm/` 中的可用模型供应商，不依赖 `agent_config.enabled`——关闭自动扫盘/自动研判时对话依然正常使用。
 - **进程内防阻塞与稳定性**：
   1. **事件循环保护**：PDF / Word / Excel 解析与 XLSX / PDF / DOCX 报表生成等同步 CPU/IO 密集任务，统一投递至固定大小的专用线程池（`ThreadPoolExecutor(max_workers=2)` + 单任务超时 + 并发信号量），严禁阻塞实时行情、`StopLossMonitor` 止损监控与 `BarCloseScheduler` 收盘扫盘。
-  2. **任务故障隔离**：定时报表/清理 `job.py` 跑在 `bootstrap.py` 托管的独立 `asyncio.Task` 中，异常不会影响 `trading` / `agent/auto` 模块。
+  2. **任务故障隔离**：定时报表/清理 `job/` 跑在 `bootstrap.py` 托管的独立 `asyncio.Task` 中，异常不会影响 `trading` / `agent/auto` 模块。
   3. **外部 MCP 子进程受控**：`stdio` MCP 作为外部独立子进程按需懒启动，带空闲回收与连续崩溃熔断。
 
 ```mermaid
@@ -106,10 +106,10 @@ flowchart LR
     BE -- "进程内直调 service" --> LLM["modules/llm"]
     BE -- "进程内直调 service" --> IN["modules/intel"]
     BE -- "进程内直调 service" --> SY["modules/system"]
-    BE -- "stdio / Streamable HTTP" --> MCP["外部 MCP / OpenAPI / HTTP"]
+    BE -- "P2：MCP stdio / Streamable HTTP（T16）" --> MCP["外部工具源<br/>P3 按需：HTTP / OpenAPI（T21）"]
     BE -- "受控 HTTP 抓取" --> WEB["互联网"]
     BE --- DB[("data/astra_trade.db<br/>单一主库 WAL + FTS5")]
-    BE --- FS[("data/chat/<br/>附件 · 导出物 · Skill")]
+    BE --- FS[("data/chat/attachments · data/chat/datasets/<br/>data/exports/ · data/skills/")]
 ```
 
 ### 3.2 存储方案（统一单一主库）
@@ -117,29 +117,32 @@ flowchart LR
 取消独立 `astra_chat.db`（以及原 `astra_intel.db`），**全系统统一使用单一 SQLite 主库 `data/astra_trade.db`**（WAL 模式 + 外键约束 + 统一 Alembic 迁移链）：
 
 - `chat_*`（含 FTS5 虚表 `chat_attachment_chunk`）、`skill_package`、`tool_source`、`tool_grant`、`config_change_log` 全部通过 `backend/infra/db/migrations/` 集中管理，由 `backend/infra/db/model_registry.py` 自动发现。
-- 附件原文件（`data/chat/attachments/`）、数据集缓存与导出报表（`data/exports/`）依然存储在文件系统，库内只存元信息、路径与索引文本，保持主库轻巧。
+- 文件系统布局统一：附件原文件 `data/chat/attachments/{session_id}/`、数据集句柄 JSONL `data/chat/datasets/`、导出报表 `data/exports/{yyyyMMdd}/`、Skill 包 `data/skills/{name}/`；库内只存元信息、路径与索引文本，保持主库轻巧。
+- LangGraph checkpointer 复用主库文件，但表结构由 `langgraph-checkpoint-sqlite` 自带 schema 在 `backend/bootstrap.py` 启动时初始化（不进入 Alembic 业务迁移链）；`chat_message` 是会话历史的单一事实源，checkpointer 仅保存未完成轮次的图状态并在轮次结束后按会话滚动清理。
 
 ### 3.3 目录结构（遵循最终模块化蓝图）
 
 ```text
 src/astra_trade/
 ├── common/contracts/chat.py                # 前后端共享对话/提案/权限 DTO
-├── desktop/components/chat/                # 对话 UI 组件（Vue 3 风格目录，不堆进 views/trading/ai_agent.py）
+├── desktop/components/chat/                # 对话 UI 组件（Vue 3 风格目录，不堆进 views/trading/ai_agent/）
 └── backend/modules/
-    ├── llm/adapters/{chat.py,openai_client.py} # 流式 ChatLlmClient + function calling 扩展
+    ├── llm/adapters/{base.py,openai_client.py} # base.py 增补 ChatLlmClient 协议；openai_client.py 增补流式与 function calling
     ├── system/common/settings_registry/    # 可修改参数声明式注册表（见第 6 章）
     └── agent/
-        ├── api/{chat.py,prompts.py,tools.py} # /api/chat/*、WS /ws/chat、/api/skills*、/api/tools*、/api/tool-sources*
-        ├── prompts/builtin/{chat,commands}/# 对话系统提示词与快捷指令模板（PromptService 按 key 提供）
-        ├── tools/                          # 工具与外部扩展中心（未来可整包拆为 modules/tools/）
+        ├── api/{chat.py,prompts.py,tools.py} # chat.py：/api/chat/*、WS /ws/chat；prompts.py：/api/agent/prompts*、/api/skills*；tools.py：/api/tools*、/api/tool-sources*
+        ├── auto/                           # 自动研判链路（保持现有行为，仅经 tools 消费内置工具）
+        ├── prompts/                        # 提示词中心（引擎 + prompt_service.py + builtin/{agent,chat,commands,intel}/）
+        ├── tools/                         # 工具中心（全部内置工具唯一实现 + 外部适配与权限；未来可整包拆为 modules/tools/）
+        │   ├── builtin/{market,trading,intel,system,agent,chat}.py # 内置工具（仅 Agent 消费，直调各模块 service 或 chat/common 基础库）
         │   ├── service/{tool_service,source_service}.py
-        │   ├── adapters/{base.py,registry.py,mcp/,web/,http/}
-        │   └── common/{namespace,ssrf,truncate,errors}.py
+        │   ├── adapters/{base.py,registry.py,web/（内置，T4）,mcp/（客户端，T16）,http/（预留，T21）,mcp_export_server.py（对外只读 MCP Server，T21 按需、默认关闭）}
+        │   └── common/{definition,registry,namespace,ssrf,truncate,errors}.py
         ├── chat/                           # 对话模式子域
         │   ├── service/{chat_service,action_service,permission_service,skill_service}.py
         │   ├── engine/                     # LangGraph 会话图、上下文构建、压缩、快捷指令、@引用、隐私脱敏
-        │   ├── job.py                      # [P2] 定时复盘/报表任务与附件过期清理
-        │   └── common/                     # docs/（文件解析）、exports/（导出渲染与模板）、skills/、whitelist.py
+        │   ├── job/                        # [P2] 定时复盘/报表任务与附件/数据集/导出物过期清理
+        │   └── common/                     # docs/（文件解析）、datasets/（白名单数据集句柄）、exports/（导出渲染与模板）、skills/、whitelist.py
         ├── repository/                     # agent / signal / prompt / chat / tool repository（全走主库）
         └── models/{entity/,dto/}           # ORM：chat_*、skill_package、tool_source、tool_grant
 ```
@@ -173,7 +176,7 @@ class ChatLlmClient(Protocol):
 
 ### 4.2 会话状态机（LangGraph）
 
-用已有依赖 LangGraph 构建会话图。用 SQLite checkpointer 把状态持久化到主库 `data/astra_trade.db`；写操作先经过权限求值器，判定为 `ask` 时通过 `interrupt()` 挂起等待人工确认，判定为 `allow` 且未受外部内容污染时直接进入风控预检与执行：
+用已有依赖 LangGraph 构建会话图。SQLite checkpointer 复用主库 `data/astra_trade.db` 保存未完成轮次的图状态（表结构由 `langgraph-checkpoint-sqlite` 自带 schema 在 `backend/bootstrap.py` 启动时初始化，不进入 Alembic 业务迁移链；会话历史仍以 `chat_message` 为单一事实源）；写操作先经过权限求值器，判定为 `ask` 时通过 `interrupt()` 挂起等待人工确认，判定为 `allow` 且未受外部内容污染时直接进入风控预检与执行：
 
 ```mermaid
 stateDiagram-v2
@@ -229,17 +232,17 @@ stateDiagram-v2
 
 | 分类 | 工具 | 级别 | 来源 / 实现 |
 |---|---|---|---|
-| 行情与账户 | `get_market_data`、`get_kline`、`get_account_info`、`get_position`、`get_order`、`get_strategies`、`get_risk_config`、`calculate_atr`、`calculate_grid`、`get_derivatives_sentiment` | L0 只读 | 复用 Worker `/api/tools` |
-| 舆情 | `get_intel_digest`、`search_news` | L0 | 复用 Intel 工具 |
-| 机会与决策 | `list_signals`、`get_signal`、`signals_performance`、`list_agent_decisions`、`explain_decision`（读取模型调用日志） | L0 | 进程内直接调用 `SignalRepository` / `AgentRepository` |
-| 交易数据 | `get_pnl_analysis`、`list_trade_events`、`list_risk_records`、`query_dataset` | L0 | 进程内直调 `trading` 服务 / 白名单数据集查询；`query_dataset` 见 9.2 |
-| 参数 | `list_settings`、`get_setting`、`describe_setting` | L0 | 参数注册表 |
-| 触发类 | `scan_signals_now`、`run_agent_analysis` | L1（无资金影响，可设为免确认） | 进程内直接调用 `AgentRuntime.scan_signals_once` / `run_once` |
-| 外部数据 | `fetch_url`、`search_web`、`read_document`、`search_document` | L0 | 第 8 章 |
-| 输出 | `export_table`、`export_report`、`render_chart` | L1 | 第 9 章 |
-| 提案 | `propose_strategy`、`propose_strategy_change`、`propose_close_position`、`propose_cancel_order`、`propose_setting_change`、`propose_kill_switch` | L2 / L3 | 第 6、7 章 |
+| 行情与账户 | `get_market_data`、`get_kline`、`get_account_info`、`get_position`、`get_order`、`get_strategies`、`get_risk_config`、`calculate_atr`、`calculate_grid`、`get_derivatives_sentiment` | L0 只读 | `agent/tools/builtin/` 内置工具（进程内直调 `market / trading` 服务；原 Worker 工具迁移） |
+| 舆情 | `get_intel_digest`、`search_news` | L0 | `agent/tools/builtin/intel.py`（进程内直调 `intel` 服务） |
+| 机会与决策 | `list_signals`、`get_signal`、`signals_performance`、`list_agent_decisions`、`explain_decision`（读取模型调用日志） | L0 | `agent/tools/builtin/agent.py` 进程内直调 agent 服务（信号 / 决策） |
+| 交易数据 | `get_pnl_analysis`、`list_trade_events`、`list_risk_records`、`query_dataset` | L0 | `agent/tools/builtin/trading.py` 直调 `trading` 服务；白名单数据集句柄实现位于 `agent/chat/common/datasets/`（见 9.2） |
+| 参数 | `list_settings`、`get_setting`、`describe_setting` | L0 | `agent/tools/builtin/system.py`（直调 system 参数注册表） |
+| 触发类 | `scan_signals_now`、`run_agent_analysis` | L1（无资金影响，可设为免确认） | `agent/tools/builtin/agent.py`（进程内直调 `AgentRuntime.scan_signals_once` / `run_once`） |
+| 外部数据 | `fetch_url`、`search_web`、`read_document`、`search_document` | L0 | `agent/tools/builtin/chat.py` 注册；抓取/搜索适配在 `agent/tools/adapters/web/`，解析在 `chat/common/docs/`（第 8 章） |
+| 输出 | `export_table`、`export_report`、`render_chart` | L1 | `agent/tools/builtin/chat.py` 注册；导出/图表实现在 `chat/common/exports/`（第 9 章） |
+| 提案 | `propose_strategy`、`propose_strategy_change`、`propose_close_position`、`propose_cancel_order`、`propose_setting_change`、`propose_kill_switch` | L2 / L3 | `agent/chat/engine/proposal_tools.py`（第 6、7 章） |
 
-> 对话工具集独立维护：以 `RemoteToolRouter` 为基础，**再叠加一层「对话工具策略」过滤**。自动链路的工具集保持不变。
+> 对话工具集独立维护：以 `agent/tools/builtin/` 内置工具为基础（经 `tool_service` 汇总），**再叠加一层「对话工具策略」过滤**。自动链路的工具集保持不变。
 
 ### 5.2 提示词模板与快捷指令（「提示器」）
 
@@ -281,7 +284,7 @@ sequenceDiagram
 - 提案卡片支持**就地编辑**参数；编辑后重新预检，并生成新的 `payload_hash`。
 - 默认**只创建不启动**，卡片上提供「创建并启动」选项（启动属于 L3）。
 - `strategy_info.source` 新增取值 `chat`，策略详情中可以跳回来源会话。
-- 对话创建的策略同样受 Worker 强制止损、自动链路持仓巡检、同交易对互斥等全部约束。
+- 对话创建的策略同样受交易引擎强制止损、自动链路持仓巡检、同交易对互斥等全部约束。
 
 ---
 
@@ -306,8 +309,10 @@ class SettingSpec:
     locked: bool = False        # True 表示禁止对话修改（L4）
     reader: str                 # 读取通道，如 GET /api/risk/config
     writer: str                 # 写入通道，如 PUT /api/risk/config
-    requires_reload: tuple[str, ...] = ()   # 写后需要 reload 的进程
+    requires_reload: tuple[str, ...] = ()   # 写后需要进程内 reload 的模块/配置域（如 trading / agent）
 ```
+
+> `reader` / `writer` 仅作路由标识（便于 UI 复用与文档溯源）；对话模式在进程内不发起 HTTP 自调用，实际读写由注册表映射到对应模块的 `service` 方法执行。
 
 ### 6.2 首批登记参数示例
 
@@ -324,6 +329,7 @@ class SettingSpec:
 | `agent.interval_seconds` / `symbols` / `trade_mode` / `max_tool_calls` | 全局 | 中性 | L2 | `PUT /api/ai/config` |
 | `ai.task_binding.<task>` | 全局 | 中性 | L2 | `PUT /api/ai/tasks/{task}` |
 | `ui.theme` / `ui.close_action` 等 | 全局 | 中性 | L1（免确认） | `PUT /api/ui/settings` |
+| `chat.*`（`chat.daily_token_budget` / `chat.max_tool_calls_per_turn` / `chat.max_l3_per_hour` / `chat.retention_days.*`） | 全局 | 中性 | L2 | `PUT /api/chat/settings` |
 | 交易所 API Key/Secret、提现相关、删除账户 / 交易所、数据库清理 | — | — | **L4 禁止** | — |
 
 ### 6.3 变更流程
@@ -333,7 +339,7 @@ class SettingSpec:
 3. 生成 **Diff 卡片**：参数名 / 当前值 / 新值 / 方向箭头（`↑ 放宽风险` 标红警示 / `↓ 收紧风险`）/ 说明。
 4. 用户确认（或策略判定 `allow`）后，通过注册表绑定的 `system` / `trading` / `agent` 模块 `service` 方法执行。**校验逻辑仍以原模块服务为准**；若拒绝，把原因回填给模型。
 5. 写入 `config_change_log`（变更前快照、变更后快照、来源 `chat`、`session_id`、`action_id`），支持**一键回滚**（回滚本身也是一次 L2 提案）。
-6. 对 `requires_reload` 中的进程触发 `/api/reload`。
+6. 对 `requires_reload` 中的模块在 `backend` 进程内触发 reload（`/api/reload`，不重启进程）。
 
 ### 6.4 What-if（P2）
 
@@ -389,7 +395,7 @@ stateDiagram-v2
 4. **幂等**：`action_id` 作为幂等键透传给 `trading` / `system` 服务；状态为 `unknown` 时绝不自动重试，与设计文档 10.6 一致。
 5. **白名单**：`modules/agent/chat/common/whitelist.py` 中维护独立的 `CHAT_ACTION_WHITELIST`（与自动链路的 `AGENT_WRITE_TOOL_WHITELIST` 分离）；外部工具（含 MCP / HTTP / OpenAPI）**永远不能**进入任何写白名单。
 6. **外部内容自动降级与标注**：本轮上下文中含有网页、文件或 MCP 返回内容时，无论当前处于何种权限档位（含 `semi_auto` 与 `autonomous`），所有 L1–L3 写操作**强制降级为 `ask`（人工确认）**，并在提案卡片显示「⚠ 本提案生成时参考了外部内容」，防止提示词注入偷跑交易。
-7. **频率与自主上限限制**：每个会话每小时最多 L3 提案/自动执行 N 次（默认 10，可配置）；`autonomous` 自动执行同样必须经过 Worker `check_strategy_risk` 二次预检并写入 `chat_action` 完整审计日志与通知。
+7. **频率与自主上限限制**：每个会话每小时最多 L3 提案/自动执行 N 次（默认 10，可配置）；`autonomous` 自动执行同样必须经过 `trading` 服务 `check_strategy_risk` 二次预检并写入 `chat_action` 完整审计日志与通知。
 8. **实盘自主解锁门槛**：实盘账户启用 `autonomous` 档位必须同时满足：① 全局设置显式开启「允许实盘完全自主模式」；② 用户输入账户名完成二次确认；③ 当前会话未被外部内容污染。
 
 ---
@@ -402,6 +408,8 @@ stateDiagram-v2
 |---|---|
 | `fetch_url(url, mode="article"\|"raw"\|"table")` | httpx 抓取 → 正文提取（trafilatura）→ 转为 Markdown；`table` 模式提取 HTML 表格并存为数据集句柄 |
 | `search_web(query, recency)` | 默认复用 Intel 的 Tavily / Exa 搜索（共享额度和缓存）；未配置 Key 时提示用户配置 |
+
+> 归属：`fetch_url` / `search_web` 作为**内置工具**在 `backend/modules/agent/tools/builtin/chat.py` 注册（信任标签 `builtin`，不依赖 MCP）：`fetch_url` 的受控抓取实现（SSRF、正文提取）在 `agent/tools/adapters/web/`；`search_web` 默认复用 `intel` 服务的搜索能力（未配置 Key 时提示）。返回内容仍按外部内容处理，见 §7.3 第 6 条。
 
 **安全要求（SSRF 防护是重点）**：
 
@@ -452,6 +460,7 @@ export_table(dataset_id="ds_8f2a", format="xlsx")         →  文件卡片（�
 ```
 
 - **数据不经过模型**：模型只看到预览和统计信息，不会把几千行数据逐行复述，节省 Token，也避免数值被模型改写。
+- 数据集句柄文件以 JSONL 存于 `data/chat/datasets/`（不引入 parquet 依赖），`chat_dataset.storage_path` 记录相对路径。
 - `query_dataset` 只允许查询**白名单数据集**（成交、订单、持仓快照、权益快照、信号与结果、决策、风控记录、模型用量、K 线），并支持字段过滤和聚合；**不暴露任意 SQL**。
 - 敏感字段（`exchange_info` 凭证、`api_key_hint`、内部 token）在数据集层面直接排除，并经过 `backend/infra/security/redact.py` 处理。
 - 可选的高级能力（P2，默认关闭）：在只读连接（`mode=ro`）上执行 SELECT，限定可查询的表，并设置超时和行数上限。
@@ -490,8 +499,8 @@ flowchart LR
 | 能力 | 是否有必要 | 建议 | 理由 |
 |---|---|---|---|
 | **自定义 Skill**（本地创建 / 导入） | ✅ 必要，**P2 必做** | 采用开放的 `SKILL.md` 格式，v1 只支持**声明式**内容（提示词 + 工具白名单 + 模板），**不支持脚本** | 成本低（复用 PromptSection 体系），价值高：能把用户自己的复盘流程、选币逻辑、报告格式固化下来 |
-| **外部 MCP Client** | ✅ 必要，**P2 必做** | 支持 stdio 与 Streamable HTTP；外部工具**一律只读**，按工具单独授权 | UI 与设计文档中已经预留，`mcp` SDK 也已在依赖中；可以接入链上数据、宏观数据、笔记软件等生态 |
-| **对外暴露 AstraTrade MCP Server** | ⭕ 可选，P3 | 只暴露只读工具，默认关闭，需要令牌 | 方便用户在 Claude Desktop / Cursor 等外部客户端中查询自己的交易数据 |
+| **外部 MCP Client** | ✅ 必要，**P2 必做**（T16，外部工具一等路径） | 支持 stdio 与 Streamable HTTP；外部工具**一律只读**，按工具单独授权 | UI 与设计文档中已经预留，`mcp` SDK 也已在 `ai` extra 声明；可以接入链上数据、宏观数据、笔记软件等生态 |
+| **对外暴露 AstraTrade MCP Server** | ⭕ 可选，P3（T21，按需独立立项） | 只暴露只读工具，**默认关闭**，需显式开启并生成独立只读令牌 | 方便用户在 Claude Desktop / Cursor 等外部客户端中查询自己的交易数据 |
 | **自建插件市场（后端 + 审核 + 分发）** | ❌ 暂不建议 | 改为「本地导入 + 精选索引」 | 自建市场需要服务器、审核与签名体系，还要承担交易场景下的安全与责任风险，投入产出比低 |
 | **市场下载（精选索引）** | ✅ P3 | 维护一个 Git 仓库中的 `index.json`（名称、版本、来源 URL、sha256、权限声明）；MCP 部分可浏览官方 MCP Registry | 零服务器成本，可审核、可回滚，并兼容社区生态 |
 
@@ -536,7 +545,7 @@ triggers: ["/周复盘"]
 | 配置 | 名称、传输类型、命令 / URL、参数、环境变量（**Fernet 加密存储**，与 API Key 一致）、超时、启用状态 |
 | 生命周期 | 由 `modules/agent/tools/adapters/mcp/manager.py` 懒启动；空闲 10 分钟后关闭 stdio 子进程；崩溃时指数退避，失败 3 次后标记为 `degraded` |
 | 命名空间 | 工具名统一加前缀 `mcp__{server}__{tool}`，防止与内置工具冲突或伪装成内置工具 |
-| 授权 | 按工具单独授权：`禁用 / 每次询问 / 始终允许`；新发现的工具默认「每次询问」；MCP 声称的 `write/destructive` 注解只作参考，**本地一律不进入写白名单** |
+| 授权 | 按工具单独授权（统一落 `tool_grant`：内置工具 `source_key='builtin'`、`source_id` 为空；外部工具 `source_key=源 name`、`source_id` 关联 `tool_source.id`）：`禁用 / 每次询问 / 始终允许`；新发现的工具默认「每次询问」；MCP 声称的 `write/destructive` 注解只作参考，**本地一律不进入写白名单** |
 | 结果处理 | 视为不可信外部内容：截断（默认 20k 字符）、标注来源、触发 7.3 第 6 条的外部内容标注 |
 | 隔离 | 外部 MCP 只对**对话模式**开放，自动研判链路默认不可见 |
 | 审计 | `agent_tool_call.source = mcp:{server}`，UI「模型日志与审计 → 工具调用」中可按来源筛选（UI 文档中已预留） |
@@ -573,18 +582,18 @@ flowchart LR
 | 7 | **定时任务 / 自动化** | 例如「每天 8:00 生成昨日复盘 PDF」「每周一导出成交 Excel」；任务只允许 L0/L1 工具，结果通过托盘通知 | P2 |
 | 8 | **成本控制** | 会话级与每日 Token 预算、超额提醒；上下文压缩；对话卡片底部显示 Token 和耗时；对话与自动链路的 Token 分开统计 | P0/P1 |
 | 9 | **隐私模式** | 一键「本地模型模式」（只用 Ollama）；可选「金额脱敏」，发给云端模型的余额和权益按比例缩放或打码 | P1 |
-| 10 | **多模态** | 粘贴图表截图或文档图片让模型解读（模型需支持视觉） | P2 |
+| 10 | **多模态** | 粘贴图表截图或文档图片让模型解读（模型需支持视觉） | P3 |
 | 11 | **知识库（RAG）** | 用户的交易笔记、研报和策略文档长期索引，跨会话检索（FTS5 → 向量） | P3 |
 | 12 | **消息通道** | 企业微信 / 飞书 / Telegram / 邮件推送报告与告警；远程对话入口必须**限定只读**，并需要绑定校验 | P3 |
 | 13 | **计划模式** | 复杂任务（如「对比三种网格参数并给出报告」）先展示执行计划，用户确认后再执行，并显示进度 | P2 |
-| 14 | **评测集** | 固定对话样例 + Mock LLM，回归测试提示词、工具路由与安全边界（如「诱导关闭止损」必须被拒绝） | P0 起持续 |
+| 14 | **评测集** | 固定对话样例 + Mock LLM，回归测试提示词、工具路由与安全边界（如「诱导关闭止损」必须被拒绝） | P0 起建最小只读集并持续运行；P1 扩至 20+ 安全用例 |
 | 15 | **快捷键与可访问性** | `Enter` 发送、`Shift+Enter` 换行、`↑` 编辑上一条、`Esc` 停止生成 | P1 |
 
 ---
 
 ## 12. 数据模型（DDL 草案）
 
-> 时间统一使用 UTC 毫秒；**全部表统一存放于单一主库 `data/astra_trade.db`**（WAL + 外键 + 统一 Alembic 迁移链），实体定义分置在 `modules/agent/models/entity/` 与 `modules/system/models/entity.py`，由 `backend/infra/db/model_registry.py` 汇总发现。
+> 时间统一使用 UTC 毫秒；**全部表统一存放于单一主库 `data/astra_trade.db`**（WAL + 外键 + 统一 Alembic 迁移链），实体定义分置在 `modules/agent/models/entity/` 与 `modules/system/models/entity/`，由 `backend/infra/db/model_registry.py` 汇总发现。
 
 ```sql
 -- data/astra_trade.db（chat 模块表）
@@ -646,7 +655,7 @@ CREATE TABLE chat_dataset (                        -- 数据集句柄
   dataset_id TEXT PRIMARY KEY, session_id TEXT NOT NULL,
   origin TEXT NOT NULL,                            -- query:trade_fills / file:xxx / url:xxx
   columns TEXT NOT NULL, row_count INTEGER NOT NULL,
-  storage_path TEXT NOT NULL,                      -- 本地 parquet/jsonl 文件
+  storage_path TEXT NOT NULL,                      -- 本地 JSONL 文件（data/chat/datasets/）
   created_ms INTEGER NOT NULL, expires_ms INTEGER
 );
 
@@ -680,12 +689,14 @@ CREATE TABLE tool_source (       -- 统一外部工具源（替代原仅面向 M
   enabled INTEGER NOT NULL DEFAULT 0, source TEXT, sha256 TEXT,
   created_ms INTEGER NOT NULL, updated_ms INTEGER NOT NULL
 );
-CREATE TABLE tool_grant (        -- 统一工具授权与消费方可见性（含内置工具启停）
-  source_id INTEGER NOT NULL REFERENCES tool_source(id), tool_name TEXT NOT NULL,
+CREATE TABLE tool_grant (        -- 统一工具授权与消费方可见性（内置工具与外部工具统一授权）
+  source_key TEXT NOT NULL,              -- 'builtin' 或外部工具源 name
+  source_id INTEGER REFERENCES tool_source(id), -- 外部源 id；内置工具为 NULL
+  tool_name TEXT NOT NULL,
   policy TEXT NOT NULL DEFAULT 'ask',  -- deny / ask / allow
   enabled_for TEXT NOT NULL DEFAULT '["chat"]', -- auto / chat 消费方隔离
   description_hash TEXT,               -- 工具描述变化时重置为 ask（防止"地毯式替换"攻击）
-  PRIMARY KEY (source_id, tool_name)
+  PRIMARY KEY (source_key, tool_name)
 );
 CREATE TABLE config_change_log (
   id INTEGER PRIMARY KEY, setting_key TEXT NOT NULL, scope_ref TEXT,
@@ -697,6 +708,8 @@ CREATE TABLE config_change_log (
 ```
 
 现有表的增补字段：`strategy_info.source` 增加取值 `chat`；`agent_tool_call` 增加 `source`、`session_id`；`ai_model` 增加 `supports_tools`、`supports_vision`、`supports_stream`、`context_window`；`ai_task_binding` 增加任务 `chat`、`chat_aux`。
+
+LangGraph checkpointer 复用主库文件，但 checkpoint 表由 `langgraph-checkpoint-sqlite` 自带 schema 在启动时初始化，**不列入上述 Alembic 业务迁移**；`chat_message` 是会话历史的单一事实源。
 
 ---
 
@@ -717,13 +730,16 @@ CREATE TABLE config_change_log (
 | POST | `/api/chat/attachments` | multipart 上传 |
 | GET | `/api/chat/exports/{id}` | 导出物元数据（UI 本地打开路径） |
 | GET/POST/PUT/DELETE | `/api/skills`、`/api/skills/import` | Skill 管理 |
-| GET/POST/PUT/DELETE | `/api/mcp/servers`、`/api/mcp/servers/{id}/test`、`/api/mcp/servers/{id}/tools` | MCP 管理与工具授权 |
+| GET | `/api/tools` | 内置工具清单与 `auto / chat` 可见性（供「工具与 MCP」页签动态读取） |
+| GET/POST/PUT/DELETE | `/api/tool-sources`、`/api/tool-sources/{id}/test`、`/api/tool-sources/{id}/tools` | 外部工具源管理（P2 起一等支持 MCP；P3 按需补 HTTP/OpenAPI）与工具授权 |
+| GET/PUT | `/api/chat/settings` | 对话设置（默认权限档位、每会话工具调用与 L3 频率上限、每日 Token 预算、附件/导出保留天数、隐私/金额脱敏开关） |
+| GET/POST/PUT/DELETE | `/api/agent/prompts*` | 提示词与快捷指令管理（查看 / 编辑 / 恢复默认） |
 | GET | `/api/settings/registry` | 参数注册表（UI 也可以复用，实现「参数说明」悬浮提示） |
 | GET/POST | `/api/config-changes`、`/api/config-changes/{id}/revert` | 变更日志与回滚 |
 
 ### 13.2 进程内协作（取代跨进程透传）
 
-- 所有 `/api/chat/*`、`/api/skills*`、`/api/mcp/*` 与 `WS /ws/chat` 均直接注册在唯一 `backend/app.py` 上，流式事件由 `chat_service` 直接推送给 WebSocket 连接，**无 SSE → WS 跨进程中转**。
+- 所有 `/api/chat/*`、`/api/skills*`、`/api/tools*`、`/api/tool-sources*` 与 `WS /ws/chat` 均直接注册在唯一 `backend/app.py` 上，流式事件由 `chat_service` 直接推送给 WebSocket 连接，**无 SSE → WS 跨进程中转**。
 - `chat` 模块执行配置类与交易类动作时，在进程内直接调用 `system` / `trading` / `agent` 模块的 `service` 接口，统一传入 `source="chat"` 与幂等键 `action_id`，由对应服务写入 `config_change_log` 或执行风控预检。
 
 ---
@@ -771,7 +787,7 @@ CREATE TABLE config_change_log (
 
 - **运行与绑定**：任务模型绑定中新增 `对话助手（chat）`、`对话辅助（标题 / 压缩）`；新增「对话设置与权限」卡片（模拟盘/实盘默认权限档位、`允许实盘完全自主模式` 全局解锁开关、按动作类别/工具的 `Allow / Ask / Deny` 细粒度规则表、每会话工具调用与 L3 频率上限、每日 Token 预算、附件和导出的保留天数、隐私 / 金额脱敏开关）。
 - **提示词与 Skill**：新增二级胶囊 `内置提示词 / 快捷指令 / Skill`；Skill 列表支持导入、启停、查看权限清单、卸载。
-- **工具与 MCP**：补全「外部 MCP 服务」表单（新增、测试连接、工具授权表）；「内置工具」改为从 `/api/agent/tools` 动态读取，并显示「自动链路 / 对话可用」两列。
+- **工具与 MCP**：补全「外部工具源」表单（P2 起一等支持 MCP 服务：新增、测试连接、工具授权表；P3 按需再扩 HTTP/OpenAPI 类型）；「内置工具」改为从 `/api/tools` 动态读取，并显示「自动链路 / 对话可用」两列。
 
 ---
 
@@ -801,11 +817,13 @@ CREATE TABLE config_change_log (
 | PDF 读取 | `pypdf` | BSD-3 | **不选 PyMuPDF**（AGPL，与项目许可证冲突） |
 | Word 读写 | `python-docx` | MIT | |
 | Excel 读写 | `openpyxl` | MIT | |
+| PPTX 读取（可选） | `python-pptx` | MIT | 可选（P3 文档解析扩展，未装则跳过 `.pptx`） |
+| XLS 读取（可选） | `xlrd` | BSD | 可选（配合 openpyxl 处理 `.xls`） |
 | Markdown 渲染 | `markdown-it-py` | MIT | |
 | 模板 | `jinja2` | BSD-3 | |
 | PDF 生成 | `xhtml2pdf`（依赖 `reportlab`） | Apache-2.0 / BSD | 需处理中文字体；备选：在 Desktop 进程中用 Qt `QTextDocument` + `QPdfWriter` 生成 |
 | LangGraph 持久化 | `langgraph-checkpoint-sqlite` | MIT | |
-| MCP Client | `mcp`（已有） | MIT | |
+| MCP Client | `mcp`（已有） | MIT | `ai` extra 已声明，P2（T16）接入；重构期不 import |
 | 图表（可选） | `matplotlib` | PSF 兼容 | 体积较大，作为可选项；默认使用轻量 SVG 自绘 |
 
 > **打包影响**：PyInstaller 体积预计增加 15–30 MB（不含 matplotlib）。需要更新 `packaging/*.spec` 的 hiddenimports、数据文件（模板、字体子集）以及 [发布清单.md](../docs/发布清单.md)。
@@ -818,17 +836,17 @@ CREATE TABLE config_change_log (
 flowchart LR
     P0["P0 对话基础<br/>只读助手"] --> P1["P1 可操作助手<br/>提案 + 确认 + 参数 + 导出增强"]
     P1 --> P2["P2 扩展生态<br/>Skill + MCP + 记忆 + What-if + 定时"]
-    P2 --> P3["P3 生态与增强<br/>精选索引 + MCP Server + RAG + 消息通道"]
+    P2 --> P3["P3 生态与增强<br/>精选索引 + MCP Server + RAG + 消息通道 + 多模态"]
 ```
 
 | 阶段 | 范围 | 验收标准 |
 |---|---|---|
-| **P0 对话基础** | 基于双进程与单库骨架新增 `backend/modules/agent/chat/`（独立于 `agent_config.enabled`）与专用解析/导出线程池；主库 Alembic 迁移 `chat_*`（含 FTS5）；`ChatLlmClient` 流式 + function calling + JSON 降级；会话 CRUD 与持久化；对话只读工具集（进程内直调行情、账户、信号、决策、盈亏）；`query_dataset`；`fetch_url` / `search_web`；md / txt / csv / xlsx / docx / pdf 解析；导出 CSV / XLSX / MD；UI 对话分区、流式渲染、工具胶囊、表格与文件卡片；Token 统计 | ① 自动调度关闭（`enabled=false`）时对话仍可正常使用，且解析大文件/导出报表期间 `BarCloseScheduler` 与 `StopLossMonitor` 无延迟阻塞；② SSRF 黑名单单测全部通过；③ 导出 1 万行成交不经过模型，文件内容与数据库一致；④ 只读档位（`read_only`）下无法调用任何写提案工具；⑤ DoD：ruff / mypy / pytest 全部通过 |
+| **P0 对话基础** | 基于双进程与单库骨架新增 `backend/modules/agent/chat/`（独立于 `agent_config.enabled`）与专用解析/导出线程池；主库 Alembic 迁移 `chat_*`（含 FTS5）；`ChatLlmClient` 流式 + function calling + JSON 降级；会话 CRUD 与持久化；对话只读工具集（进程内直调行情、账户、信号、决策、盈亏）；`query_dataset`；`fetch_url` / `search_web`；md / txt / csv / xlsx / docx / pdf 解析；导出 CSV / XLSX / MD；UI 对话分区、流式渲染、工具胶囊、表格与文件卡片、消息卡片 Token/耗时展示；Token 统计；最小只读评测集（Mock LLM） | ① 自动调度关闭（`enabled=false`）时对话仍可正常使用，且解析大文件/导出报表期间 `BarCloseScheduler` 与 `StopLossMonitor` 无延迟阻塞；② SSRF 黑名单单测全部通过；③ 导出 1 万行成交不经过模型，文件内容与数据库一致；④ P0 只读循环不注册任何写提案工具（`read_only` 档位在 P1 接入后沿用同一约束）；⑤ DoD：ruff / mypy / pytest 全部通过 |
 | **P1 可操作助手** | 三层可选权限模型与提案状态机；支持模拟与实盘账户发起 `propose_strategy` / `propose_strategy_change` / 平仓 / 撤单 / 全局停止；参数注册表与 `propose_setting_change`（支持收紧 L2 与放宽 L3）；`config_change_log` 与回滚；HTML / PDF / DOCX 导出与 4 个报告模板；快捷指令；`@` 引用；「问 AI」上下文入口；`Ctrl+K` 抽屉；隐私模式 | ① 「诱导关闭止损」「修改 API Key」等 20 条越权评测用例 100% 被拒绝；② 权限优先级与外部内容降级单测通过；③ 实盘 L3 与放宽风控参数均强制校验确认短语与 `payload_hash`；④ 账户切换后待确认提案自动过期；⑤ 对话创建的策略同样经过二次预检，`source=chat`；⑥ PDF 中文渲染正常 |
-| **P2 扩展生态** | Skill 本地导入、渐进式加载与权限收敛；外部 MCP Client（stdio / HTTP）与工具授权；长期记忆；What-if 信号回放；计划模式；定时任务（L0/L1） | ① 外部 MCP 工具无法进入写白名单（单测）；② Skill 不能扩大工具范围；③ 工具描述变更后授权被重置；④ MCP 子进程崩溃不影响 `backend` 事件循环与自动扫盘 |
-| **P3 生态与增强** | 精选索引下载（Skill / MCP）、官方 MCP Registry 浏览；对外只读 MCP Server；知识库 RAG；消息通道；多模态；JS 渲染抓取（可选） | 按子项单独评审 |
+| **P2 扩展生态** | Skill 本地导入、渐进式加载与权限收敛；外部 MCP Client（stdio / HTTP）与工具授权；长期记忆；What-if 信号回放；计划模式；定时任务（L0/L1）与附件/数据集/导出物过期清理 | ① 外部 MCP 工具无法进入写白名单（单测）；② Skill 不能扩大工具范围；③ 工具描述变更后授权被重置；④ MCP 子进程崩溃不影响 `backend` 事件循环与自动扫盘 |
+| **P3 生态与增强** | 精选索引下载（Skill / MCP）、官方 MCP Registry 浏览；按需可选的外部工具适配器（HTTP/OpenAPI）与对外只读 MCP Server（默认关闭、独立只读令牌）；知识库 RAG；消息通道（含邮件与只读远程入口）；多模态；JS 渲染抓取（可选） | 按子项单独评审 |
 
-**测试补充**：在 `tests/` 下新增 `unit/chat/`（参数注册表方向判定、权限策略、提案状态机、SSRF、解析器、导出器）、`integration/chat/`（Mock LLM 流式 + 工具循环 + 确认执行、WS 直推、自动调度关闭下对话可用性）、`acceptance/chat_non_blocking`（大文件解析与扫盘/止损并发不阻塞）以及对话评测集 `fixtures/chat_eval/*.yaml`。
+**测试补充**：在 `tests/` 下新增 `unit/chat/`（参数注册表方向判定、权限策略、提案状态机、SSRF、解析器、导出器）、`integration/chat/`（Mock LLM 流式 + 工具循环 + 确认执行、WS 直推、自动调度关闭下对话可用性）、`acceptance/test_chat_non_blocking.py`（大文件解析与扫盘/止损并发不阻塞）以及对话评测集 `tests/fixtures/chat_eval/*.yaml`（P0 起建最小只读集，P1 扩至 20+ 安全用例）。
 
 ---
 
@@ -852,4 +870,4 @@ flowchart LR
 | 7 | 插件市场形态 | 不自建后端市场；采用「本地文件夹/zip 导入 + Git 精选索引 `index.json` + 官方 MCP Registry」 |
 | 8 | 数据保留策略 | 会话默认永久保留（支持手动删除/归档），附件与临时数据集保留 30 天，导出文件保留 90 天（均可在 Agent 配置中修改） |
 
-> 建议先完成 [双进程与模块化重构计划.md](./双进程与模块化重构计划.md)（M1–M5），再按 [AI Agent对话模式开发计划.md](./AI%20Agent对话模式开发计划.md) 启动 **P0 对话基础** 实现。
+> 建议先完成 [双进程与模块化重构计划.md](./双进程与模块化重构计划.md)（M1–M6），再按 [AI Agent对话模式开发计划.md](./AI%20Agent对话模式开发计划.md) 启动 **P0 对话基础** 实现。

@@ -1,0 +1,31 @@
+"""Package."""
+
+from __future__ import annotations
+
+import importlib
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from astra_trade.backend.modules.agent.tools.adapters.base import ToolBackend as ToolBackend
+    from astra_trade.backend.modules.agent.tools.adapters.base import (
+        ToolSourceAdapter as ToolSourceAdapter,
+    )
+
+_EXPORT_MODULES: dict[str, str] = {
+    "ToolBackend": "astra_trade.backend.modules.agent.tools.adapters.base",
+    "ToolSourceAdapter": "astra_trade.backend.modules.agent.tools.adapters.base",
+}
+
+
+def __getattr__(name: str) -> Any:
+    """按需懒加载门面导出，避免跨包循环导入。"""
+    source = _EXPORT_MODULES.get(name)
+    if source is None:
+        raise AttributeError(name)
+    return getattr(importlib.import_module(source), name)
+
+
+__all__ = [
+    "ToolBackend",
+    "ToolSourceAdapter",
+]

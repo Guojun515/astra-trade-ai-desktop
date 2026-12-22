@@ -22,8 +22,8 @@ def test_ai_agent_renders_real_decisions_and_expandable_tool_calls() -> None:
     """支持展示真实决策流与可展开工具调用详情，并随新决策实时更新。"""
     from PySide6.QtWidgets import QFrame, QPushButton
 
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.ai_agent import AiAgentPage
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.views.trading.ai_agent.ai_agent import AiAgentPage
 
     app = _app()
     context = DesktopContext()
@@ -133,8 +133,8 @@ def test_ai_agent_renders_real_decisions_and_expandable_tool_calls() -> None:
 
 def test_ai_agent_status_banner_and_navigation() -> None:
     """配置异常时应展示提示横幅，页头与横幅跳转按钮应发射正确路由信号。"""
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.ai_agent import AiAgentPage
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.views.trading.ai_agent.ai_agent import AiAgentPage
 
     app = _app()
     context = DesktopContext()
@@ -175,9 +175,9 @@ def test_ai_agent_status_banner_and_navigation() -> None:
 
 def test_ai_agent_empty_state_has_full_height_and_no_overlap() -> None:
     """无研判记录时空态应占满滚动区且说明文字与按钮不重叠。"""
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.ai_agent import AiAgentPage
-    from astra_trade.apps.desktop.widgets.empty_state import EmptyStateWidget
+    from astra_trade.desktop.components.common.empty_state import EmptyStateWidget
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.views.trading.ai_agent.ai_agent import AiAgentPage
 
     app = _app()
     context = DesktopContext()
@@ -201,8 +201,8 @@ def test_ai_agent_empty_state_has_full_height_and_no_overlap() -> None:
 
 def test_agent_config_symbol_selector_and_schedule_toggle() -> None:
     """Agent 配置页应补齐交易对下拉选择与添加按钮，且自动调度开关归属调度配置卡。"""
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.agent_config import AgentConfigPage
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.views.config.agent_config.agent_config import AgentConfigPage
 
     app = _app()
     context = DesktopContext()
@@ -265,9 +265,9 @@ def test_agent_config_prompt_tab_displays_real_prompts(monkeypatch: pytest.Monke
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication
 
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.agent_config import AgentConfigPage
-    from astra_trade.libs.prompts import PromptRegistry
+    from astra_trade.backend.modules.agent.prompts.registry import PromptRegistry
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.views.config.agent_config.agent_config import AgentConfigPage
 
     sections = {item.key: item for item in PromptRegistry().all_sections()}
 
@@ -276,6 +276,24 @@ def test_agent_config_prompt_tab_displays_real_prompts(monkeypatch: pytest.Monke
     page = AgentConfigPage(context)
     page.resize(1200, 800)
     page.show()
+    page.apply_data(
+        {
+            "prompts": [
+                {
+                    "key": item.key,
+                    "title": item.title or item.key,
+                    "description": item.description,
+                    "content": item.template,
+                    "default_content": item.template,
+                    "locked": item.locked,
+                    "when": item.when,
+                    "customized": False,
+                    "version": 1,
+                }
+                for item in sections.values()
+            ]
+        }
+    )
     page.select_tab("提示词与 Skill")
     app.processEvents()
 
@@ -311,8 +329,8 @@ def test_agent_config_prompt_tab_displays_real_prompts(monkeypatch: pytest.Monke
 
 def test_ai_agent_auto_schedule_status_is_read_only_and_navigates_to_config() -> None:
     """AI Agent 页不再保留重复开关，仅展示只读调度状态并支持跳转 Agent 配置。"""
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.ai_agent import AiAgentPage
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.views.trading.ai_agent.ai_agent import AiAgentPage
 
     app = _app()
     context = DesktopContext()
@@ -366,8 +384,8 @@ def test_ai_agent_auto_schedule_status_is_read_only_and_navigates_to_config() ->
 
 def test_ai_agent_sticks_to_bottom_after_refresh() -> None:
     """像聊天框一样，刷新后滚动条应自动贴底展示最新一条研判。"""
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.ai_agent import AiAgentPage
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.views.trading.ai_agent.ai_agent import AiAgentPage
 
     app = _app()
     context = DesktopContext()
@@ -412,9 +430,9 @@ def test_ai_agent_automation_filters_by_symbol_and_action() -> None:
     """自动化研判流支持按币种和动作筛选、空结果引导及一键重置。"""
     from PySide6.QtWidgets import QFrame
 
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.ai_agent import AiAgentPage
-    from astra_trade.apps.desktop.widgets.empty_state import EmptyStateWidget
+    from astra_trade.desktop.components.common.empty_state import EmptyStateWidget
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.views.trading.ai_agent.ai_agent import AiAgentPage
 
     app = _app()
     context = DesktopContext()
@@ -518,8 +536,8 @@ def test_ai_agent_newest_at_bottom_date_dividers_and_load_more(
     """决策流按从旧到新排列（最新在最底部）、跨天显示日期分隔线，并支持向上游标加载更早。"""
     from PySide6.QtWidgets import QFrame, QLabel, QPushButton
 
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.ai_agent import AiAgentPage
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.views.trading.ai_agent.ai_agent import AiAgentPage
 
     app = _app()
     context = DesktopContext()
@@ -653,8 +671,8 @@ def test_ai_agent_non_disruptive_new_results_banner_when_reading_history() -> No
     """用户翻看历史页时，新结果到达应弹出顶部提示条而不打断当前列表。"""
     from PySide6.QtWidgets import QFrame
 
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.ai_agent import AiAgentPage
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.views.trading.ai_agent.ai_agent import AiAgentPage
 
     app = _app()
     context = DesktopContext()
@@ -740,10 +758,10 @@ def test_ai_agent_non_disruptive_new_results_banner_when_reading_history() -> No
 
 def test_ai_agent_sidebar_search_and_collapsible_section_styles() -> None:
     """左侧栏支持搜索与分组折叠，且 MiniChip / StatusBadge 圆角符合柔和胶囊规范。"""
-    from astra_trade.apps.desktop.theme.styles import build_stylesheet
-    from astra_trade.apps.desktop.theme.tokens import LIGHT_TOKENS
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.ai_agent import AiAgentPage
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.styles.styles import build_stylesheet
+    from astra_trade.desktop.styles.tokens import LIGHT_TOKENS
+    from astra_trade.desktop.views.trading.ai_agent.ai_agent import AiAgentPage
 
     stylesheet = build_stylesheet(LIGHT_TOKENS)
     assert "QLabel#MiniChip" in stylesheet
@@ -787,8 +805,8 @@ def test_ai_logs_page_focuses_on_calls_tools_and_tokens() -> None:
     """模型日志与审计页去除重复决策记录后，仅保留模型调用、工具调用与 Token 用量。"""
     from PySide6.QtWidgets import QLabel
 
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.ai_logs import AiLogsPage
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.views.audit.ai_logs.ai_logs import AiLogsPage
 
     app = _app()
     context = DesktopContext()
@@ -1002,8 +1020,8 @@ def test_ai_agent_visual_hierarchy_and_card_redesign() -> None:
     """AI Agent 头部压缩、单圆点调度按钮与决策卡片视觉层级均正常生效。"""
     from PySide6.QtWidgets import QFrame, QLabel, QPushButton
 
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.ai_agent import AiAgentPage
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.views.trading.ai_agent.ai_agent import AiAgentPage
 
     app = _app()
     context = DesktopContext()
@@ -1117,9 +1135,9 @@ def test_ai_agent_visual_hierarchy_and_card_redesign() -> None:
 
 def test_top_status_bar_env_badge_compact_proportions() -> None:
     """顶栏 EnvBadge（模拟盘/实盘）高度、字号与圆角应与顶栏状态胶囊协调。"""
-    from astra_trade.apps.desktop.theme.styles import build_stylesheet
-    from astra_trade.apps.desktop.theme.tokens import LIGHT_TOKENS
-    from astra_trade.apps.desktop.widgets.top_status_bar import TopStatusBar
+    from astra_trade.desktop.components.layout.top_status_bar import TopStatusBar
+    from astra_trade.desktop.styles.styles import build_stylesheet
+    from astra_trade.desktop.styles.tokens import LIGHT_TOKENS
 
     app = _app()
     stylesheet = build_stylesheet(LIGHT_TOKENS)

@@ -36,7 +36,7 @@ def _ico_sizes(path: Path) -> list[int]:
 
 def test_app_icon_assets_cover_all_sizes() -> None:
     """验证 ico 与 png 同名共存，且 ico 含 16–256 全部帧。"""
-    from astra_trade.apps.desktop.theme.app_icon import get_app_icon_path
+    from astra_trade.desktop.styles.app_icon import get_app_icon_path
 
     path = get_app_icon_path()
     assert path is not None
@@ -47,7 +47,7 @@ def test_app_icon_assets_cover_all_sizes() -> None:
 
 def test_load_app_icon_exposes_multiple_frames() -> None:
     """验证 QIcon 一次拿到多档尺寸，并有缓存。"""
-    from astra_trade.apps.desktop.theme.app_icon import load_app_icon, reset_icon_cache
+    from astra_trade.desktop.styles.app_icon import load_app_icon, reset_icon_cache
 
     _app()
     reset_icon_cache()
@@ -61,8 +61,8 @@ def test_load_app_icon_exposes_multiple_frames() -> None:
 
 def test_logo_icon_returns_app_icon() -> None:
     """验证窗口图标走统一入口，而不是旧的自绘字号图标。"""
-    from astra_trade.apps.desktop.theme.app_icon import load_app_icon, reset_icon_cache
-    from astra_trade.apps.desktop.theme.icons import logo_icon
+    from astra_trade.desktop.styles.app_icon import load_app_icon, reset_icon_cache
+    from astra_trade.desktop.styles.icons import logo_icon
 
     _app()
     reset_icon_cache()
@@ -74,9 +74,9 @@ def test_frozen_mode_resolves_assets_from_meipass(
     tmp_path: Path,
 ) -> None:
     """验证 PyInstaller 冻结模式从 sys._MEIPASS 下读取图标。"""
-    from astra_trade.apps.desktop.theme import app_icon
+    from astra_trade.desktop.styles import app_icon
 
-    assets = tmp_path / "src" / "astra_trade" / "apps" / "desktop" / "assets"
+    assets = tmp_path / "src" / "astra_trade" / "desktop" / "assets"
     assets.mkdir(parents=True)
     icon = assets / "app_icon.ico"
     icon.write_bytes(b"ico")
@@ -87,7 +87,7 @@ def test_frozen_mode_resolves_assets_from_meipass(
 
 def test_windows_app_user_model_id() -> None:
     """验证 Windows 上能设置 AppUserModelID，其他平台安全返回 False。"""
-    from astra_trade.apps.desktop.theme.app_icon import (
+    from astra_trade.desktop.styles.app_icon import (
         APP_USER_MODEL_ID,
         set_windows_app_user_model_id,
     )

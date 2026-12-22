@@ -5,9 +5,9 @@ from __future__ import annotations
 from decimal import Decimal
 from types import SimpleNamespace
 
-from astra_trade.apps.worker.api import _occupied_notional
-from astra_trade.libs.domain.strategy import StrategyMode, StrategyStatus
-from astra_trade.libs.domain.trading import PositionSide, PositionSnapshot
+from astra_trade.backend.modules.trading.service.query_service import _occupied_notional
+from astra_trade.common.domain.strategy import StrategyMode, StrategyStatus
+from astra_trade.common.domain.trading import PositionSide, PositionSnapshot
 
 
 def _position(volume: str = "2", mark_price: str = "100", notional: str = "0") -> PositionSnapshot:

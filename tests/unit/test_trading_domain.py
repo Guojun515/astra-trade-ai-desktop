@@ -6,8 +6,8 @@ from decimal import Decimal
 
 import pytest
 
-from astra_trade.libs.domain.errors import InvalidOrderTransition
-from astra_trade.libs.domain.trading import (
+from astra_trade.common.domain.errors import InvalidOrderTransition
+from astra_trade.common.domain.trading import (
     OrderRequest,
     OrderSide,
     OrderStatus,

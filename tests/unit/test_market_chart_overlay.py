@@ -37,8 +37,8 @@ def test_latest_label_lives_in_right_axis_and_candles_have_padding() -> None:
     """价签完整落在右轴内，最新蜡烛与右轴之间保留至少四根间隔。"""
     import pyqtgraph as pg
 
-    from astra_trade.apps.desktop.charts.market_chart import MarketChart
-    from astra_trade.apps.desktop.theme.tokens import DARK_TOKENS
+    from astra_trade.desktop.components.charts.market_chart import MarketChart
+    from astra_trade.desktop.styles.tokens import DARK_TOKENS
 
     app = _app()
     chart = MarketChart(DARK_TOKENS)
@@ -66,8 +66,8 @@ def test_latest_label_lives_in_right_axis_and_candles_have_padding() -> None:
 
 def test_ma_legend_tracks_crosshair_and_returns_to_latest() -> None:
     """左上角均线条只展示 MA5/MA10/MA20，并跟随十字光标。"""
-    from astra_trade.apps.desktop.charts.market_chart import MarketChart
-    from astra_trade.apps.desktop.theme.tokens import DARK_TOKENS
+    from astra_trade.desktop.components.charts.market_chart import MarketChart
+    from astra_trade.desktop.styles.tokens import DARK_TOKENS
 
     app = _app()
     chart = MarketChart(DARK_TOKENS)
@@ -96,9 +96,9 @@ def test_period_switch_recalculates_countdown_and_timer_pauses_when_hidden(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """切换周期立即重算倒计时，页面隐藏时停表。"""
-    from astra_trade.apps.desktop.charts import countdown as countdown_module
-    from astra_trade.apps.desktop.charts.market_chart import MarketChart
-    from astra_trade.apps.desktop.theme.tokens import DARK_TOKENS
+    from astra_trade.desktop.components.charts import countdown as countdown_module
+    from astra_trade.desktop.components.charts.market_chart import MarketChart
+    from astra_trade.desktop.styles.tokens import DARK_TOKENS
 
     app = _app()
     chart = MarketChart(DARK_TOKENS)
@@ -132,12 +132,12 @@ def test_period_switch_recalculates_countdown_and_timer_pauses_when_hidden(
 
 def test_event_log_defaults_to_latest_summary_and_expands_on_demand() -> None:
     """动态流默认只占单行摘要，展开后保留完整 100 条日志。"""
-    from astra_trade.apps.desktop.theme.tokens import DARK_TOKENS
-    from astra_trade.apps.desktop.widgets.event_log import (
+    from astra_trade.desktop.components.common.event_log import (
         _COLLAPSED_HEIGHT,
         _EXPANDED_HEIGHT,
         EventLogPanel,
     )
+    from astra_trade.desktop.styles.tokens import DARK_TOKENS
 
     app = _app()
     panel = EventLogPanel(DARK_TOKENS)
@@ -165,8 +165,8 @@ def test_low_price_candles_stay_within_price_range_and_render_doji() -> None:
     import pyqtgraph as pg
     from PySide6.QtGui import QColor
 
-    from astra_trade.apps.desktop.charts.market_chart import MarketChart
-    from astra_trade.apps.desktop.theme.tokens import DARK_TOKENS
+    from astra_trade.desktop.components.charts.market_chart import MarketChart
+    from astra_trade.desktop.styles.tokens import DARK_TOKENS
 
     app = _app()
     chart = MarketChart(DARK_TOKENS)
@@ -265,8 +265,8 @@ def test_kline_tooltip_fields_formatting_and_auto_avoidance() -> None:
     import pyqtgraph as pg
     from PySide6.QtCore import QPointF, Qt
 
-    from astra_trade.apps.desktop.charts.market_chart import MarketChart
-    from astra_trade.apps.desktop.theme.tokens import LIGHT_TOKENS
+    from astra_trade.desktop.components.charts.market_chart import MarketChart
+    from astra_trade.desktop.styles.tokens import LIGHT_TOKENS
 
     app = _app()
     chart = MarketChart(LIGHT_TOKENS)
@@ -320,8 +320,8 @@ def test_cursor_price_label_two_lines_clamped_and_higher_z() -> None:
     """光标价格标签双行显示精确价格与偏离，钳制在右轴内且层级高于最新价。"""
     import pyqtgraph as pg
 
-    from astra_trade.apps.desktop.charts.market_chart import MarketChart
-    from astra_trade.apps.desktop.theme.tokens import LIGHT_TOKENS
+    from astra_trade.desktop.components.charts.market_chart import MarketChart
+    from astra_trade.desktop.styles.tokens import LIGHT_TOKENS
 
     app = _app()
     chart = MarketChart(LIGHT_TOKENS)
@@ -360,8 +360,8 @@ def test_weekly_period_hides_countdown_and_daily_tooltip_uses_date() -> None:
     """周线隐藏倒计时仅显示最新价；日线悬浮时间显示完整日期。"""
     import pyqtgraph as pg
 
-    from astra_trade.apps.desktop.charts.market_chart import MarketChart
-    from astra_trade.apps.desktop.theme.tokens import DARK_TOKENS
+    from astra_trade.desktop.components.charts.market_chart import MarketChart
+    from astra_trade.desktop.styles.tokens import DARK_TOKENS
 
     app = _app()
     chart = MarketChart(DARK_TOKENS)
@@ -394,11 +394,11 @@ def test_weekly_period_hides_countdown_and_daily_tooltip_uses_date() -> None:
 
 def test_latest_price_card_uses_theme_colors_and_compact_width() -> None:
     """实时价卡片浅色主题黑字白底、深色主题白字黑底，并缩短最小宽度。"""
-    from astra_trade.apps.desktop.charts.market_chart import (
+    from astra_trade.desktop.components.charts.market_chart import (
         _LATEST_LABEL_MIN_WIDTH_PX,
         MarketChart,
     )
-    from astra_trade.apps.desktop.theme.tokens import DARK_TOKENS, LIGHT_TOKENS
+    from astra_trade.desktop.styles.tokens import DARK_TOKENS, LIGHT_TOKENS
 
     app = _app()
     chart = MarketChart(LIGHT_TOKENS)
@@ -427,8 +427,8 @@ def test_right_axis_labels_are_painted_not_clipped_by_viewbox() -> None:
     import pyqtgraph as pg
     from PySide6.QtGui import QColor
 
-    from astra_trade.apps.desktop.charts.market_chart import MarketChart
-    from astra_trade.apps.desktop.theme.tokens import LIGHT_TOKENS
+    from astra_trade.desktop.components.charts.market_chart import MarketChart
+    from astra_trade.desktop.styles.tokens import LIGHT_TOKENS
 
     app = _app()
     chart = MarketChart(LIGHT_TOKENS)
@@ -484,8 +484,8 @@ def test_right_axis_labels_are_painted_not_clipped_by_viewbox() -> None:
 
 def test_low_price_flat_klines_use_proportional_y_range() -> None:
     """低价币种全平盘时纵轴留白应与价格同量级，不被固定下限撑大。"""
-    from astra_trade.apps.desktop.charts.market_chart import MarketChart
-    from astra_trade.apps.desktop.theme.tokens import DARK_TOKENS
+    from astra_trade.desktop.components.charts.market_chart import MarketChart
+    from astra_trade.desktop.styles.tokens import DARK_TOKENS
 
     app = _app()
     for price_str, max_span in (("0.046881", 0.002), ("0.00000812", 1e-6)):

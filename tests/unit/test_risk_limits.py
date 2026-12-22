@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from decimal import Decimal
 
-from astra_trade.libs.domain.risk import RiskConfig, amount_text, margin_cap, margins_by_leverage
+from astra_trade.common.domain.risk import RiskConfig, amount_text, margin_cap, margins_by_leverage
 
 
 def _config(**overrides: object) -> RiskConfig:
@@ -40,8 +40,7 @@ def test_margin_cap_respects_total_notional_remaining() -> None:
 
     # 总剩余 1000-960=40，3x 下最多 13.33333333。
     assert (
-        amount_text(margin_cap(config, 3, existing_total_notional=Decimal("960")))
-        == "13.33333333"
+        amount_text(margin_cap(config, 3, existing_total_notional=Decimal("960"))) == "13.33333333"
     )
 
 
@@ -71,7 +70,7 @@ def test_margins_by_leverage_lists_common_levels() -> None:
 
 def test_margin_limits_context_counts_active_strategies_toward_total_cap() -> None:
     """Agent 保证金上下文的总名义占用应计入未成交的在运行策略。"""
-    from astra_trade.apps.agent.runtime.limits import _margin_limits_context
+    from astra_trade.backend.modules.agent.common.limits import _margin_limits_context
 
     limits = _margin_limits_context(
         {

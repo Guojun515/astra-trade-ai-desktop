@@ -1,0 +1,38 @@
+"""Package."""
+
+from __future__ import annotations
+
+import importlib
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from astra_trade.backend.modules.agent.repository.agent_repository import (
+        AgentRepository as AgentRepository,
+    )
+    from astra_trade.backend.modules.agent.repository.prompt_repository import (
+        PromptRepository as PromptRepository,
+    )
+    from astra_trade.backend.modules.agent.repository.signal_repository import (
+        SignalRepository as SignalRepository,
+    )
+
+_EXPORT_MODULES: dict[str, str] = {
+    "AgentRepository": "astra_trade.backend.modules.agent.repository.agent_repository",
+    "PromptRepository": "astra_trade.backend.modules.agent.repository.prompt_repository",
+    "SignalRepository": "astra_trade.backend.modules.agent.repository.signal_repository",
+}
+
+
+def __getattr__(name: str) -> Any:
+    """按需懒加载门面导出，避免跨包循环导入。"""
+    source = _EXPORT_MODULES.get(name)
+    if source is None:
+        raise AttributeError(name)
+    return getattr(importlib.import_module(source), name)
+
+
+__all__ = [
+    "AgentRepository",
+    "PromptRepository",
+    "SignalRepository",
+]

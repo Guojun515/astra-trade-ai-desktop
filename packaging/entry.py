@@ -1,7 +1,6 @@
 """PyInstaller 打包入口。
 
-开发模式通过 ``python -m ...`` 启动各角色；打包后统一由本入口按
-``--role`` 分发，避免依赖已不存在的 Python 解释器。
+双常驻进程模型：仅支持 ``backend``、``desktop`` 两个角色，缺省为 ``launcher``。
 """
 
 from __future__ import annotations
@@ -13,27 +12,15 @@ def main() -> int:
     """按 ``--role`` 运行对应进程。"""
     argv = sys.argv[1:]
     role = _take_role(argv)
-    if role == "supervisor":
-        from astra_trade.apps.supervisor.main import main as supervisor_main
+    if role == "backend":
+        from astra_trade.backend.main import main as backend_main
 
-        return supervisor_main(argv)
-    if role == "agent":
-        from astra_trade.apps.agent.main import main as agent_main
-
-        return agent_main(argv)
-    if role == "worker":
-        from astra_trade.apps.worker.main import main as worker_main
-
-        return worker_main(argv)
-    if role == "intel":
-        from astra_trade.apps.intel.main import main as intel_main
-
-        return intel_main(argv)
+        return backend_main(argv)
     if role == "desktop":
-        from astra_trade.apps.desktop.app import main as desktop_main
+        from astra_trade.desktop.main import main as desktop_main
 
         return desktop_main()
-    from astra_trade.apps.launcher.main import main as launcher_main
+    from astra_trade.launcher.main import main as launcher_main
 
     return launcher_main(argv)
 

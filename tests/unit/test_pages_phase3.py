@@ -20,7 +20,7 @@ def _app():
 
 def test_collapsible_card_toggle_and_animation_api() -> None:
     """验证可折叠卡片的展开状态、按钮文案与切换信号。"""
-    from astra_trade.apps.desktop.widgets.collapsible_card import CollapsibleCard
+    from astra_trade.desktop.components.common.collapsible_card import CollapsibleCard
 
     app = _app()
     card = CollapsibleCard("测试卡片")
@@ -47,7 +47,7 @@ def test_header_action_click_does_not_toggle_card() -> None:
     from PySide6.QtGui import QMouseEvent
     from PySide6.QtWidgets import QPushButton
 
-    from astra_trade.apps.desktop.widgets.collapsible_card import CollapsibleCard
+    from astra_trade.desktop.components.common.collapsible_card import CollapsibleCard
 
     app = _app()
     card = CollapsibleCard("交易所配置")
@@ -83,7 +83,7 @@ def test_header_action_click_does_not_toggle_card() -> None:
 
 def test_chip_group_multi_select() -> None:
     """验证胶囊复选框组的多选语义。"""
-    from astra_trade.apps.desktop.widgets.chip_group import ChipGroup
+    from astra_trade.desktop.components.common.chip_group import ChipGroup
 
     app = _app()
     group = ChipGroup([("DIRECT", "直接交易 DIRECT"), ("GRID", "网格交易 GRID")])
@@ -98,7 +98,7 @@ def test_chip_group_multi_select() -> None:
 
 def test_master_list_item_selection() -> None:
     """验证主列表项的选中态属性。"""
-    from astra_trade.apps.desktop.widgets.master_list import MasterListItem
+    from astra_trade.desktop.components.common.master_list import MasterListItem
 
     app = _app()
     item = MasterListItem("htx", "HTX")
@@ -117,7 +117,7 @@ def test_master_list_item_selection() -> None:
 
 def test_message_dialog_structure() -> None:
     """验证消息弹窗的图标语义、详情折叠与中文按钮。"""
-    from astra_trade.apps.desktop.widgets.message_dialog import MessageDialog
+    from astra_trade.desktop.components.common.message_dialog import MessageDialog
 
     app = _app()
     dialog = MessageDialog(
@@ -148,13 +148,13 @@ def test_message_dialog_structure() -> None:
 
 def test_message_dialog_note_line() -> None:
     """验证正文下方的灰色小字（服务名等补充说明）单行显示并撑开弹窗。"""
-    from astra_trade.apps.desktop.widgets.message_dialog import MessageDialog
+    from astra_trade.desktop.components.common.message_dialog import MessageDialog
 
     app = _app()
-    note_text = "将停止的服务：Supervisor、Agent、Worker（含止损监控）"
+    note_text = "将停止：后台服务、AI 研判、交易执行（含止损监控）"
     dialog = MessageDialog(
         title="退出程序",
-        message="退出将停止所有的服务，确认退出？",
+        message="退出将停止后台服务与自动交易，确认退出？",
         note=note_text,
         tone="warning",
     )
@@ -163,9 +163,9 @@ def test_message_dialog_note_line() -> None:
         "MessageNote",
     )
     assert note is not None
-    assert "Supervisor" in note.text()
-    assert "Worker" in note.text()
-    assert "Trading Worker" not in note.text()
+    assert "后台服务" in note.text()
+    assert "交易执行" in note.text()
+    assert "Supervisor" not in note.text()
     # 单行不换行；弹窗宽度覆盖小字宽度。
     assert note.wordWrap() is False
     note_hint = note.fontMetrics().horizontalAdvance(note_text)
@@ -239,10 +239,10 @@ _ACCOUNTS = [
 
 def test_exchange_page_master_detail() -> None:
     """验证交易所主列表、配置卡默认收起与下属账户行内操作。"""
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.exchange import ExchangePage
-    from astra_trade.apps.desktop.widgets.inline_actions import InlineActionsCell
-    from astra_trade.apps.desktop.widgets.status_badge import StatusBadge
+    from astra_trade.desktop.components.common.inline_actions import InlineActionsCell
+    from astra_trade.desktop.components.common.status_badge import StatusBadge
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.views.config.exchange.exchange import ExchangePage
 
     app = _app()
     context = DesktopContext()
@@ -332,9 +332,9 @@ def test_exchange_page_master_detail() -> None:
 
 def test_exchange_page_cash_flow_action_only_on_demo_accounts() -> None:
     """资金流水入口只出现在模拟账户上，真实账户没有可查的本地流水。"""
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.exchange import ExchangePage
-    from astra_trade.apps.desktop.widgets.inline_actions import InlineActionsCell
+    from astra_trade.desktop.components.common.inline_actions import InlineActionsCell
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.views.config.exchange.exchange import ExchangePage
 
     app = _app()
     context = DesktopContext()
@@ -359,7 +359,7 @@ def test_exchange_page_cash_flow_action_only_on_demo_accounts() -> None:
 
 def test_exchange_test_result_formats_amounts() -> None:
     """测试连接的成功提示统一金额格式，不出现 18 位小数。"""
-    from astra_trade.apps.desktop.views.exchange import _test_result_text
+    from astra_trade.desktop.views.config.exchange.exchange import _test_result_text
 
     text = _test_result_text(
         {
@@ -375,7 +375,9 @@ def test_exchange_test_result_formats_amounts() -> None:
 
 def test_exchange_account_dialog_omits_fixed_endpoints() -> None:
     """验证账户表单不再暴露由系统固定的连接地址。"""
-    from astra_trade.apps.desktop.views.exchange_account_dialog import ExchangeAccountDialog
+    from astra_trade.desktop.views.config.exchange.exchange_account_dialog import (
+        ExchangeAccountDialog,
+    )
 
     app = _app()
     dialog = ExchangeAccountDialog(None, exchange_id=7)
@@ -394,7 +396,7 @@ def test_exchange_dialog_exposes_demo_switch() -> None:
     """验证模拟开关位于交易所选择后，且模拟盘无需填写凭证。"""
     from PySide6.QtWidgets import QLayout, QWidget
 
-    from astra_trade.apps.desktop.views.exchange_account_dialog import ExchangeDialog
+    from astra_trade.desktop.views.config.exchange.exchange_account_dialog import ExchangeDialog
 
     def _layout_widgets(layout: QLayout | None) -> set[QWidget]:
         widgets: set[QWidget] = set()
@@ -466,7 +468,9 @@ def test_exchange_dialog_exposes_demo_switch() -> None:
 
 def test_exchange_account_dialog_sets_initial_demo_balance() -> None:
     """验证只有新建模拟账户才携带初始模拟资金。"""
-    from astra_trade.apps.desktop.views.exchange_account_dialog import ExchangeAccountDialog
+    from astra_trade.desktop.views.config.exchange.exchange_account_dialog import (
+        ExchangeAccountDialog,
+    )
 
     app = _app()
     demo_dialog = ExchangeAccountDialog(None, exchange_id=2, demo=True)
@@ -497,7 +501,7 @@ def test_exchange_account_dialog_sets_initial_demo_balance() -> None:
 
 def test_deposit_dialog_validates_amount() -> None:
     """充入金额对话框展示当前余额，并拒绝 0 金额。"""
-    from astra_trade.apps.desktop.views.exchange_account_dialog import DepositDialog
+    from astra_trade.desktop.views.config.exchange.exchange_account_dialog import DepositDialog
 
     app = _app()
     dialog = DepositDialog("htx-1-futures", "10000")
@@ -522,7 +526,7 @@ def test_deposit_dialog_validates_amount() -> None:
 
 def test_ai_provider_dialog_fixes_openai_protocol() -> None:
     """验证 Provider 表单不再暴露协议类型与模型字段。"""
-    from astra_trade.apps.desktop.views.ai_provider_dialog import AIProviderDialog
+    from astra_trade.desktop.views.config.llm.ai_provider_dialog import AIProviderDialog
 
     app = _app()
     dialog = AIProviderDialog(None)
@@ -538,8 +542,8 @@ def test_ai_provider_dialog_fixes_openai_protocol() -> None:
 
 def test_ai_page_provider_master_detail() -> None:
     """验证 Provider 主列表、缺 Key 提示与 Agent 页签。"""
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.ai import AiPage
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.views.config.llm.ai import AiPage
 
     app = _app()
     context = DesktopContext()
@@ -635,8 +639,8 @@ def test_ai_page_provider_master_detail() -> None:
 
 def test_ai_page_model_list_shows_three_rows() -> None:
     """模型列表至少露出 3 张 80px 卡片，避免只显示半张。"""
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.ai import AiPage
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.views.config.llm.ai import AiPage
 
     app = _app()
     context = DesktopContext()
@@ -649,8 +653,8 @@ def test_ai_page_model_list_shows_three_rows() -> None:
 
 def test_ai_page_decision_shows_account_scope() -> None:
     """决策记录展示决策发生时所在的交易所账户。"""
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.ai import AiPage
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.views.config.llm.ai import AiPage
 
     app = _app()
     context = DesktopContext()
@@ -693,8 +697,8 @@ def test_ai_page_decision_shows_account_scope() -> None:
 
 def test_ai_page_decision_shows_model() -> None:
     """决策记录展示产出该决策的模型。"""
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.ai import AiPage
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.views.config.llm.ai import AiPage
 
     app = _app()
     context = DesktopContext()
@@ -745,7 +749,7 @@ def test_ai_page_decision_shows_model() -> None:
 
 def test_model_logs_dialog_shows_account_column() -> None:
     """模型调用日志弹窗展示调用发生时所在的交易所账户。"""
-    from astra_trade.apps.desktop.views.ai_model_logs_dialog import AIModelLogsDialog
+    from astra_trade.desktop.views.config.llm.ai_model_logs_dialog import AIModelLogsDialog
 
     app = _app()
     dialog = AIModelLogsDialog(
@@ -771,7 +775,7 @@ def test_model_logs_dialog_shows_account_column() -> None:
 
 def test_cash_flow_dialog_lists_transfers() -> None:
     """资金流水弹窗逐笔展示方向、金额与划转后余额。"""
-    from astra_trade.apps.desktop.views.cash_flow_dialog import CashFlowDialog
+    from astra_trade.desktop.views.config.exchange.cash_flow_dialog import CashFlowDialog
 
     app = _app()
     dialog = CashFlowDialog(
@@ -821,7 +825,7 @@ def test_cash_flow_dialog_lists_transfers() -> None:
 
 def test_cash_flow_dialog_empty_state() -> None:
     """没有流水时弹窗给出空状态说明，而不是一张空表。"""
-    from astra_trade.apps.desktop.views.cash_flow_dialog import CashFlowDialog
+    from astra_trade.desktop.views.config.exchange.cash_flow_dialog import CashFlowDialog
 
     app = _app()
     dialog = CashFlowDialog(None, "模拟账户", [], balance="0")  # type: ignore[arg-type]
@@ -833,9 +837,9 @@ def test_cash_flow_dialog_empty_state() -> None:
 
 def test_ai_page_task_bindings_use_standalone_card() -> None:
     """任务模型绑定是独立卡片，且周期刷新不冲掉未保存的选择。"""
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.ai import AiPage
-    from astra_trade.apps.desktop.widgets.collapsible_card import CollapsibleCard
+    from astra_trade.desktop.components.common.collapsible_card import CollapsibleCard
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.views.config.llm.ai import AiPage
 
     app = _app()
     context = DesktopContext()
@@ -908,8 +912,8 @@ def test_ai_page_task_bindings_use_standalone_card() -> None:
 
 def test_ai_page_agent_panel_full_row_and_card_defaults() -> None:
     """Agent 配置与审计占顶部通栏；右侧卡片默认展开/收起状态符合约定。"""
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.ai import AiPage
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.views.config.llm.ai import AiPage
 
     app = _app()
     context = DesktopContext()
@@ -932,9 +936,9 @@ def test_ai_page_agent_panel_full_row_and_card_defaults() -> None:
 
 def test_risk_page_suffixes_filter_and_stop_badge() -> None:
     """验证单位后缀、危险操作徽章与事件筛选。"""
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.risk import RiskPage
-    from astra_trade.apps.desktop.widgets.status_badge import StatusBadge
+    from astra_trade.desktop.components.common.status_badge import StatusBadge
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.views.config.risk.risk import RiskPage
 
     app = _app()
     context = DesktopContext()
@@ -974,7 +978,7 @@ def test_risk_page_suffixes_filter_and_stop_badge() -> None:
             ],
         }
     )
-    from astra_trade.apps.desktop.views.trade_logs import TradeLogsPage
+    from astra_trade.desktop.views.audit.trade_logs.trade_logs import TradeLogsPage
 
     assert page.max_leverage.suffix() == " x"
     assert page.max_position_amount.suffix() == " USDT"
@@ -1024,7 +1028,7 @@ def test_risk_page_suffixes_filter_and_stop_badge() -> None:
 
 def test_parse_ui_settings_normalizes_payload() -> None:
     """验证 UI 设置解析对非法值与字符串布尔值的容错。"""
-    from astra_trade.apps.desktop.viewmodels.context import parse_ui_settings
+    from astra_trade.desktop.stores.context import parse_ui_settings
 
     parsed = parse_ui_settings({"theme": "dark", "close_action": "exit", "close_prompt": "false"})
     assert parsed == {
@@ -1032,8 +1036,10 @@ def test_parse_ui_settings_normalizes_payload() -> None:
         "close_action": "exit",
         "close_prompt": False,
         "depth_color": "cn",
+        "kline_session_mode": "utc_8",
         "sidebar_collapsed": False,
         "market_side_collapsed": False,
+        "tray_notify": True,
     }
 
     parsed = parse_ui_settings({"theme": "solar", "close_action": "minimize"})
@@ -1042,8 +1048,10 @@ def test_parse_ui_settings_normalizes_payload() -> None:
         "close_action": "background",
         "close_prompt": True,
         "depth_color": "cn",
+        "kline_session_mode": "utc_8",
         "sidebar_collapsed": False,
         "market_side_collapsed": False,
+        "tray_notify": True,
     }
 
     parsed = parse_ui_settings(None)
@@ -1052,8 +1060,10 @@ def test_parse_ui_settings_normalizes_payload() -> None:
         "close_action": "background",
         "close_prompt": True,
         "depth_color": "cn",
+        "kline_session_mode": "utc_8",
         "sidebar_collapsed": False,
         "market_side_collapsed": False,
+        "tray_notify": True,
     }
 
     # 盘口配色只认 cn / intl，其余一律回落 A股习惯。
@@ -1069,8 +1079,8 @@ def test_parse_ui_settings_normalizes_payload() -> None:
 
 def test_settings_page_syncs_close_choice_to_context() -> None:
     """验证系统设置刷新后把持久化关闭选择同步回运行上下文。"""
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.settings import SettingsPage
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.views.config.settings.settings import SettingsPage
 
     app = _app()
     context = DesktopContext()
@@ -1102,7 +1112,7 @@ def test_settings_page_syncs_close_choice_to_context() -> None:
 
 def test_depth_color_switch_broadcasts_to_pages() -> None:
     """验证盘口配色切换广播给已打开的行情页，并容忍非法值。"""
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
+    from astra_trade.desktop.stores.context import DesktopContext
 
     app = _app()
     context = DesktopContext()
@@ -1126,8 +1136,8 @@ def test_depth_color_switch_broadcasts_to_pages() -> None:
 
 def test_settings_page_switches_depth_color() -> None:
     """验证系统设置切换盘口配色后立即广播并写回后台。"""
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.settings import SettingsPage
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.views.config.settings.settings import SettingsPage
 
     app = _app()
     context = DesktopContext()
@@ -1161,9 +1171,9 @@ def test_settings_page_switches_depth_color() -> None:
 
 def test_settings_page_process_badges_and_dirs() -> None:
     """验证进程状态徽章与目录打开按钮。"""
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.settings import SettingsPage
-    from astra_trade.apps.desktop.widgets.status_badge import StatusBadge
+    from astra_trade.desktop.components.common.status_badge import StatusBadge
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.views.config.settings.settings import SettingsPage
 
     app = _app()
     context = DesktopContext()
@@ -1202,9 +1212,9 @@ def test_settings_page_process_badges_and_dirs() -> None:
     assert isinstance(broken, StatusBadge)
     assert healthy.property("tone") == "success"
     assert broken.property("tone") == "danger"
-    # 进程名展示为规范名，与顶栏状态灯、启动页、退出提示保持一致。
-    assert page.processes.item(0, 0).text() == "Worker"
-    assert page.processes.item(1, 0).text() == "Agent"
+    # 服务名展示为中文规范名，与顶栏状态灯、启动页、退出提示保持一致。
+    assert page.processes.item(0, 0).text() == "交易执行"
+    assert page.processes.item(1, 0).text() == "AI 研判"
     running_actions = page.processes.cellWidget(0, 5)
     stopped_actions = page.processes.cellWidget(1, 5)
     assert running_actions is not None and stopped_actions is not None
@@ -1230,8 +1240,12 @@ def test_settings_page_process_badges_and_dirs() -> None:
 
 def test_settings_page_renders_memory_card() -> None:
     """验证内存看板渲染各进程占用、合计、上次清理时间与 K 线保留天数。"""
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.settings import SettingsPage, _size_text, _time_text
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.views.config.settings.settings import (
+        SettingsPage,
+        _size_text,
+        _time_text,
+    )
 
     app = _app()
     context = DesktopContext()
@@ -1284,9 +1298,9 @@ def test_settings_page_renders_memory_card() -> None:
 
 def test_settings_page_shows_cleanup_time_from_response(monkeypatch: object) -> None:
     """验证清理完成后立即用后台返回的时间更新「上次清理」。"""
-    import astra_trade.apps.desktop.views.settings as settings_module
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.settings import _time_text
+    import astra_trade.desktop.views.config.settings.settings as settings_module
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.views.config.settings.settings import _time_text
 
     app = _app()
     context = DesktopContext()
@@ -1309,8 +1323,8 @@ def test_settings_page_shows_cleanup_time_from_response(monkeypatch: object) -> 
 
 def test_settings_prune_requires_confirmation(monkeypatch: object) -> None:
     """验证清理 K 线历史必须经过二次确认，取消时不发请求。"""
-    import astra_trade.apps.desktop.views.settings as settings_module
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
+    import astra_trade.desktop.views.config.settings.settings as settings_module
+    from astra_trade.desktop.stores.context import DesktopContext
 
     app = _app()
     context = DesktopContext()
@@ -1339,9 +1353,9 @@ def test_settings_prune_requires_confirmation(monkeypatch: object) -> None:
 
 def test_settings_theme_switch_persists_async_with_overlay() -> None:
     """验证主题切换本地即时生效，持久化异步且请求在途展示 Loading 遮罩。"""
-    import astra_trade.apps.desktop.views.settings as settings_module
-    from astra_trade.apps.desktop.theme.theme_manager import ThemeName
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
+    import astra_trade.desktop.views.config.settings.settings as settings_module
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.styles.theme_manager import ThemeName
 
     app = _app()
     context = DesktopContext()
@@ -1367,10 +1381,7 @@ def test_settings_theme_switch_persists_async_with_overlay() -> None:
     assert len(pending) == 1
     assert page._ui_overlay.isVisibleTo(page)
     # 遮罩指示器主色随新主题同步，不再停留在旧主题主色。
-    assert (
-        page._ui_overlay._spinner._color.name().lower()
-        == context.theme.tokens.accent.lower()
-    )
+    assert page._ui_overlay._spinner._color.name().lower() == context.theme.tokens.accent.lower()
     # 主题切换期间不能冻结窗口重绘或停掉加载指示器，否则遮罩只会静止卡住。
     assert updates_during_theme and all(updates_during_theme)
     assert page.updatesEnabled()
@@ -1412,9 +1423,9 @@ def test_recommended_fields_do_not_block_saving() -> None:
     """验证星号只作填写提示，留空也能保存（不做保存前拦截）。"""
     from PySide6.QtWidgets import QDialog, QPushButton
 
-    from astra_trade.apps.desktop.views.ai_model_dialog import AIModelDialog
-    from astra_trade.apps.desktop.views.ai_provider_dialog import AIProviderDialog
-    from astra_trade.apps.desktop.views.exchange_account_dialog import ExchangeDialog
+    from astra_trade.desktop.views.config.exchange.exchange_account_dialog import ExchangeDialog
+    from astra_trade.desktop.views.config.llm.ai_model_dialog import AIModelDialog
+    from astra_trade.desktop.views.config.llm.ai_provider_dialog import AIProviderDialog
 
     app = _app()
     for dialog in (
@@ -1436,8 +1447,8 @@ def test_recommended_fields_do_not_block_saving() -> None:
 
 def test_pages_do_not_block_save_for_empty_fields() -> None:
     """验证交易所配置卡不再做保存前的必填校验。"""
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.exchange import ExchangePage
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.views.config.exchange.exchange import ExchangePage
 
     app = _app()
     context = DesktopContext()
@@ -1465,9 +1476,9 @@ def test_model_row_test_action_runs_in_background(monkeypatch: object) -> None:
 
     from PySide6.QtWidgets import QLabel
 
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.ai import AiPage
-    from astra_trade.apps.desktop.widgets.inline_actions import InlineActionsCell
+    from astra_trade.desktop.components.common.inline_actions import InlineActionsCell
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.views.config.llm.ai import AiPage
 
     app = _app()
     context = DesktopContext()
@@ -1547,7 +1558,7 @@ def test_close_dialog_ask_reads_decision_after_exec() -> None:
     from PySide6.QtCore import QTimer
     from PySide6.QtWidgets import QApplication
 
-    from astra_trade.apps.desktop.widgets.close_dialog import CloseDialog
+    from astra_trade.desktop.components.layout.close_dialog import CloseDialog
 
     app = _app()
 
@@ -1571,8 +1582,8 @@ def test_provider_test_button_runs_in_background(monkeypatch: object) -> None:
 
     from PySide6.QtWidgets import QLabel
 
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.ai import AiPage
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.views.config.llm.ai import AiPage
 
     app = _app()
     context = DesktopContext()
@@ -1648,8 +1659,8 @@ def test_provider_test_button_runs_in_background(monkeypatch: object) -> None:
 
 def test_exchange_form_keeps_unsaved_edits_on_auto_refresh() -> None:
     """自动刷新不得覆盖配置卡里未保存的编辑，含刚粘贴的 API 密钥。"""
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.exchange import ExchangePage
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.views.config.exchange.exchange import ExchangePage
 
     app = _app()
     context = DesktopContext()
@@ -1693,8 +1704,8 @@ def test_exchange_form_keeps_unsaved_edits_on_auto_refresh() -> None:
 
 def test_exchange_form_drops_response_started_before_save() -> None:
     """保存前发起的迟到响应不得把刚保存的内容改回旧值。"""
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.exchange import ExchangePage
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.views.config.exchange.exchange import ExchangePage
 
     app = _app()
     context = DesktopContext()
@@ -1725,8 +1736,8 @@ def test_exchange_form_drops_response_started_before_save() -> None:
 
 def test_ai_page_keeps_unsaved_edits_on_auto_refresh() -> None:
     """供应商配置、任务绑定与 Agent 配置三张表单各自保存，自动刷新不得覆盖。"""
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.ai import AiPage
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.views.config.llm.ai import AiPage
 
     app = _app()
     context = DesktopContext()
@@ -1809,8 +1820,8 @@ def test_ai_page_keeps_unsaved_edits_on_auto_refresh() -> None:
 
 def test_base_page_force_refresh_discards_stale_in_flight_response() -> None:
     """强制刷新会忽略正在进行的请求，并丢弃先发起但后返回的过期响应。"""
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.base import BasePage
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.views.base import BasePage
 
     app = _app()
     context = DesktopContext()
@@ -1857,9 +1868,11 @@ def test_exchange_add_account_updates_list_immediately_and_forces_refresh(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """在途轮询未完成时新增账户，应异步保存并展示 loading，完成后立即渲染且不被旧轮询覆写。"""
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.exchange import ExchangePage
-    from astra_trade.apps.desktop.views.exchange_account_dialog import ExchangeAccountDialog
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.views.config.exchange.exchange import ExchangePage
+    from astra_trade.desktop.views.config.exchange.exchange_account_dialog import (
+        ExchangeAccountDialog,
+    )
 
     app = _app()
     context = DesktopContext()
@@ -1955,9 +1968,9 @@ def test_llm_add_model_updates_table_immediately_and_forces_refresh(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """在途轮询未完成且停留在供应商配置页签时新增模型，应异步展示 loading 并立即切回显示。"""
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.ai_model_dialog import AIModelDialog
-    from astra_trade.apps.desktop.views.llm import LlmPage
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.views.config.llm.ai_model_dialog import AIModelDialog
+    from astra_trade.desktop.views.config.llm.llm import LlmPage
 
     app = _app()
     context = DesktopContext()
@@ -2042,8 +2055,8 @@ def test_llm_add_model_updates_table_immediately_and_forces_refresh(
 
 def test_llm_model_and_provider_test_show_loading_overlay() -> None:
     """LlmPage 单模型测试与供应商连通测试均异步执行并展示 Loading 遮罩与按钮加载态。"""
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.llm import LlmPage
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.views.config.llm.llm import LlmPage
 
     app = _app()
     context = DesktopContext()
@@ -2108,8 +2121,8 @@ def test_llm_model_and_provider_test_show_loading_overlay() -> None:
 
 def test_exchange_test_connection_overlay_survives_background_refresh() -> None:
     """交易所测试连接期间收到自动刷新返回，不得提前隐藏遮罩，测试完成后才恢复。"""
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.exchange import ExchangePage
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.views.config.exchange.exchange import ExchangePage
 
     app = _app()
     context = DesktopContext()
@@ -2155,8 +2168,8 @@ def test_trading_cancel_and_close_run_async_with_loading(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """交易管理撤单与平仓均走异步请求并展示/收起 LoadingOverlay。"""
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.trading import TradingPage
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.views.trading.trading.trading import TradingPage
 
     app = _app()
     context = DesktopContext()
@@ -2164,11 +2177,11 @@ def test_trading_cancel_and_close_run_async_with_loading(
     pending: list[tuple[object, object, object]] = []
     context.fetch_async = lambda fetcher, ok, err: pending.append((fetcher, ok, err))  # type: ignore[method-assign]
     monkeypatch.setattr(
-        "astra_trade.apps.desktop.views.trading.confirm", lambda *args, **kwargs: True
+        "astra_trade.desktop.views.trading.trading.trading.confirm", lambda *args, **kwargs: True
     )
     errors: list[tuple[str, str]] = []
     monkeypatch.setattr(
-        "astra_trade.apps.desktop.views.trading.error",
+        "astra_trade.desktop.views.trading.trading.trading.error",
         lambda _parent, title, message, **_kwargs: errors.append((title, message)),
     )
 
@@ -2207,9 +2220,9 @@ def test_exchange_page_cash_flow_fetches_async_and_opens_dialog(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """点击资金流水应异步拉取流水、期间显示遮罩，返回后弹窗展示流水。"""
-    import astra_trade.apps.desktop.views.exchange as exchange_module
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.exchange import ExchangePage
+    import astra_trade.desktop.views.config.exchange.exchange as exchange_module
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.views.config.exchange.exchange import ExchangePage
 
     app = _app()
     context = DesktopContext()
@@ -2279,9 +2292,9 @@ def test_exchange_page_cash_flow_failure_shows_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """读取流水失败时收起遮罩并报错，不弹空弹窗。"""
-    import astra_trade.apps.desktop.views.exchange as exchange_module
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.exchange import ExchangePage
+    import astra_trade.desktop.views.config.exchange.exchange as exchange_module
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.views.config.exchange.exchange import ExchangePage
 
     app = _app()
     context = DesktopContext()
