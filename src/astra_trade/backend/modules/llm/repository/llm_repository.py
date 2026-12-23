@@ -190,6 +190,10 @@ class AIModelRepository(BaseRepository[AIModel]):
         display_name: str = "",
         max_tokens: int = 2048,
         temperature: float = 0.2,
+        supports_tools: bool = True,
+        supports_vision: bool = False,
+        supports_stream: bool = True,
+        context_window: int = 65536,
         extra: dict[str, Any] | None = None,
         enabled: bool = True,
         is_default: bool = False,
@@ -220,6 +224,10 @@ class AIModelRepository(BaseRepository[AIModel]):
             row.display_name = display_name
             row.max_tokens = max_tokens
             row.temperature = Decimal(str(temperature))
+            row.supports_tools = bool(supports_tools)
+            row.supports_vision = bool(supports_vision)
+            row.supports_stream = bool(supports_stream)
+            row.context_window = max(1024, int(context_window))
             row.extra_json = json.dumps(extra or {}, ensure_ascii=False, default=str)
             row.enabled = enabled
             row.is_default = is_default
@@ -267,6 +275,10 @@ class AIModelRepository(BaseRepository[AIModel]):
             display_name=row.display_name,
             max_tokens=row.max_tokens,
             temperature=row.temperature,
+            supports_tools=bool(getattr(row, "supports_tools", True)),
+            supports_vision=bool(getattr(row, "supports_vision", False)),
+            supports_stream=bool(getattr(row, "supports_stream", True)),
+            context_window=int(getattr(row, "context_window", 65536) or 65536),
             enabled=row.enabled,
             is_default=row.is_default,
             extra=extra if isinstance(extra, dict) else {},

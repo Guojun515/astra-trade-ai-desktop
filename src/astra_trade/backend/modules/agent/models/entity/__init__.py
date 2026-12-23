@@ -15,6 +15,15 @@ if TYPE_CHECKING:
     )
     from astra_trade.backend.modules.agent.models.entity.agent import AgentPrompt as AgentPrompt
     from astra_trade.backend.modules.agent.models.entity.agent import AgentToolCall as AgentToolCall
+    from astra_trade.backend.modules.agent.models.entity.chat import ChatAction as ChatAction
+    from astra_trade.backend.modules.agent.models.entity.chat import (
+        ChatAttachment as ChatAttachment,
+    )
+    from astra_trade.backend.modules.agent.models.entity.chat import ChatDataset as ChatDataset
+    from astra_trade.backend.modules.agent.models.entity.chat import ChatExport as ChatExport
+    from astra_trade.backend.modules.agent.models.entity.chat import ChatMemory as ChatMemory
+    from astra_trade.backend.modules.agent.models.entity.chat import ChatMessage as ChatMessage
+    from astra_trade.backend.modules.agent.models.entity.chat import ChatSession as ChatSession
     from astra_trade.backend.modules.agent.models.entity.signal import FactorReport as FactorReport
     from astra_trade.backend.modules.agent.models.entity.signal import MarketSignal as MarketSignal
     from astra_trade.backend.modules.agent.models.entity.signal import (
@@ -30,6 +39,13 @@ _EXPORT_MODULES: dict[str, str] = {
     "AgentModelCall": "astra_trade.backend.modules.agent.models.entity.agent",
     "AgentPrompt": "astra_trade.backend.modules.agent.models.entity.agent",
     "AgentToolCall": "astra_trade.backend.modules.agent.models.entity.agent",
+    "ChatAction": "astra_trade.backend.modules.agent.models.entity.chat",
+    "ChatAttachment": "astra_trade.backend.modules.agent.models.entity.chat",
+    "ChatDataset": "astra_trade.backend.modules.agent.models.entity.chat",
+    "ChatExport": "astra_trade.backend.modules.agent.models.entity.chat",
+    "ChatMemory": "astra_trade.backend.modules.agent.models.entity.chat",
+    "ChatMessage": "astra_trade.backend.modules.agent.models.entity.chat",
+    "ChatSession": "astra_trade.backend.modules.agent.models.entity.chat",
     "FactorReport": "astra_trade.backend.modules.agent.models.entity.signal",
     "MarketSignal": "astra_trade.backend.modules.agent.models.entity.signal",
     "SetupConfigRow": "astra_trade.backend.modules.agent.models.entity.signal",
@@ -51,6 +67,13 @@ __all__ = [
     "AgentModelCall",
     "AgentPrompt",
     "AgentToolCall",
+    "ChatAction",
+    "ChatAttachment",
+    "ChatDataset",
+    "ChatExport",
+    "ChatMemory",
+    "ChatMessage",
+    "ChatSession",
     "FactorReport",
     "MarketSignal",
     "SetupConfigRow",

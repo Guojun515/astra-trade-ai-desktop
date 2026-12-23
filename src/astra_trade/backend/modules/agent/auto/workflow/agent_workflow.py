@@ -30,7 +30,8 @@ from astra_trade.backend.modules.agent.auto.workflow.invocation import ToolInvoc
 from astra_trade.backend.modules.agent.auto.workflow.json_parser import parse_json_objects
 from astra_trade.backend.modules.agent.auto.workflow.result import WorkflowResult
 from astra_trade.backend.modules.agent.prompts import PromptComposer, context_prompt
-from astra_trade.backend.modules.agent.tools.common import ToolError
+from astra_trade.backend.modules.agent.tools.common import ToolError, ToolRegistry
+from astra_trade.backend.modules.agent.tools.service import ToolService
 from astra_trade.backend.modules.llm.adapters import LlmClient
 from astra_trade.backend.modules.llm.models.dto import ModelResponse
 from astra_trade.backend.modules.llm.service import (
@@ -62,7 +63,7 @@ class AgentWorkflow:
     ) -> None:
         """绑定模型路由器与工具注册表。"""
         self._router = client if isinstance(client, LlmRouter) else LlmRouter.single(client)
-        self._tools = tools
+        self._tools = ToolService(tools) if isinstance(tools, ToolRegistry) else tools
         self._max_tool_calls = max_tool_calls
         self._on_call = on_call
         self._composer = composer or PromptComposer()
@@ -93,7 +94,7 @@ class AgentWorkflow:
             WorkflowError: 模型调用失败或最终输出不合法。
         """
         read_only_specs = json.dumps(
-            self._tools.specs(write=False), ensure_ascii=False, default=str
+            self._tools.specs(write=False, consumer="auto"), ensure_ascii=False, default=str
         )
         reason = (
             "reverse_probe"
@@ -167,7 +168,7 @@ class AgentWorkflow:
                             raise ToolError(
                                 f"工具 {tool_name} 是写操作，必须通过最终决策执行，不能在工具循环中调用"
                             )
-                        result = await self._tools.call(tool_name, args)
+                        result = await self._tools.call(tool_name, args, consumer="auto")
                         calls.append(ToolInvocation(tool_name, args, result))
                     except ToolError as exc:
                         calls.append(ToolInvocation(tool_name, args, error=str(exc)))
@@ -224,7 +225,7 @@ class AgentWorkflow:
                                     raise ToolError(
                                         f"工具 {tname} 是写操作，必须通过最终决策执行，不能在工具循环中调用"
                                     )
-                                res = await self._tools.call(tname, args)
+                                res = await self._tools.call(tname, args, consumer="auto")
                                 calls.append(ToolInvocation(tname, args, res))
                             except ToolError as exc:
                                 calls.append(ToolInvocation(tname, args, error=str(exc)))

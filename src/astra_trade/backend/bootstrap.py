@@ -43,7 +43,7 @@ class BackendBootstrap:
     进程内服务对象与回调协作，不再通过 HTTP/ASGI 子应用转发。
     """
 
-    _RUNTIME_NAMES = ("worker", "agent", "intel")
+    _RUNTIME_NAMES = ("worker", "agent", "intel", "chat")
 
     def __init__(
         self,
@@ -54,6 +54,7 @@ class BackendBootstrap:
         """构建所有模块运行时并完成进程内注入。"""
         from astra_trade.backend.infra.events import InProcessMarketRelay
         from astra_trade.backend.modules.agent.auto.service import AgentRuntime
+        from astra_trade.backend.modules.agent.chat.service import ChatRuntime
         from astra_trade.backend.modules.agent.prompts import PromptService
         from astra_trade.backend.modules.intel.service import IntelRuntime
         from astra_trade.backend.modules.market.job import MarketInterestRouter
@@ -69,7 +70,7 @@ class BackendBootstrap:
         self._listener = listener
         self._lifecycle_lock = asyncio.Lock()
         self._started: set[str] = set()
-        self._states: dict[str, str] = {"worker": "stopped", "agent": "stopped"}
+        self._states: dict[str, str] = {"worker": "stopped", "agent": "stopped", "chat": "stopped"}
         self._states["intel"] = "stopped" if settings.intel_enabled else "disabled"
         self._errors: dict[str, str] = {}
         self._started_at_ms: int | None = None
@@ -88,6 +89,11 @@ class BackendBootstrap:
             intel_runtime=self.intel_runtime if settings.intel_enabled else None,
         )
         self.agent_runtime.attach_event_publisher(self._publish_agent_event)
+        self.chat_runtime = ChatRuntime(settings, prompt_provider=self.prompt_provider)
+        self.chat_runtime.attach_services(
+            trading_service=self.worker_runtime.account_service_for,
+            intel_runtime=self.intel_runtime if settings.intel_enabled else None,
+        )
         self.market_relay = InProcessMarketRelay(
             self.worker_runtime.market_hub,
             router_factory=MarketInterestRouter,
@@ -165,6 +171,7 @@ class BackendBootstrap:
             "worker": self.worker_runtime,
             "agent": self.agent_runtime,
             "intel": self.intel_runtime,
+            "chat": self.chat_runtime,
         }.get(name)
         if runtime is None:
             return
@@ -190,6 +197,7 @@ class BackendBootstrap:
             "worker": self.worker_runtime,
             "agent": self.agent_runtime,
             "intel": self.intel_runtime,
+            "chat": self.chat_runtime,
         }.get(name)
         if runtime is not None:
             self._states[name] = "stopping"

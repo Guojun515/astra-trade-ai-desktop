@@ -7,6 +7,8 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from astra_trade.backend.modules.llm.adapters import LlmClient as LlmClient
+    from astra_trade.backend.modules.llm.constants import TASK_CHAT as TASK_CHAT
+    from astra_trade.backend.modules.llm.constants import TASK_CHAT_AUX as TASK_CHAT_AUX
     from astra_trade.backend.modules.llm.constants import (
         TASK_MARKET_ANALYSIS as TASK_MARKET_ANALYSIS,
     )
@@ -92,6 +94,8 @@ _EXPORT_MODULES: dict[str, str] = {
     "ModelConfigService": "astra_trade.backend.modules.llm.service.model_service",
     "ModelResponse": "astra_trade.backend.modules.llm.models.dto",
     "ProviderConfigService": "astra_trade.backend.modules.llm.service.provider_service",
+    "TASK_CHAT": "astra_trade.backend.modules.llm.constants",
+    "TASK_CHAT_AUX": "astra_trade.backend.modules.llm.constants",
     "TASK_MARKET_ANALYSIS": "astra_trade.backend.modules.llm.constants",
     "TASK_STRATEGY_DECISION": "astra_trade.backend.modules.llm.constants",
     "TASK_TOOL_CALL": "astra_trade.backend.modules.llm.constants",
@@ -124,6 +128,8 @@ def __getattr__(name: str) -> Any:
 
 
 __all__ = [
+    "TASK_CHAT",
+    "TASK_CHAT_AUX",
     "TASK_MARKET_ANALYSIS",
     "TASK_STRATEGY_DECISION",
     "TASK_TOOL_CALL",

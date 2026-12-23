@@ -61,6 +61,10 @@ def _model_payload(item: Any, *, provider_name: str = "") -> dict[str, Any]:
         "max_tokens": item.max_tokens,
         # 用浮点数：Decimal 直转字符串会输出 0.200000000000000000 这一串小数。
         "temperature": float(item.temperature),
+        "supports_tools": bool(getattr(item, "supports_tools", True)),
+        "supports_vision": bool(getattr(item, "supports_vision", False)),
+        "supports_stream": bool(getattr(item, "supports_stream", True)),
+        "context_window": int(getattr(item, "context_window", 65536) or 65536),
         "enabled": item.enabled,
         "is_default": item.is_default,
         "extra": item.extra,

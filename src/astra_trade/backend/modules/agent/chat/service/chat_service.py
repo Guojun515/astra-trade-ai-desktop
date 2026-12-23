@@ -1,0 +1,666 @@
+"""对话模式核心运行时（独立于 ``agent_config.enabled``，受限线程池执行解析与导出）。"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import shutil
+from collections.abc import Awaitable, Callable, Mapping
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Any
+
+import structlog
+
+from astra_trade.backend.infra.db import get_sessionmaker
+from astra_trade.backend.modules.agent.chat.common.docs import (
+    MAX_FILE_BYTES,
+    SUPPORTED_EXTENSIONS,
+    DocumentParseError,
+    parse_document,
+)
+from astra_trade.backend.modules.agent.chat.engine import (
+    ReadonlyChatGraph,
+    build_llm_messages,
+    build_system_prompt,
+    compact_history_locally,
+    should_compact,
+)
+from astra_trade.backend.modules.agent.models.dto import (
+    ChatAttachmentRecord,
+    ChatExportRecord,
+    ChatMessageRecord,
+    ChatSessionRecord,
+)
+from astra_trade.backend.modules.agent.prompts import PromptComposer, PromptService
+from astra_trade.backend.modules.agent.repository import ChatRepository
+from astra_trade.backend.modules.agent.tools import ChatToolDeps, build_tool_registry
+from astra_trade.backend.modules.agent.tools.service import ToolService
+from astra_trade.backend.modules.llm.adapters import (
+    ChatLlmClient,
+    create_chat_llm_client,
+)
+from astra_trade.backend.modules.llm.models.dto import AIModelConfig, AIProviderConfig
+from astra_trade.backend.modules.llm.service import (
+    ModelConfigService,
+    ProviderConfigService,
+    TaskBindingConfigService,
+)
+from astra_trade.common.config import Settings, get_settings
+from astra_trade.common.domain.ai_tasks import TASK_CHAT
+from astra_trade.common.utils.ids import new_id
+from astra_trade.common.utils.time import utc_now_ms
+
+logger = structlog.get_logger(__name__)
+
+EventCallback = Callable[[dict[str, Any]], Awaitable[None]]
+ChatClientFactory = Callable[[AIProviderConfig, AIModelConfig], ChatLlmClient]
+
+DEFAULT_FALLBACK_PROMPT = (
+    "你是 AstraTrade AI 对话助手（只读模式）。"
+    "请使用中文清晰回答行情、账户、持仓、策略与文档分析问题，禁止编造数据。"
+)
+
+
+def _session_to_dict(row: ChatSessionRecord) -> dict[str, Any]:
+    return {
+        "session_id": row.session_id,
+        "title": row.title,
+        "pinned": row.pinned,
+        "archived": row.archived,
+        "exchange_id": row.exchange_id,
+        "account_id": row.account_id,
+        "account_label": row.account_label,
+        "trade_env": row.trade_env,
+        "model_id": row.model_id,
+        "permission_mode": row.permission_mode,
+        "active_skills": list(row.active_skills),
+        "summary": row.summary,
+        "token_used": row.token_used,
+        "created_at_ms": row.created_at_ms,
+        "updated_at_ms": row.updated_at_ms,
+    }
+
+
+def _message_to_dict(row: ChatMessageRecord) -> dict[str, Any]:
+    return {
+        "message_id": row.message_id,
+        "session_id": row.session_id,
+        "role": row.role,
+        "content": row.content,
+        "reasoning": row.reasoning,
+        "tool_calls": row.tool_calls,
+        "tool_call_id": row.tool_call_id,
+        "attachments": row.attachments,
+        "cards": row.cards,
+        "model_id": row.model_id,
+        "model": row.model,
+        "prompt_tokens": row.prompt_tokens,
+        "completion_tokens": row.completion_tokens,
+        "latency_ms": row.latency_ms,
+        "status": row.status,
+        "error": row.error,
+        "created_at_ms": row.created_at_ms,
+    }
+
+
+def _attachment_to_dict(row: ChatAttachmentRecord) -> dict[str, Any]:
+    return {
+        "attachment_id": row.attachment_id,
+        "session_id": row.session_id,
+        "filename": row.filename,
+        "mime_type": row.mime_type,
+        "file_ext": row.file_ext,
+        "size_bytes": row.size_bytes,
+        "parse_status": row.parse_status,
+        "parse_error": row.parse_error,
+        "chunk_count": row.chunk_count,
+        "char_count": row.char_count,
+        "created_at_ms": row.created_at_ms,
+    }
+
+
+def _export_to_dict(row: ChatExportRecord) -> dict[str, Any]:
+    return {
+        "export_id": row.export_id,
+        "session_id": row.session_id,
+        "format": row.format,
+        "title": row.title,
+        "file_path": row.file_path,
+        "size_bytes": row.size_bytes,
+        "row_count": row.row_count,
+        "redacted": row.redacted,
+        "created_at_ms": row.created_at_ms,
+    }
+
+
+class ChatRuntime:
+    """AI 助手对话运行时：独立于自动研判开关 ``agent_config.enabled``。"""
+
+    def __init__(
+        self,
+        settings: Settings | None = None,
+        *,
+        session_factory: Any | None = None,
+        prompt_provider: PromptService | None = None,
+        chat_client_factory: ChatClientFactory | None = None,
+        io_timeout_seconds: float = 30.0,
+        max_workers: int = 2,
+    ) -> None:
+        """创建对话运行时实例。"""
+        self.settings = settings or get_settings()
+        self._session_factory = session_factory or get_sessionmaker()
+        self._repo = ChatRepository(self._session_factory)
+        self._models = ModelConfigService(self._session_factory)
+        self._providers = ProviderConfigService(self._session_factory)
+        self._bindings = TaskBindingConfigService(self._session_factory)
+        self._prompt_provider = prompt_provider
+        self._client_factory = chat_client_factory or create_chat_llm_client
+        self._io_timeout = io_timeout_seconds
+        self._executor = ThreadPoolExecutor(
+            max_workers=max(1, max_workers),
+            thread_name_prefix="astra-chat-io",
+        )
+        self._trading_service_provider: Any = None
+        self._intel_runtime: Any = None
+        self._subscribers: dict[str, set[EventCallback]] = {}
+        self._run_cancels: dict[str, asyncio.Event] = {}
+        self._run_tasks: dict[str, asyncio.Task[None]] = {}
+        self._checkpointer_cm: Any = None
+        self._checkpointer: Any = None
+        self._chat_root = self.settings.data_dir / "chat"
+        self.attachments_dir = self._chat_root / "attachments"
+        self.datasets_dir = self._chat_root / "datasets"
+        self.exports_dir = self._chat_root / "exports"
+
+    def attach_services(
+        self,
+        *,
+        trading_service: Any = None,
+        intel_runtime: Any = None,
+    ) -> None:
+        """注入进程内交易与舆情服务。"""
+        self._trading_service_provider = trading_service
+        self._intel_runtime = intel_runtime
+
+    async def start(self) -> None:
+        """初始化对话目录与 LangGraph SQLite Checkpointer（复用主库文件）。"""
+        for d in (self.attachments_dir, self.datasets_dir, self.exports_dir):
+            d.mkdir(parents=True, exist_ok=True)
+        if self._checkpointer is not None:
+            return
+        try:
+            from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+
+            db_path = str(self.settings.database_path)
+            cm = AsyncSqliteSaver.from_conn_string(db_path)
+            saver = await cm.__aenter__()
+            await saver.setup()
+            self._checkpointer_cm = cm
+            self._checkpointer = saver
+            logger.info("chat.checkpointer_ready", db_path=db_path)
+        except Exception as exc:
+            logger.warning("chat.checkpointer_fallback_memory", error=str(exc))
+            self._checkpointer_cm = None
+            self._checkpointer = None
+
+    async def stop(self) -> None:
+        """取消在途对话、关闭 Checkpointer 与受限线程池。"""
+        for ev in list(self._run_cancels.values()):
+            ev.set()
+        tasks = list(self._run_tasks.values())
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        self._run_tasks.clear()
+        self._run_cancels.clear()
+        if self._checkpointer_cm is not None:
+            try:
+                await self._checkpointer_cm.__aexit__(None, None, None)
+            except Exception:
+                logger.warning("chat.checkpointer_close_failed")
+            self._checkpointer_cm = None
+            self._checkpointer = None
+        self._executor.shutdown(wait=False)
+
+    async def run_in_pool(self, func: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        """在受限线程池（默认 2 线程）+ 超时保护下运行阻塞解析/导出任务。"""
+        loop = asyncio.get_running_loop()
+        coro = loop.run_in_executor(self._executor, lambda: func(*args, **kwargs))
+        return await asyncio.wait_for(coro, timeout=self._io_timeout)
+
+    # ---------- 订阅与事件分发 ----------
+
+    def subscribe(self, session_id: str, callback: EventCallback) -> None:
+        """注册指定会话的实时事件订阅回调。"""
+        self._subscribers.setdefault(session_id, set()).add(callback)
+
+    def unsubscribe(self, session_id: str, callback: EventCallback) -> None:
+        """移除实时事件订阅回调。"""
+        bucket = self._subscribers.get(session_id)
+        if not bucket:
+            return
+        bucket.discard(callback)
+        if not bucket:
+            self._subscribers.pop(session_id, None)
+
+    async def _emit(self, session_id: str, run_id: str, event: dict[str, Any]) -> None:
+        payload = {"session_id": session_id, "run_id": run_id, **event}
+        callbacks = list(self._subscribers.get(session_id, ()))
+        for cb in callbacks:
+            try:
+                await cb(payload)
+            except Exception:
+                logger.debug("chat.emit_subscriber_failed", session_id=session_id)
+
+    # ---------- 会话 CRUD ----------
+
+    async def list_sessions(
+        self,
+        *,
+        include_archived: bool = False,
+        search: str = "",
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        """列出会话。"""
+        rows = await self._repo.list_sessions(
+            include_archived=include_archived,
+            search=search,
+            limit=limit,
+        )
+        return [_session_to_dict(r) for r in rows]
+
+    async def create_session(self, body: Mapping[str, Any]) -> dict[str, Any]:
+        """创建会话（P0 默认 ``read_only``）。"""
+        row = await self._repo.create_session(
+            title=str(body.get("title") or "新对话"),
+            exchange_id=int(body.get("exchange_id") or 0),
+            account_id=int(body.get("account_id") or 0),
+            account_label=str(body.get("account_label") or ""),
+            trade_env="live" if str(body.get("trade_env") or "demo") == "live" else "demo",
+            model_id=str(body.get("model_id") or ""),
+            permission_mode="read_only",
+        )
+        return _session_to_dict(row)
+
+    async def get_session_detail(self, session_id: str) -> dict[str, Any] | None:
+        """获取会话及消息/附件/导出列表。"""
+        sess = await self._repo.get_session(session_id)
+        if sess is None:
+            return None
+        messages = await self._repo.list_messages(session_id)
+        attachments = await self._repo.list_attachments(session_id)
+        exports = await self._repo.list_exports(session_id)
+        return {
+            **_session_to_dict(sess),
+            "messages": [_message_to_dict(m) for m in messages],
+            "attachments": [_attachment_to_dict(a) for a in attachments],
+            "exports": [_export_to_dict(e) for e in exports],
+        }
+
+    async def update_session(
+        self, session_id: str, body: Mapping[str, Any]
+    ) -> dict[str, Any] | None:
+        """更新会话标题、置顶、归档或模型。"""
+        row = await self._repo.update_session(
+            session_id,
+            title=str(body["title"]) if "title" in body and body["title"] is not None else None,
+            pinned=bool(body["pinned"]) if "pinned" in body else None,
+            archived=bool(body["archived"]) if "archived" in body else None,
+            model_id=str(body["model_id"]) if "model_id" in body else None,
+        )
+        return _session_to_dict(row) if row is not None else None
+
+    async def delete_session(self, session_id: str) -> bool:
+        """删除会话及关联记录与磁盘附件。"""
+        ok = await self._repo.delete_session(session_id)
+        if ok:
+            att_dir = self.attachments_dir / session_id
+            if att_dir.exists():
+                shutil.rmtree(att_dir, ignore_errors=True)
+        return ok
+
+    # ---------- 附件与导出 ----------
+
+    async def save_and_parse_attachment(
+        self,
+        *,
+        session_id: str,
+        filename: str,
+        content: bytes,
+        mime_type: str = "",
+    ) -> dict[str, Any]:
+        """落盘附件并在受限线程池中解析写入 FTS5。"""
+        if await self._repo.get_session(session_id) is None:
+            raise KeyError(f"会话不存在: {session_id}")
+        if len(content) > MAX_FILE_BYTES:
+            raise ValueError(f"文件超过大小上限 ({MAX_FILE_BYTES // (1024 * 1024)} MB)")
+        safe_name = Path(filename or "upload.txt").name
+        ext = Path(safe_name).suffix.lower()
+        if ext not in SUPPORTED_EXTENSIONS:
+            raise ValueError(f"不支持的文件类型: {ext or '(无后缀)'}")
+
+        att_id = new_id("ca")
+        session_dir = self.attachments_dir / session_id
+        session_dir.mkdir(parents=True, exist_ok=True)
+        storage_path = session_dir / f"{att_id}{ext}"
+        await self.run_in_pool(storage_path.write_bytes, content)
+        sha256 = hashlib.sha256(content).hexdigest()
+
+        await self._repo.save_attachment(
+            attachment_id=att_id,
+            session_id=session_id,
+            filename=safe_name,
+            mime_type=mime_type,
+            file_ext=ext.lstrip("."),
+            size_bytes=len(content),
+            sha256=sha256,
+            storage_path=str(storage_path),
+            parse_status="parsing",
+        )
+        try:
+            parsed = await self.run_in_pool(parse_document, storage_path)
+            chunk_count = await self._repo.replace_attachment_chunks(
+                attachment_id=att_id,
+                session_id=session_id,
+                chunks=parsed.chunks,
+            )
+            saved = await self._repo.save_attachment(
+                attachment_id=att_id,
+                session_id=session_id,
+                filename=safe_name,
+                mime_type=mime_type,
+                file_ext=parsed.file_ext,
+                size_bytes=len(content),
+                sha256=sha256,
+                storage_path=str(storage_path),
+                parse_status="ready",
+                chunk_count=chunk_count,
+                char_count=parsed.char_count,
+            )
+        except (DocumentParseError, TimeoutError, Exception) as exc:
+            saved = await self._repo.save_attachment(
+                attachment_id=att_id,
+                session_id=session_id,
+                filename=safe_name,
+                mime_type=mime_type,
+                file_ext=ext.lstrip("."),
+                size_bytes=len(content),
+                sha256=sha256,
+                storage_path=str(storage_path),
+                parse_status="error",
+                parse_error=str(exc),
+            )
+        return _attachment_to_dict(saved)
+
+    async def get_export(self, export_id: str) -> dict[str, Any] | None:
+        """获取导出记录元数据。"""
+        row = await self._repo.get_export(export_id)
+        return _export_to_dict(row) if row is not None else None
+
+    # ---------- 模型与工具装配 ----------
+
+    async def _resolve_model_and_client(
+        self, preferred_model_id: str = ""
+    ) -> tuple[AIModelConfig, ChatLlmClient]:
+        model: AIModelConfig | None = None
+        if preferred_model_id:
+            model = await self._models.get(preferred_model_id)
+        if model is None:
+            bindings = {b.task: b.model_id for b in await self._bindings.list()}
+            chat_model_id = bindings.get(TASK_CHAT, "")
+            if chat_model_id:
+                model = await self._models.get(chat_model_id)
+        if model is None:
+            model = await self._models.get_default()
+        if model is None:
+            raise RuntimeError("尚未配置可用的 AI 模型，请在 Agent 配置中添加供应商与模型")
+        provider = await self._providers.get(model.provider_id, include_secret=True)
+        if provider is None:
+            raise RuntimeError(f"模型所属供应商不存在: {model.provider_id}")
+        return model, self._client_factory(provider, model)
+
+    def _build_tool_service(self, session_id: str) -> ToolService:
+        provider = self._trading_service_provider
+        trading_service = provider() if callable(provider) else provider
+
+        async def _read_chunks(att_id: str, offset: int, limit: int) -> list[dict[str, Any]]:
+            hits = await self._repo.list_attachment_chunks(att_id, offset=offset, limit=limit)
+            return [
+                {
+                    "attachment_id": h.attachment_id,
+                    "chunk_index": h.chunk_index,
+                    "title": h.title,
+                    "content": h.content,
+                }
+                for h in hits
+            ]
+
+        async def _search_chunks(
+            sid: str, query: str, att_id: str | None, limit: int
+        ) -> list[dict[str, Any]]:
+            hits = await self._repo.search_attachment_chunks(
+                session_id=sid or session_id,
+                query=query,
+                attachment_id=att_id,
+                limit=limit,
+            )
+            return [
+                {
+                    "attachment_id": h.attachment_id,
+                    "chunk_index": h.chunk_index,
+                    "title": h.title,
+                    "content": h.content,
+                    "score": h.score,
+                }
+                for h in hits
+            ]
+
+        async def _resolve_dataset(dataset_id: str) -> Path | None:
+            ds = await self._repo.get_dataset(dataset_id)
+            return Path(ds.file_path) if ds is not None else None
+
+        async def _record_export(meta: dict[str, Any]) -> dict[str, Any]:
+            saved = await self._repo.save_export(
+                export_id=str(meta.get("export_id") or "") or None,
+                session_id=str(meta.get("session_id") or session_id),
+                fmt=str(meta.get("format") or "csv"),
+                title=str(meta.get("title") or "导出数据"),
+                file_path=str(meta.get("file_path") or ""),
+                size_bytes=int(meta.get("size_bytes") or 0),
+                row_count=int(meta.get("row_count") or 0),
+                redacted=bool(meta.get("redacted", True)),
+            )
+            return _export_to_dict(saved)
+
+        deps = ChatToolDeps(
+            exports_dir=self.exports_dir,
+            datasets_dir=self.datasets_dir,
+            session_id_provider=lambda: session_id,
+            read_attachment_chunks=_read_chunks,
+            search_attachment_chunks=_search_chunks,
+            resolve_dataset_path=_resolve_dataset,
+            record_export=_record_export,
+            intel_runtime=self._intel_runtime,
+            run_in_pool=self.run_in_pool,
+        )
+        registry = build_tool_registry(
+            trading_service,
+            intel_runtime=self._intel_runtime,
+            chat_tool_deps=deps,
+        )
+        return ToolService(registry)
+
+    def _compose_base_prompt(self) -> str:
+        provider = self._prompt_provider
+        if provider is not None:
+            try:
+                composer = PromptComposer(provider.registry)
+                composed = composer.compose("chat.assistant")
+                if composed.content.strip():
+                    return composed.content
+            except Exception:
+                logger.debug("chat.prompt_compose_fallback")
+        return DEFAULT_FALLBACK_PROMPT
+
+    # ---------- 消息发送与取消 ----------
+
+    async def start_message_run(
+        self,
+        session_id: str,
+        content: str,
+        *,
+        attachment_ids: list[str] | None = None,
+        model_id: str | None = None,
+    ) -> dict[str, Any]:
+        """写入用户消息并异步启动只读对话轮次，立即返回 ``run_id``。"""
+        text = (content or "").strip()
+        if not text:
+            raise ValueError("消息内容不能为空")
+        sess = await self._repo.get_session(session_id)
+        if sess is None:
+            raise KeyError(f"会话不存在: {session_id}")
+
+        user_msg = await self._repo.append_message(
+            session_id=session_id,
+            role="user",
+            content=text,
+            attachments=[{"attachment_id": aid} for aid in (attachment_ids or [])],
+            status="done",
+        )
+        if sess.title == "新对话":
+            auto_title = text.replace("\n", " ")[:28]
+            await self._repo.update_session(session_id, title=auto_title)
+
+        run_id = new_id("run")
+        cancel_event = asyncio.Event()
+        self._run_cancels[run_id] = cancel_event
+        task = asyncio.create_task(
+            self._execute_run(
+                session_id=session_id,
+                run_id=run_id,
+                preferred_model_id=model_id or sess.model_id,
+                cancel_event=cancel_event,
+            ),
+            name=f"astra-chat-{run_id}",
+        )
+        self._run_tasks[run_id] = task
+        return {
+            "run_id": run_id,
+            "session_id": session_id,
+            "user_message": _message_to_dict(user_msg),
+        }
+
+    def cancel_run(self, run_id: str) -> bool:
+        """请求取消进行中的对话轮次。"""
+        event = self._run_cancels.get(run_id)
+        if event is None:
+            return False
+        event.set()
+        return True
+
+    async def wait_run(self, run_id: str) -> None:
+        """等待指定后台轮次结束（主要用于测试）。"""
+        task = self._run_tasks.get(run_id)
+        if task is not None:
+            await task
+
+    async def _execute_run(
+        self,
+        *,
+        session_id: str,
+        run_id: str,
+        preferred_model_id: str,
+        cancel_event: asyncio.Event,
+    ) -> None:
+        started_ms = utc_now_ms()
+        try:
+            sess = await self._repo.get_session(session_id)
+            if sess is None:
+                return
+            model_cfg, client = await self._resolve_model_and_client(preferred_model_id)
+            history = await self._repo.list_messages(session_id)
+            summary = sess.summary
+            if should_compact(history):
+                summary = compact_history_locally(summary, history)
+                await self._repo.update_session(session_id, summary=summary)
+            attachments = await self._repo.list_attachments(session_id)
+            system_prompt = build_system_prompt(
+                self._compose_base_prompt(),
+                account_label=sess.account_label,
+                trade_env=sess.trade_env,
+                summary=summary,
+                attachments=attachments,
+            )
+            max_hist = max(4000, int(model_cfg.context_window * 0.6))
+            llm_messages = build_llm_messages(
+                system_prompt,
+                history,
+                max_history_tokens=max_hist,
+            )
+            tool_service = self._build_tool_service(session_id)
+
+            async def _on_event(ev: dict[str, Any]) -> None:
+                await self._emit(session_id, run_id, ev)
+
+            graph = ReadonlyChatGraph(
+                client=client,
+                tool_service=tool_service,
+                max_tokens=model_cfg.max_tokens,
+                temperature=float(model_cfg.temperature),
+                supports_tools=bool(model_cfg.supports_tools),
+                supports_stream=bool(model_cfg.supports_stream),
+                checkpointer=self._checkpointer,
+                emit=_on_event,
+                cancel_event=cancel_event,
+            )
+            result = await graph.run(llm_messages, thread_id=session_id)
+            status = "cancelled" if result["cancelled"] else "done"
+            saved = await self._repo.append_message(
+                session_id=session_id,
+                role="assistant",
+                content=result["content"],
+                reasoning=result["reasoning"],
+                tool_calls=result["tool_calls"],
+                cards=result["cards"],
+                model_id=model_cfg.model_id,
+                model=result["model"],
+                prompt_tokens=result["prompt_tokens"],
+                completion_tokens=result["completion_tokens"],
+                latency_ms=result["latency_ms"],
+                status=status,
+            )
+            await self._emit(
+                session_id,
+                run_id,
+                {"type": "message_done", "message": _message_to_dict(saved)},
+            )
+        except asyncio.CancelledError:
+            await self._emit(session_id, run_id, {"type": "error", "error": "已停止生成"})
+            raise
+        except Exception as exc:
+            logger.exception("chat.run_failed", session_id=session_id, run_id=run_id)
+            saved = await self._repo.append_message(
+                session_id=session_id,
+                role="assistant",
+                content="",
+                latency_ms=max(0, utc_now_ms() - started_ms),
+                status="error",
+                error=str(exc),
+            )
+            await self._emit(
+                session_id,
+                run_id,
+                {
+                    "type": "error",
+                    "error": str(exc),
+                    "message": _message_to_dict(saved),
+                },
+            )
+        finally:
+            self._run_cancels.pop(run_id, None)
+            self._run_tasks.pop(run_id, None)
+
+
+__all__ = ["ChatClientFactory", "ChatRuntime", "EventCallback"]

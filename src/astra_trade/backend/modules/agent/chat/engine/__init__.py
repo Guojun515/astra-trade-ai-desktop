@@ -1,0 +1,53 @@
+"""对话引擎包导出门面。"""
+
+from __future__ import annotations
+
+import importlib
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from astra_trade.backend.modules.agent.chat.engine.compaction import (
+        compact_history_locally as compact_history_locally,
+    )
+    from astra_trade.backend.modules.agent.chat.engine.compaction import (
+        should_compact as should_compact,
+    )
+    from astra_trade.backend.modules.agent.chat.engine.context import (
+        build_llm_messages as build_llm_messages,
+    )
+    from astra_trade.backend.modules.agent.chat.engine.context import (
+        build_system_prompt as build_system_prompt,
+    )
+    from astra_trade.backend.modules.agent.chat.engine.context import (
+        estimate_tokens as estimate_tokens,
+    )
+    from astra_trade.backend.modules.agent.chat.engine.graph import (
+        ReadonlyChatGraph as ReadonlyChatGraph,
+    )
+
+_EXPORT_MODULES: dict[str, str] = {
+    "ReadonlyChatGraph": "astra_trade.backend.modules.agent.chat.engine.graph",
+    "build_llm_messages": "astra_trade.backend.modules.agent.chat.engine.context",
+    "build_system_prompt": "astra_trade.backend.modules.agent.chat.engine.context",
+    "compact_history_locally": "astra_trade.backend.modules.agent.chat.engine.compaction",
+    "estimate_tokens": "astra_trade.backend.modules.agent.chat.engine.context",
+    "should_compact": "astra_trade.backend.modules.agent.chat.engine.compaction",
+}
+
+
+def __getattr__(name: str) -> Any:
+    """按需懒加载门面导出。"""
+    source = _EXPORT_MODULES.get(name)
+    if source is None:
+        raise AttributeError(name)
+    return getattr(importlib.import_module(source), name)
+
+
+__all__ = [
+    "ReadonlyChatGraph",
+    "build_llm_messages",
+    "build_system_prompt",
+    "compact_history_locally",
+    "estimate_tokens",
+    "should_compact",
+]

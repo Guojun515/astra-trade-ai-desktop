@@ -42,6 +42,7 @@ class GatewayContext:
         worker_runtime: Any = None,
         agent_runtime: Any = None,
         intel_runtime: Any = None,
+        chat_runtime: Any = None,
         hub: EventHub,
         market_relay: Any = None,
         prompt_provider: Any = None,
@@ -66,6 +67,7 @@ class GatewayContext:
         self.worker_runtime = worker_runtime
         self.agent_runtime = agent_runtime
         self.intel_runtime = intel_runtime
+        self.chat_runtime = chat_runtime
         self.hub = hub
         self.market_relay = market_relay
         self.prompt_provider = prompt_provider

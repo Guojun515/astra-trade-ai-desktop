@@ -1,0 +1,308 @@
+"""对话助手专用内置工具（仅对 ``chat`` 消费方开放，不暴露给 ``auto``）。
+
+包含：
+- ``fetch_url``：带 SSRF / DNS 重绑定防护的网页抓取；
+- ``search_web``：默认复用 ``intel`` 新闻检索能力；
+- ``read_document`` / ``search_document``：读取与检索会话附件（FTS5）；
+- ``export_table``：从数据集句柄或行列表直接导出 CSV / XLSX / Markdown（不经模型搬运）；
+- ``query_dataset``：白名单查询本地 JSONL 数据集句柄。
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from astra_trade.backend.modules.agent.chat.common.datasets import query_dataset_jsonl
+from astra_trade.backend.modules.agent.chat.common.exports import (
+    export_tabular,
+    iter_jsonl_rows,
+)
+from astra_trade.backend.modules.agent.tools.adapters.web import fetch_web_page
+from astra_trade.backend.modules.agent.tools.common import (
+    SsrfBlockedError,
+    ToolDefinition,
+    ToolError,
+    ToolRegistry,
+)
+
+if TYPE_CHECKING:
+    from astra_trade.backend.modules.intel.service import IntelRuntime
+
+
+@dataclass(frozen=True, slots=True)
+class ChatToolDeps:
+    """对话专用工具运行时依赖回调。"""
+
+    exports_dir: Path
+    datasets_dir: Path
+    session_id_provider: Callable[[], str] = lambda: ""
+    read_attachment_chunks: Callable[[str, int, int], Awaitable[list[dict[str, Any]]]] | None = None
+    search_attachment_chunks: (
+        Callable[[str, str, str | None, int], Awaitable[list[dict[str, Any]]]] | None
+    ) = None
+    resolve_dataset_path: Callable[[str], Awaitable[Path | None]] | None = None
+    record_export: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]] | None = None
+    intel_runtime: IntelRuntime | None = None
+    run_in_pool: Callable[..., Awaitable[Any]] | None = None
+
+
+def build_chat_tools(deps: ChatToolDeps) -> ToolRegistry:
+    """构建仅对 ``chat`` 消费方可见的只读/导出工具集。"""
+    registry = ToolRegistry()
+
+    async def _offload(func: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        if deps.run_in_pool is not None:
+            return await deps.run_in_pool(func, *args, **kwargs)
+        return await asyncio.to_thread(func, *args, **kwargs)
+
+    async def fetch_url(args: Mapping[str, Any]) -> dict[str, Any]:
+        url = str(args.get("url") or "").strip()
+        if not url:
+            raise ToolError("缺少 url 参数")
+        try:
+            return await fetch_web_page(url)
+        except SsrfBlockedError as exc:
+            raise ToolError(f"SSRF 安全拦截: {exc}") from exc
+        except ValueError as exc:
+            raise ToolError(str(exc)) from exc
+
+    async def search_web(args: Mapping[str, Any]) -> dict[str, Any]:
+        query = str(args.get("query") or "").strip()
+        if not query:
+            raise ToolError("缺少 query 参数")
+        intel = deps.intel_runtime
+        if intel is None:
+            return {
+                "items": [],
+                "message": "未启用舆情检索服务，暂不支持在线搜索",
+                "untrusted": True,
+            }
+        since_hours = max(1, min(int(args.get("since_hours") or 24), 168))
+        limit = max(1, min(int(args.get("limit") or 8), 10))
+        res = await intel.search_news(query, since_hours=since_hours, limit=limit)
+        return {**res, "untrusted": True, "source": "web_search"}
+
+    async def read_document(args: Mapping[str, Any]) -> dict[str, Any]:
+        attachment_id = str(args.get("attachment_id") or "").strip()
+        if not attachment_id:
+            raise ToolError("缺少 attachment_id 参数")
+        if deps.read_attachment_chunks is None:
+            raise ToolError("附件读取服务未就绪")
+        offset = max(0, int(args.get("offset") or 0))
+        limit = max(1, min(int(args.get("limit") or 5), 20))
+        chunks = await deps.read_attachment_chunks(attachment_id, offset, limit)
+        return {
+            "attachment_id": attachment_id,
+            "chunks": chunks,
+            "untrusted": True,
+            "source": "document",
+        }
+
+    async def search_document(args: Mapping[str, Any]) -> dict[str, Any]:
+        query = str(args.get("query") or "").strip()
+        if not query:
+            raise ToolError("缺少 query 参数")
+        if deps.search_attachment_chunks is None:
+            raise ToolError("附件检索服务未就绪")
+        session_id = str(args.get("session_id") or deps.session_id_provider() or "").strip()
+        attachment_id = str(args.get("attachment_id") or "").strip() or None
+        limit = max(1, min(int(args.get("limit") or 6), 20))
+        hits = await deps.search_attachment_chunks(session_id, query, attachment_id, limit)
+        return {
+            "query": query,
+            "hits": hits,
+            "untrusted": True,
+            "source": "document",
+        }
+
+    async def query_dataset(args: Mapping[str, Any]) -> dict[str, Any]:
+        dataset_id = str(args.get("dataset_id") or "").strip()
+        if not dataset_id:
+            raise ToolError("缺少 dataset_id 参数")
+        path: Path | None = None
+        if deps.resolve_dataset_path is not None:
+            path = await deps.resolve_dataset_path(dataset_id)
+        if path is None:
+            candidate = deps.datasets_dir / f"{dataset_id}.jsonl"
+            if candidate.exists():
+                path = candidate
+        if path is None:
+            raise ToolError(f"数据集不存在: {dataset_id}")
+        filters = args.get("filters") if isinstance(args.get("filters"), Mapping) else None
+        raw_fields = args.get("fields")
+        fields = [str(f) for f in raw_fields] if isinstance(raw_fields, list) else None
+        sort_by = str(args["sort_by"]) if args.get("sort_by") else None
+        res = await _offload(
+            query_dataset_jsonl,
+            path,
+            filters=filters,
+            fields=fields,
+            sort_by=sort_by,
+            descending=bool(args.get("descending", False)),
+            offset=int(args.get("offset") or 0),
+            limit=int(args.get("limit") or 50),
+        )
+        return dict(res) if isinstance(res, Mapping) else {"rows": [], "total": 0}
+
+    async def export_table(args: Mapping[str, Any]) -> dict[str, Any]:
+        fmt = str(args.get("format") or "csv").strip().lower()
+        title = str(args.get("title") or "导出数据").strip() or "导出数据"
+        dataset_id = str(args.get("dataset_id") or "").strip()
+        raw_rows = args.get("rows")
+        columns_arg = args.get("columns")
+        columns = [str(c) for c in columns_arg] if isinstance(columns_arg, list) else None
+        redact = bool(args.get("redact", True))
+
+        def _run_export() -> dict[str, Any]:
+            if dataset_id:
+                ds_path = deps.datasets_dir / f"{dataset_id}.jsonl"
+                if not ds_path.exists():
+                    raise FileNotFoundError(f"数据集不存在: {dataset_id}")
+                rows_iter = iter_jsonl_rows(ds_path)
+            elif isinstance(raw_rows, list):
+                rows_iter = (dict(r) for r in raw_rows if isinstance(r, Mapping))
+            else:
+                raise ValueError("必须提供 dataset_id 或 rows")
+            res = export_tabular(
+                deps.exports_dir,
+                rows_iter,
+                fmt=fmt,
+                title=title,
+                columns=columns,
+                redact=redact,
+            )
+            return {
+                "export_id": res.export_id,
+                "format": res.format,
+                "title": res.title,
+                "file_path": str(res.file_path),
+                "size_bytes": res.size_bytes,
+                "row_count": res.row_count,
+                "redacted": res.redacted,
+            }
+
+        try:
+            payload = await _offload(_run_export)
+        except (ValueError, FileNotFoundError) as exc:
+            raise ToolError(str(exc)) from exc
+        if deps.record_export is not None:
+            saved = await deps.record_export(
+                {**payload, "session_id": str(args.get("session_id") or deps.session_id_provider())}
+            )
+            if isinstance(saved, Mapping):
+                payload = {**payload, **dict(saved)}
+        return dict(payload)
+
+    registry.register(
+        ToolDefinition(
+            "fetch_url",
+            "安全抓取公网 HTTP(S) 网页正文（带 SSRF 防护，内容标记为不可信外部数据）。",
+            fetch_url,
+            enabled_for=("chat",),
+            schema={
+                "type": "object",
+                "properties": {"url": {"type": "string"}},
+                "required": ["url"],
+            },
+        )
+    )
+    registry.register(
+        ToolDefinition(
+            "search_web",
+            "搜索最新加密市场新闻与资讯（复用本地舆情搜索能力）。",
+            search_web,
+            enabled_for=("chat",),
+            schema={
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string"},
+                    "since_hours": {"type": "integer", "minimum": 1, "maximum": 168},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 10},
+                },
+                "required": ["query"],
+            },
+        )
+    )
+    registry.register(
+        ToolDefinition(
+            "read_document",
+            "按页/块顺序读取已上传的会话附件内容。",
+            read_document,
+            enabled_for=("chat",),
+            schema={
+                "type": "object",
+                "properties": {
+                    "attachment_id": {"type": "string"},
+                    "offset": {"type": "integer", "minimum": 0},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 20},
+                },
+                "required": ["attachment_id"],
+            },
+        )
+    )
+    registry.register(
+        ToolDefinition(
+            "search_document",
+            "使用 FTS5 关键词检索当前会话附件中的相关段落。",
+            search_document,
+            enabled_for=("chat",),
+            schema={
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string"},
+                    "attachment_id": {"type": "string"},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 20},
+                },
+                "required": ["query"],
+            },
+        )
+    )
+    registry.register(
+        ToolDefinition(
+            "query_dataset",
+            "对本地 JSONL 数据集句柄执行白名单过滤、排序与分页查询（不支持 SQL）。",
+            query_dataset,
+            enabled_for=("chat",),
+            schema={
+                "type": "object",
+                "properties": {
+                    "dataset_id": {"type": "string"},
+                    "filters": {"type": "object"},
+                    "fields": {"type": "array", "items": {"type": "string"}},
+                    "sort_by": {"type": "string"},
+                    "descending": {"type": "boolean"},
+                    "offset": {"type": "integer", "minimum": 0},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 200},
+                },
+                "required": ["dataset_id"],
+            },
+        )
+    )
+    registry.register(
+        ToolDefinition(
+            "export_table",
+            "直接将数据集或行数据导出为 CSV / XLSX / Markdown 文件（自动脱敏，不经模型逐行搬运）。",
+            export_table,
+            enabled_for=("chat",),
+            schema={
+                "type": "object",
+                "properties": {
+                    "format": {"type": "string", "enum": ["csv", "xlsx", "md"]},
+                    "title": {"type": "string"},
+                    "dataset_id": {"type": "string"},
+                    "rows": {"type": "array", "items": {"type": "object"}},
+                    "columns": {"type": "array", "items": {"type": "string"}},
+                    "redact": {"type": "boolean"},
+                },
+                "required": ["format"],
+            },
+        )
+    )
+    return registry
+
+
+__all__ = ["ChatToolDeps", "build_chat_tools"]

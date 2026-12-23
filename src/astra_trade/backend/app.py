@@ -23,6 +23,7 @@ from astra_trade.backend.infra.context import GatewayContext
 from astra_trade.backend.infra.events import EventHub
 from astra_trade.backend.modules.agent.api import (
     build_auto_gateway_router,
+    build_chat_router,
     build_prompts_router,
     build_tools_router,
 )
@@ -96,6 +97,7 @@ def create_app(
     worker_runtime: Any | None = None,
     agent_runtime: Any | None = None,
     intel_runtime: Any | None = None,
+    chat_runtime: Any | None = None,
     market_relay: Any | None = None,
 ) -> FastAPI:
     """创建单一后台 FastAPI 应用。
@@ -108,6 +110,7 @@ def create_app(
         worker_runtime: 交易运行时；省略时取启动器提供的实例。
         agent_runtime: Agent 运行时；省略时取启动器提供的实例。
         intel_runtime: 舆情运行时；省略时取启动器提供的实例。
+        chat_runtime: 对话运行时；省略时取启动器提供的实例。
         market_relay: 行情中继；省略时取启动器提供的实例。
 
     Returns:
@@ -119,6 +122,7 @@ def create_app(
         worker_runtime = worker_runtime or getattr(bootstrap, "worker_runtime", None)
         agent_runtime = agent_runtime or getattr(bootstrap, "agent_runtime", None)
         intel_runtime = intel_runtime or getattr(bootstrap, "intel_runtime", None)
+        chat_runtime = chat_runtime or getattr(bootstrap, "chat_runtime", None)
         market_relay = market_relay or getattr(bootstrap, "market_relay", None)
         prompt_provider = getattr(bootstrap, "prompt_provider", None)
 
@@ -175,6 +179,7 @@ def create_app(
         worker_runtime=worker_runtime,
         agent_runtime=agent_runtime,
         intel_runtime=intel_runtime,
+        chat_runtime=chat_runtime,
         hub=hub,
         market_relay=market_relay,
         prompt_provider=prompt_provider,
@@ -241,6 +246,7 @@ def create_app(
         build_quotes_router,
         build_market_ws_router,
         build_auto_gateway_router,
+        build_chat_router,
         build_exchanges_router,
         build_accounts_router,
         build_leverage_router,

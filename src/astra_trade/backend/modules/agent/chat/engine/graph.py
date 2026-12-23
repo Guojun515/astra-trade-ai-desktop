@@ -1,0 +1,334 @@
+"""LangGraph 只读对话执行图（P0 阶段严格禁注写工具）。"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from typing import Annotated, Any, TypedDict
+
+from langgraph.graph import END, START, StateGraph
+
+from astra_trade.backend.modules.agent.tools.common import ToolError
+from astra_trade.backend.modules.agent.tools.service import ToolService
+from astra_trade.backend.modules.llm.adapters import ChatLlmClient, ToolCallRequest
+
+EventEmitter = Callable[[dict[str, Any]], Awaitable[None]]
+
+
+def _append_messages(
+    left: list[dict[str, Any]], right: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    return [*left, *right]
+
+
+class ChatGraphState(TypedDict):
+    """LangGraph 对话图状态。"""
+
+    messages: Annotated[list[dict[str, Any]], _append_messages]
+    pending_tool_calls: list[dict[str, Any]]
+    content: str
+    reasoning: str
+    tool_records: list[dict[str, Any]]
+    cards: list[dict[str, Any]]
+    prompt_tokens: int
+    completion_tokens: int
+    model: str
+    step_count: int
+    tool_call_count: int
+    cancelled: bool
+
+
+def _to_openai_tools(tool_service: ToolService) -> list[dict[str, Any]]:
+    """仅导出 ``write=False`` 且对 ``chat`` 可见的只读工具。"""
+    specs = tool_service.specs(write=False, consumer="chat")
+    return [
+        {
+            "type": "function",
+            "function": {
+                "name": str(spec["name"]),
+                "description": str(spec.get("description") or ""),
+                "parameters": dict(spec.get("parameters") or {"type": "object", "properties": {}}),
+            },
+        }
+        for spec in specs
+    ]
+
+
+class ReadonlyChatGraph:
+    """基于 LangGraph ``StateGraph`` 的 P0 只读对话循环。"""
+
+    def __init__(
+        self,
+        *,
+        client: ChatLlmClient,
+        tool_service: ToolService,
+        max_tool_calls: int = 8,
+        max_steps: int = 8,
+        temperature: float = 0.2,
+        max_tokens: int = 4096,
+        supports_tools: bool = True,
+        supports_stream: bool = True,
+        checkpointer: Any | None = None,
+        emit: EventEmitter | None = None,
+        cancel_event: asyncio.Event | None = None,
+    ) -> None:
+        """创建只读对话图实例。"""
+        self._client = client
+        self._tools = tool_service
+        self._max_tool_calls = max(1, int(max_tool_calls))
+        self._max_steps = max(1, int(max_steps))
+        self._temperature = temperature
+        self._max_tokens = max_tokens
+        self._supports_tools = supports_tools
+        self._supports_stream = supports_stream
+        self._emit = emit
+        self._cancel = cancel_event or asyncio.Event()
+        self._openai_tools = _to_openai_tools(tool_service)
+        self._compiled = self._build(checkpointer)
+
+    async def _send(self, event: dict[str, Any]) -> None:
+        if self._emit is not None:
+            await self._emit(event)
+
+    def _build(self, checkpointer: Any | None) -> Any:
+        graph = StateGraph(ChatGraphState)
+        graph.add_node("model", self._model_node)
+        graph.add_node("tools", self._tools_node)
+        graph.add_edge(START, "model")
+        graph.add_conditional_edges(
+            "model",
+            self._route_after_model,
+            {"tools": "tools", "end": END},
+        )
+        graph.add_edge("tools", "model")
+        return graph.compile(checkpointer=checkpointer)
+
+    def _route_after_model(self, state: ChatGraphState) -> str:
+        if state.get("cancelled"):
+            return "end"
+        if not state.get("pending_tool_calls"):
+            return "end"
+        if state.get("step_count", 0) >= self._max_steps:
+            return "end"
+        if state.get("tool_call_count", 0) >= self._max_tool_calls:
+            return "end"
+        return "tools"
+
+    async def _model_node(self, state: ChatGraphState) -> dict[str, Any]:
+        if self._cancel.is_set():
+            return {"pending_tool_calls": [], "cancelled": True}
+
+        content_parts: list[str] = []
+        reasoning_parts: list[str] = []
+        tool_calls: list[ToolCallRequest] = []
+        pt = 0
+        ct = 0
+        model_name = self._client.model
+
+        async for event in self._client.stream_chat(
+            state["messages"],
+            tools=self._openai_tools or None,
+            temperature=self._temperature,
+            max_tokens=self._max_tokens,
+            supports_tools=self._supports_tools,
+            supports_stream=self._supports_stream,
+        ):
+            if self._cancel.is_set():
+                return {
+                    "content": state.get("content", "") + "".join(content_parts),
+                    "reasoning": state.get("reasoning", "") + "".join(reasoning_parts),
+                    "pending_tool_calls": [],
+                    "prompt_tokens": state.get("prompt_tokens", 0) + pt,
+                    "completion_tokens": state.get("completion_tokens", 0) + ct,
+                    "model": model_name,
+                    "cancelled": True,
+                }
+            if event.model:
+                model_name = event.model
+            if event.type == "reasoning" and event.text:
+                reasoning_parts.append(event.text)
+                await self._send({"type": "reasoning", "text": event.text})
+            elif event.type == "delta" and event.text:
+                content_parts.append(event.text)
+                await self._send({"type": "delta", "text": event.text})
+            elif event.type == "tool_call" and event.tool_call is not None:
+                tool_calls.append(event.tool_call)
+            elif event.type in {"usage", "done"}:
+                if event.prompt_tokens:
+                    pt = event.prompt_tokens
+                if event.completion_tokens:
+                    ct = event.completion_tokens
+
+        turn_content = "".join(content_parts)
+        turn_reasoning = "".join(reasoning_parts)
+        pending = [
+            {
+                "id": tc.id,
+                "name": tc.name,
+                "arguments": tc.arguments,
+                "raw_arguments": tc.raw_arguments or json.dumps(tc.arguments, ensure_ascii=False),
+            }
+            for tc in tool_calls
+        ]
+        assistant_msg: dict[str, Any] = {"role": "assistant", "content": turn_content}
+        if pending and self._supports_tools:
+            assistant_msg["tool_calls"] = [
+                {
+                    "id": item["id"],
+                    "type": "function",
+                    "function": {"name": item["name"], "arguments": item["raw_arguments"]},
+                }
+                for item in pending
+            ]
+
+        return {
+            "messages": [assistant_msg],
+            "pending_tool_calls": pending,
+            "content": turn_content if not pending else state.get("content", ""),
+            "reasoning": (
+                (state.get("reasoning", "") + "\n" + turn_reasoning).strip()
+                if state.get("reasoning") and turn_reasoning
+                else (state.get("reasoning", "") or turn_reasoning)
+            ),
+            "prompt_tokens": state.get("prompt_tokens", 0) + pt,
+            "completion_tokens": state.get("completion_tokens", 0) + ct,
+            "model": model_name,
+            "step_count": state.get("step_count", 0) + 1,
+        }
+
+    async def _tools_node(self, state: ChatGraphState) -> dict[str, Any]:
+        pending = list(state.get("pending_tool_calls") or [])
+        tool_messages: list[dict[str, Any]] = []
+        records = list(state.get("tool_records") or [])
+        cards = list(state.get("cards") or [])
+        count = state.get("tool_call_count", 0)
+
+        for item in pending:
+            if self._cancel.is_set():
+                return {
+                    "messages": tool_messages,
+                    "pending_tool_calls": [],
+                    "tool_records": records,
+                    "cards": cards,
+                    "tool_call_count": count,
+                    "cancelled": True,
+                }
+            if count >= self._max_tool_calls:
+                break
+            call_id = str(item.get("id") or "")
+            name = str(item.get("name") or "")
+            raw_args = item.get("arguments")
+            args: dict[str, Any] = dict(raw_args) if isinstance(raw_args, Mapping) else {}
+            await self._send(
+                {"type": "tool_start", "call_id": call_id, "name": name, "arguments": args}
+            )
+            started = time.perf_counter()
+            error_text = ""
+            try:
+                tool_def = self._tools.get(name)
+                if tool_def.write:
+                    raise ToolError(f"只读对话模式禁止执行写工具: {name}")
+                result = await self._tools.call(name, args, consumer="chat")
+                status = "ok"
+            except (ToolError, KeyError, Exception) as exc:
+                error_text = str(exc)
+                result = {"error": error_text}
+                status = "error"
+            latency_ms = int((time.perf_counter() - started) * 1000)
+            count += 1
+            rec = {
+                "call_id": call_id,
+                "name": name,
+                "arguments": args,
+                "status": status,
+                "latency_ms": latency_ms,
+                "error": error_text,
+            }
+            records.append(rec)
+            # 文件导出成功时自动附加文件卡片，供 UI 直接展示打开/定位按钮。
+            if name == "export_table" and status == "ok" and result.get("file_path"):
+                cards.append({"type": "file", **result})
+            elif (
+                status == "ok"
+                and isinstance(result.get("items"), list)
+                and result["items"]
+                and isinstance(result["items"][0], Mapping)
+            ):
+                cards.append(
+                    {
+                        "type": "table",
+                        "title": name,
+                        "rows": list(result["items"][:50]),
+                    }
+                )
+            await self._send(
+                {
+                    "type": "tool_end",
+                    "call_id": call_id,
+                    "name": name,
+                    "status": status,
+                    "latency_ms": latency_ms,
+                    "error": error_text,
+                }
+            )
+            serialized = json.dumps(result, ensure_ascii=False, default=str)
+            if self._supports_tools:
+                tool_messages.append(
+                    {"role": "tool", "tool_call_id": call_id, "name": name, "content": serialized}
+                )
+            else:
+                tool_messages.append(
+                    {"role": "user", "content": f"工具 {name} 返回：{serialized[:6000]}"}
+                )
+
+        return {
+            "messages": tool_messages,
+            "pending_tool_calls": [],
+            "tool_records": records,
+            "cards": cards,
+            "tool_call_count": count,
+        }
+
+    async def run(
+        self,
+        messages: Sequence[Mapping[str, Any]],
+        *,
+        thread_id: str | None = None,
+    ) -> dict[str, Any]:
+        """运行一次只读对话轮次并返回聚合结果。"""
+        initial: ChatGraphState = {
+            "messages": [dict(m) for m in messages],
+            "pending_tool_calls": [],
+            "content": "",
+            "reasoning": "",
+            "tool_records": [],
+            "cards": [],
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "model": self._client.model,
+            "step_count": 0,
+            "tool_call_count": 0,
+            "cancelled": False,
+        }
+        config: dict[str, Any] = {"recursion_limit": self._max_steps * 2 + 4}
+        if thread_id:
+            config["configurable"] = {"thread_id": thread_id}
+        started = time.perf_counter()
+        final_state = await self._compiled.ainvoke(initial, config=config)
+        latency_ms = int((time.perf_counter() - started) * 1000)
+        return {
+            "content": str(final_state.get("content") or ""),
+            "reasoning": str(final_state.get("reasoning") or ""),
+            "tool_calls": list(final_state.get("tool_records") or []),
+            "cards": list(final_state.get("cards") or []),
+            "prompt_tokens": int(final_state.get("prompt_tokens") or 0),
+            "completion_tokens": int(final_state.get("completion_tokens") or 0),
+            "model": str(final_state.get("model") or self._client.model),
+            "latency_ms": latency_ms,
+            "cancelled": bool(final_state.get("cancelled")),
+        }
+
+
+__all__ = ["EventEmitter", "ReadonlyChatGraph"]

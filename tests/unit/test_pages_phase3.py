@@ -882,7 +882,7 @@ def test_ai_page_task_bindings_use_standalone_card() -> None:
     combo = page.task_combos["strategy_decision"]
     assert page.tasks_card.isAncestorOf(combo)
     assert combo.count() == 2  # 「跟随默认模型」+ 1 个模型
-    assert page.tasks_badge.text() == "1/3 已绑定"
+    assert page.tasks_badge.text() == "1/5 已绑定"
 
     # 供应商 Base URL 带必填星号，但留空不阻止保存。
     assert page.base_url_label.required is True

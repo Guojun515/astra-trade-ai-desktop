@@ -13,15 +13,21 @@ from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QPushButton,
     QScrollArea,
+    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
 
+from astra_trade.common.config.settings import get_settings
 from astra_trade.desktop.api.api_client import BackendApiClient
+from astra_trade.desktop.api.chat_api import ChatApiClient
+from astra_trade.desktop.api.chat_ws import ChatWebSocketThread
+from astra_trade.desktop.components.chat import ChatView
 from astra_trade.desktop.components.common.alert_banner import AlertBanner
 from astra_trade.desktop.components.common.combo import ComboBox
 from astra_trade.desktop.components.common.empty_state import EmptyStateWidget
@@ -361,6 +367,18 @@ class AiAgentPage(BasePage):
         self.load_more_button: LoadingButton | None = None
         self._render_signature: str | None = None
         self._banner_route = "llm"
+        self._chat_sessions: list[dict[str, Any]] = []
+        self._chat_items: dict[str, MasterListItem] = {}
+        self._active_chat_session_id: str = ""
+        self._active_chat_run_id: str = ""
+        self._pending_chat_attachments: list[str] = []
+        self._chat_client: ChatApiClient | None = None
+        self._chat_ws: ChatWebSocketThread | None = None
+        if context.token:
+            backend_url = get_settings().backend_url
+            self._chat_client = ChatApiClient(backend_url, context.token)
+            self._chat_ws = ChatWebSocketThread(backend_url, context.token)
+            self._chat_ws.event_received.connect(self._on_chat_ws_event)
 
         # 页头操作：刷新 + 模型日志 + Agent 配置 ---------------------------
         self.refresh_button = LoadingButton("刷新", self, color=tokens.muted)
@@ -425,10 +443,41 @@ class AiAgentPage(BasePage):
         self.stream_item.set_selected(True)
         self.stream_item.set_status("等待同步", "neutral")
         self.stream_item.set_chips([("等待首次研判", "neutral")])
+        self.stream_item.clicked.connect(lambda _key: self._select_auto_stream())
         self._automation_list_layout.addWidget(self.stream_item)
         self._automation_list_layout.addStretch(1)
         self.auto_scroll.setWidget(auto_container)
-        self.history_panel.add_widget(self.auto_scroll, 1)
+        self.history_panel.add_widget(self.auto_scroll, 0)
+
+        # 对话会话分区（P0 只读助手）
+        chat_header = QHBoxLayout()
+        chat_header.setContentsMargins(0, 6, 0, 0)
+        chat_header.setSpacing(4)
+        self.chat_section_toggle = QPushButton("▾ 对话 (0)", self.history_panel)
+        self.chat_section_toggle.setObjectName("SidebarSectionToggle")
+        self.chat_section_toggle.setFixedHeight(26)
+        self.chat_section_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.chat_section_toggle.clicked.connect(self._toggle_chat_section)
+        self.new_chat_button = QPushButton("+ 新对话", self.history_panel)
+        self.new_chat_button.setObjectName("Ghost")
+        self.new_chat_button.setFixedHeight(26)
+        self.new_chat_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.new_chat_button.clicked.connect(self._create_chat_session)
+        chat_header.addWidget(self.chat_section_toggle, 1)
+        chat_header.addWidget(self.new_chat_button, 0)
+        self.history_panel.add_layout(chat_header)
+
+        self.chat_scroll = QScrollArea(self.history_panel)
+        self.chat_scroll.setWidgetResizable(True)
+        self.chat_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.chat_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._chat_container = QWidget(self.chat_scroll)
+        self._chat_list_layout = QVBoxLayout(self._chat_container)
+        self._chat_list_layout.setContentsMargins(0, 2, 0, 2)
+        self._chat_list_layout.setSpacing(6)
+        self._chat_list_layout.addStretch(1)
+        self.chat_scroll.setWidget(self._chat_container)
+        self.history_panel.add_widget(self.chat_scroll, 1)
         body.addWidget(self.history_panel)
 
         # 右侧：自动研判流工作台卡片 ------------------------------------
@@ -581,7 +630,15 @@ class AiAgentPage(BasePage):
         self.new_results_button.clicked.connect(self._apply_pending_refresh)
         auto_layout.addWidget(self.new_results_button)
 
-        card_layout.addWidget(self.automation_view, 1)
+        self.workspace_stack = QStackedWidget(self.workspace_card)
+        self.workspace_stack.addWidget(self.automation_view)
+        self.chat_view = ChatView(self.workspace_card)
+        self.chat_view.send_requested.connect(self._send_chat_message)
+        self.chat_view.stop_requested.connect(self._cancel_chat_run)
+        self.chat_view.upload_requested.connect(self._upload_chat_attachment)
+        self.chat_view.rename_requested.connect(self._rename_chat_session)
+        self.workspace_stack.addWidget(self.chat_view)
+        card_layout.addWidget(self.workspace_stack, 1)
 
         body.addWidget(self.workspace_card, 1)
         self.content.addLayout(body, 1)
@@ -692,6 +749,7 @@ class AiAgentPage(BasePage):
 
         self._sync_stream_item()
         self._sync_filter_options()
+        self._refresh_chat_sessions()
         self._render_messages(scroll_to_bottom=True)
 
     def _toggle_auto_section(self) -> None:
@@ -701,13 +759,187 @@ class AiAgentPage(BasePage):
         prefix = "▾" if expanded else "▸"
         self.auto_section_toggle.setText(f"{prefix} 自动化 (1)")
 
+    def _toggle_chat_section(self) -> None:
+        """折叠或展开左侧「对话」分组。"""
+        expanded = not self.chat_scroll.isVisible()
+        self.chat_scroll.setVisible(expanded)
+        prefix = "▾" if expanded else "▸"
+        self.chat_section_toggle.setText(f"{prefix} 对话 ({len(self._chat_sessions)})")
+
+    def _select_auto_stream(self) -> None:
+        """切回自动研判分析流视图。"""
+        self._active_chat_session_id = ""
+        self.stream_item.set_selected(True)
+        for item in self._chat_items.values():
+            item.set_selected(False)
+        if self._chat_ws is not None:
+            self._chat_ws.stop()
+        self.workspace_stack.setCurrentWidget(self.automation_view)
+
+    def _refresh_chat_sessions(self) -> None:
+        """从后台拉取会话列表并刷新左侧分组。"""
+        if self._chat_client is None:
+            return
+        with contextlib.suppress(Exception):
+            self._chat_sessions = self._chat_client.list_sessions()
+        self._rebuild_chat_list()
+
+    def _rebuild_chat_list(self) -> None:
+        for item in self._chat_items.values():
+            item.deleteLater()
+        self._chat_items.clear()
+        while self._chat_list_layout.count() > 1:
+            it = self._chat_list_layout.takeAt(0)
+            if it and it.widget() is not None:
+                it.widget().deleteLater()
+        for sess in self._chat_sessions:
+            sid = str(sess.get("session_id") or "")
+            if not sid:
+                continue
+            title = str(sess.get("title") or "新对话")
+            if sess.get("pinned"):
+                title = f"📌 {title}"
+            item = MasterListItem(sid, title, self._chat_container, compact_chips=True)
+            item.set_selected(sid == self._active_chat_session_id)
+            item.set_status("只读", "neutral")
+            item.clicked.connect(self._select_chat_session)
+            idx = max(0, self._chat_list_layout.count() - 1)
+            self._chat_list_layout.insertWidget(idx, item)
+            self._chat_items[sid] = item
+        prefix = "▾" if self.chat_scroll.isVisible() else "▸"
+        self.chat_section_toggle.setText(f"{prefix} 对话 ({len(self._chat_sessions)})")
+
+    def _create_chat_session(self) -> None:
+        """新建只读对话会话并切换到对话工作台。"""
+        if self._chat_client is None:
+            show_toast(self, "未连接后台服务，无法创建对话", kind="warning")
+            return
+        try:
+            created = self._chat_client.create_session(
+                title="新对话",
+                account_id=self.context.account_id,
+                account_label=self.context.account_scope(),
+                trade_env="demo" if self.context.account_demo else "live",
+            )
+        except Exception as exc:
+            show_toast(self, f"创建对话失败：{exc}", kind="error")
+            return
+        sid = str(created.get("session_id") or "")
+        self._chat_sessions.insert(0, created)
+        self._rebuild_chat_list()
+        if sid:
+            self._select_chat_session(sid)
+
+    def _select_chat_session(self, session_id: str) -> None:
+        """切换并加载指定对话会话。"""
+        self._active_chat_session_id = session_id
+        self._pending_chat_attachments = []
+        self.stream_item.set_selected(False)
+        for sid, item in self._chat_items.items():
+            item.set_selected(sid == session_id)
+        self.workspace_stack.setCurrentWidget(self.chat_view)
+        if self._chat_client is not None:
+            try:
+                detail = self._chat_client.get_session(session_id)
+                self.chat_view.load_session(detail)
+            except Exception as exc:
+                show_toast(self, f"读取会话失败：{exc}", kind="error")
+        if self._chat_ws is not None:
+            self._chat_ws.set_session(session_id)
+
+    def _rename_chat_session(self, session_id: str) -> None:
+        """重命名当前对话会话。"""
+        if not session_id or self._chat_client is None:
+            return
+        current = next(
+            (
+                str(s.get("title") or "")
+                for s in self._chat_sessions
+                if s.get("session_id") == session_id
+            ),
+            "",
+        )
+        new_title, ok = QInputDialog.getText(self, "重命名对话", "会话标题：", text=current)
+        if not ok or not new_title.strip():
+            return
+        try:
+            updated = self._chat_client.update_session(session_id, title=new_title.strip())
+            for idx, s in enumerate(self._chat_sessions):
+                if s.get("session_id") == session_id:
+                    self._chat_sessions[idx] = updated
+                    break
+            self._rebuild_chat_list()
+            self.chat_view.title_label.setText(new_title.strip())
+        except Exception as exc:
+            show_toast(self, f"重命名失败：{exc}", kind="error")
+
+    def _upload_chat_attachment(self, file_path: str) -> None:
+        """上传文档附件并关联到当前会话。"""
+        if not self._active_chat_session_id or self._chat_client is None:
+            return
+        try:
+            att = self._chat_client.upload_attachment(self._active_chat_session_id, file_path)
+            att_id = str(att.get("attachment_id") or "")
+            if att_id:
+                self._pending_chat_attachments.append(att_id)
+            detail = self._chat_client.get_session(self._active_chat_session_id)
+            atts = [
+                {"filename": str(a.get("filename") or "")}
+                for a in (detail.get("attachments") or [])
+                if isinstance(a, dict)
+            ]
+            self.chat_view.input_bar.set_attachments(atts)
+            show_toast(self, f"已上传并解析：{att.get('filename')}", kind="success")
+        except Exception as exc:
+            show_toast(self, f"附件上传失败：{exc}", kind="error")
+
+    def _send_chat_message(self, text: str) -> None:
+        """发送消息并进入流式生成状态。"""
+        if not self._active_chat_session_id or self._chat_client is None:
+            return
+        self.chat_view.append_message({"role": "user", "content": text})
+        self.chat_view.begin_streaming()
+        try:
+            res = self._chat_client.send_message(
+                self._active_chat_session_id,
+                text,
+                attachment_ids=list(self._pending_chat_attachments),
+            )
+            self._active_chat_run_id = str(res.get("run_id") or "")
+            self._pending_chat_attachments.clear()
+        except Exception as exc:
+            self.chat_view.handle_stream_event({"type": "error", "error": str(exc)})
+
+    def _cancel_chat_run(self) -> None:
+        """取消当前正在生成的对话轮次。"""
+        if self._active_chat_run_id and self._chat_client is not None:
+            with contextlib.suppress(Exception):
+                self._chat_client.cancel_run(self._active_chat_run_id)
+
+    def _on_chat_ws_event(self, payload: dict[str, Any]) -> None:
+        """接收 ``WS /ws/chat`` 事件并投递给当前对话视图。"""
+        if str(payload.get("session_id") or "") != self._active_chat_session_id:
+            return
+        self.chat_view.handle_stream_event(payload)
+        if payload.get("type") in {"message_done", "error"}:
+            self._active_chat_run_id = ""
+            self._refresh_chat_sessions()
+
     def _filter_sidebar(self, query: str) -> None:
-        """按关键字过滤左侧自动化任务项。"""
+        """按关键字过滤左侧自动化任务项与对话会话。"""
         needle = query.strip().lower()
         if not needle:
             self.stream_item.show()
+            for item in self._chat_items.values():
+                item.show()
             return
         self.stream_item.setVisible("自动研判分析流自动化".lower().find(needle) >= 0)
+        for sess in self._chat_sessions:
+            sid = str(sess.get("session_id") or "")
+            item = self._chat_items.get(sid)
+            if item is not None:
+                title = str(sess.get("title") or "").lower()
+                item.setVisible(needle in title)
 
     def _apply_pending_refresh(self) -> None:
         """应用后台暂存的最新执行结果并滚动到底部最新条。"""

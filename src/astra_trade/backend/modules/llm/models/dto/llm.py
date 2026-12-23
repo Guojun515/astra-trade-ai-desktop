@@ -43,6 +43,10 @@ class AIModelConfig:
     display_name: str = ""
     max_tokens: int = 4096
     temperature: Decimal = Decimal("0.2")
+    supports_tools: bool = True
+    supports_vision: bool = False
+    supports_stream: bool = True
+    context_window: int = 65536
     enabled: bool = True
     is_default: bool = False
     extra: dict[str, Any] = field(default_factory=dict)

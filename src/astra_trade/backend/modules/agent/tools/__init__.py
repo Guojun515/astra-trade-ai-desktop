@@ -7,10 +7,14 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from astra_trade.backend.modules.agent.tools.builtin import (
+        ChatToolDeps as ChatToolDeps,
+    )
+    from astra_trade.backend.modules.agent.tools.builtin import (
         build_tool_registry as build_tool_registry,
     )
 
 _EXPORT_MODULES: dict[str, str] = {
+    "ChatToolDeps": "astra_trade.backend.modules.agent.tools.builtin",
     "build_tool_registry": "astra_trade.backend.modules.agent.tools.builtin",
 }
 
@@ -24,5 +28,6 @@ def __getattr__(name: str) -> Any:
 
 
 __all__ = [
+    "ChatToolDeps",
     "build_tool_registry",
 ]

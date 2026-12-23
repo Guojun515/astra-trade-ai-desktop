@@ -9,12 +9,16 @@ from __future__ import annotations
 TASK_MARKET_ANALYSIS = "market_analysis"
 TASK_STRATEGY_DECISION = "strategy_decision"
 TASK_TOOL_CALL = "tool_call"
+TASK_CHAT = "chat"
+TASK_CHAT_AUX = "chat_aux"
 
 _BASE_TASKS: tuple[tuple[str, str], ...] = (
     (TASK_MARKET_ANALYSIS, "行情分析"),
     # 持仓监控复用同一次决策步骤，不需要单独的任务绑定。
     (TASK_STRATEGY_DECISION, "策略决策与持仓监控"),
     (TASK_TOOL_CALL, "工具调用 (MCP)"),
+    (TASK_CHAT, "对话助手"),
+    (TASK_CHAT_AUX, "对话辅助（摘要/标题）"),
 )
 
 _TASK_REGISTRY: dict[str, str] = dict(_BASE_TASKS)
@@ -57,6 +61,8 @@ __all__ = [
     "AI_TASKS",
     "AI_TASK_CODES",
     "AI_TASK_LABELS",
+    "TASK_CHAT",
+    "TASK_CHAT_AUX",
     "TASK_MARKET_ANALYSIS",
     "TASK_STRATEGY_DECISION",
     "TASK_TOOL_CALL",

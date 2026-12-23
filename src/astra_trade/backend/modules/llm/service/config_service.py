@@ -66,6 +66,10 @@ async def save_ai_model(body: Mapping[str, Any]) -> dict[str, Any]:
         max_tokens=int(body.get("max_tokens") or 2048),
         # temperature=0 是合法值，不能用 ``or`` 兼底成 0.2。
         temperature=(0.2 if body.get("temperature") is None else float(body["temperature"])),
+        supports_tools=bool(body.get("supports_tools", True)),
+        supports_vision=bool(body.get("supports_vision", False)),
+        supports_stream=bool(body.get("supports_stream", True)),
+        context_window=int(body.get("context_window") or 65536),
         extra=body.get("extra") if isinstance(body.get("extra"), dict) else {},
         enabled=bool(body.get("enabled", True)),
         is_default=bool(body.get("is_default", False)),
