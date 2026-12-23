@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSplitter,
     QStackedWidget,
     QVBoxLayout,
@@ -366,6 +367,8 @@ class _ChatSessionItem(QFrame):
         top.setSpacing(6)
         self.title_label = QLabel("", self)
         self.title_label.setObjectName("ChatSessionTitle")
+        self.title_label.setMinimumWidth(0)
+        self.title_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.title_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.mode_badge = QLabel("询问", self)
         self.mode_badge.setObjectName("ChatSessionModePill")
@@ -381,8 +384,9 @@ class _ChatSessionItem(QFrame):
 
     def bind(self, title: str, mode_text: str, mode_tone: str, ts_text: str, on_click: Any) -> None:
         """填充对话标题、权限模式标签、时间戳与点击回调。"""
-        self.title_label.setText(title)
+        self._raw_title = title
         self.title_label.setToolTip(title)
+        self._elide_title()
         self.mode_badge.setText(mode_text)
         self.mode_badge.setProperty("tone", mode_tone)
         style = self.mode_badge.style()
@@ -392,6 +396,19 @@ class _ChatSessionItem(QFrame):
         self.time_label.setText(ts_text)
         self.time_label.setVisible(bool(ts_text))
         self._callback = on_click
+
+    def _elide_title(self) -> None:
+        raw = getattr(self, "_raw_title", "")
+        avail = max(40, self.title_label.width())
+        if self.title_label.width() <= 0:
+            self.title_label.setText(raw)
+            return
+        fm = self.title_label.fontMetrics()
+        self.title_label.setText(fm.elidedText(raw, Qt.TextElideMode.ElideRight, avail))
+
+    def resizeEvent(self, event: Any) -> None:
+        super().resizeEvent(event)
+        self._elide_title()
 
     def set_selected(self, selected: bool) -> None:
         """切换选中态（浅蓝底 + 左侧 3px 蓝色高亮条）。"""

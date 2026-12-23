@@ -593,12 +593,13 @@ class TableCard(QFrame):
 
 
 class FileCard(QFrame):
-    """导出产物或附件文件卡片，支持直接打开文件或所在目录。"""
+    """导出产物或附件文件卡片，支持直接打开、下载（另存为）或定位所在目录。"""
 
     def __init__(self, meta: dict[str, Any], parent: QWidget | None = None) -> None:
         """创建文件卡片。"""
         super().__init__(parent)
         self.setObjectName("SubCard")
+        self.setMinimumWidth(0)
         self._file_path = str(meta.get("file_path") or "")
 
         row = QHBoxLayout(self)
@@ -612,6 +613,8 @@ class FileCard(QFrame):
         fmt = str(meta.get("format") or "").upper()
         name_lbl = QLabel(f"{title} [{fmt}]" if fmt else title, self)
         name_lbl.setObjectName("CardTitle")
+        name_lbl.setMinimumWidth(0)
+        name_lbl.setWordWrap(True)
         info.addWidget(name_lbl)
 
         details: list[str] = []
@@ -624,6 +627,10 @@ class FileCard(QFrame):
             details.append("已脱敏")
         sub_lbl = QLabel(" · ".join(details) if details else self._file_path, self)
         sub_lbl.setObjectName("Muted")
+        sub_lbl.setMinimumWidth(0)
+        sub_lbl.setWordWrap(True)
+        if self._file_path:
+            sub_lbl.setToolTip(self._file_path)
         info.addWidget(sub_lbl)
         row.addLayout(info, 1)
 
@@ -631,16 +638,47 @@ class FileCard(QFrame):
             open_btn = QPushButton("打开", self)
             open_btn.setCursor(Qt.CursorShape.PointingHandCursor)
             open_btn.clicked.connect(self._open_file)
+            download_btn = QPushButton("下载", self)
+            download_btn.setObjectName("Ghost")
+            download_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            download_btn.clicked.connect(self._download_file)
             folder_btn = QPushButton("目录", self)
             folder_btn.setObjectName("Ghost")
             folder_btn.setCursor(Qt.CursorShape.PointingHandCursor)
             folder_btn.clicked.connect(self._open_folder)
             row.addWidget(open_btn)
+            row.addWidget(download_btn)
             row.addWidget(folder_btn)
 
     def _open_file(self) -> None:
-        if self._file_path and Path(self._file_path).exists():
-            QDesktopServices.openUrl(QUrl.fromLocalFile(self._file_path))
+        from PySide6.QtWidgets import QMessageBox
+
+        src = Path(self._file_path)
+        if src.exists():
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(src)))
+        else:
+            QMessageBox.warning(self, "文件不存在", f"未找到文件：{self._file_path}")
+
+    def _download_file(self) -> None:
+        import shutil
+
+        from PySide6.QtWidgets import QFileDialog, QMessageBox
+
+        src = Path(self._file_path)
+        if not src.exists():
+            QMessageBox.warning(self, "文件不存在", f"未找到文件：{self._file_path}")
+            return
+        ext = src.suffix.lower()
+        filt = (
+            f"{ext.lstrip('.').upper()} 文件 (*{ext});;所有文件 (*.*)" if ext else "所有文件 (*.*)"
+        )
+        dest, _ = QFileDialog.getSaveFileName(self, "另存为", src.name, filt)
+        if not dest:
+            return
+        try:
+            shutil.copy2(src, dest)
+        except OSError as exc:
+            QMessageBox.warning(self, "保存失败", f"复制文件失败：{exc}")
 
     def _open_folder(self) -> None:
         parent = Path(self._file_path).parent

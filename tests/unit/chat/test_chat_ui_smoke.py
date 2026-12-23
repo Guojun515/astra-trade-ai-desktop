@@ -477,6 +477,39 @@ def test_user_bubble_auto_expands_up_to_full_width() -> None:
     assert long_b.surface.width() > 680
 
 
+def test_long_unbroken_text_never_clips_chat_viewport() -> None:
+    """超长无空格路径或长文本绝不能撑宽消息容器导致右侧气泡被裁剪。"""
+    app = _ensure_app()
+    view = ChatView()
+    view.resize(760, 560)
+    user_b = view.append_message({"role": "user", "content": "生成完整报告与字段清单对比表"})
+    unbroken_path = r"E:\Workspace\Python\astra-trade-ai-desktop\data\chat\exports\\" + "a" * 160
+    view.begin_streaming()
+    view.handle_stream_event({"type": "reasoning", "text": "r" * 200})
+    view.handle_stream_event({"type": "delta", "text": unbroken_path})
+    view._flush_streaming()
+    view.show()
+    app.processEvents()
+    app.processEvents()
+
+    vp = view.scroll.viewport()
+    assert vp is not None
+    assert view._messages_host.width() <= vp.width()
+    assert user_b.surface.geometry().right() <= user_b.width()
+
+    # FileCard 提供 打开 / 下载 / 目录 按钮
+    fc = FileCard(
+        {
+            "title": "风控与Agent对比报告",
+            "format": "md",
+            "size_bytes": 13566,
+            "file_path": r"E:\tmp\rpt_demo.md",
+        }
+    )
+    btn_texts = [b.text() for b in fc.findChildren(QPushButton)]
+    assert btn_texts == ["打开", "下载", "目录"]
+
+
 def test_chat_input_history_recall_and_slash_skill_picker() -> None:
     """验证 ↑/↓ 历史输入回填（含草稿恢复）与 / 自动补全激活 Skill。"""
     from PySide6.QtTest import QTest

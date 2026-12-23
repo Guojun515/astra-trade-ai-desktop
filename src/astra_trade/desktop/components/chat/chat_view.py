@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -18,6 +18,14 @@ from PySide6.QtWidgets import (
 
 from astra_trade.desktop.components.chat.chat_input import ChatInput
 from astra_trade.desktop.components.chat.message_bubble import MessageBubble
+
+
+class _MessagesHost(QWidget):
+    """锁定横向最小提示宽度为 0，杜绝超长无空格文本撑宽滚动区导致右侧内容被裁剪。"""
+
+    def minimumSizeHint(self) -> QSize:
+        hint = super().minimumSizeHint()
+        return QSize(0, hint.height())
 
 
 class ChatView(QWidget):
@@ -109,7 +117,7 @@ class ChatView(QWidget):
         self.scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
 
-        self._messages_host = QWidget(self.scroll)
+        self._messages_host = _MessagesHost(self.scroll)
         self._messages_host.setSizePolicy(
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
         )
@@ -119,6 +127,9 @@ class ChatView(QWidget):
         self._messages_layout.addStretch(1)
         self.scroll.setObjectName("ChatMessagesScroll")
         self.scroll.setWidget(self._messages_host)
+        vp = self.scroll.viewport()
+        if vp is not None:
+            vp.installEventFilter(self)
         vbar = self.scroll.verticalScrollBar()
         if vbar is not None:
             vbar.valueChanged.connect(self._on_scroll_value_changed)
@@ -139,6 +150,25 @@ class ChatView(QWidget):
         # 保持直连引用，方便外部与测试访问
         self.mode_combo = self.input_bar.mode_combo
         self.model_combo = self.input_bar.model_combo
+
+    def _sync_messages_host_width(self) -> None:
+        """强制消息容器宽度贴合可视视口，避免超长路径/代码行撑宽后右侧被隐藏。"""
+        vp = self.scroll.viewport()
+        if vp is None:
+            return
+        vp_w = vp.width()
+        if vp_w > 0 and self._messages_host.maximumWidth() != vp_w:
+            self._messages_host.setMaximumWidth(vp_w)
+            self._messages_host.setMinimumWidth(0)
+        hbar = self.scroll.horizontalScrollBar()
+        if hbar is not None and hbar.value() != 0:
+            hbar.setValue(0)
+
+    def eventFilter(self, watched: Any, event: QEvent) -> bool:
+        """监听滚动视口尺寸变化，实时锁定消息容器宽度。"""
+        if watched is self.scroll.viewport() and event.type() == QEvent.Type.Resize:
+            self._sync_messages_host_width()
+        return super().eventFilter(watched, event)
 
     def load_session(self, detail: dict[str, Any]) -> None:
         """载入并渲染完整会话详情。"""

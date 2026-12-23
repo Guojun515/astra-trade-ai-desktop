@@ -307,8 +307,12 @@ class ReadonlyChatGraph:
                 "error": error_text,
             }
             records.append(rec)
-            # 文件导出成功时自动附加文件卡片，供 UI 直接展示打开/定位按钮。
-            if name == "export_table" and status == "ok" and result.get("file_path"):
+            # 导出文件成功时自动附加文件卡片，供 UI 直接打开、下载或定位目录。
+            if (
+                name in {"export_table", "export_report"}
+                and status == "ok"
+                and result.get("file_path")
+            ):
                 cards.append({"type": "file", **result})
             elif (
                 status == "ok"

@@ -85,6 +85,7 @@ class MessageBubble(QWidget):
         self._last_trace_visible: bool | None = None
         self._last_reasoning_visible: bool | None = None
 
+        self.setMinimumWidth(0)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         outer = QHBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -182,6 +183,7 @@ class MessageBubble(QWidget):
         # ---------------- AI 回复：左对齐全宽布局 ----------------
         self.surface = QFrame(self)
         self.surface.setObjectName("ChatAssistantBubble")
+        self.surface.setMinimumWidth(0)
         self.surface.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         outer.addWidget(self.surface, 1)
 
@@ -215,6 +217,7 @@ class MessageBubble(QWidget):
         # 折叠式「思考与工具调用」独立面板
         self.trace_card = QFrame(self.surface)
         self.trace_card.setObjectName("ChatTraceCard")
+        self.trace_card.setMinimumWidth(0)
         trace_layout = QVBoxLayout(self.trace_card)
         trace_layout.setContentsMargins(12, 8, 12, 10)
         trace_layout.setSpacing(8)
@@ -244,11 +247,13 @@ class MessageBubble(QWidget):
 
         self.reasoning_block = QFrame(self._trace_body)
         self.reasoning_block.setObjectName("ChatReasoningBlock")
+        self.reasoning_block.setMinimumWidth(0)
         rb_layout = QVBoxLayout(self.reasoning_block)
         rb_layout.setContentsMargins(10, 6, 6, 6)
         rb_layout.setSpacing(0)
         self._reasoning_scroll = QScrollArea(self.reasoning_block)
         self._reasoning_scroll.setObjectName("ChatReasoningScroll")
+        self._reasoning_scroll.setMinimumWidth(0)
         self._reasoning_scroll.setWidgetResizable(True)
         self._reasoning_scroll.setFrameShape(QFrame.Shape.NoFrame)
         self._reasoning_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -258,6 +263,7 @@ class MessageBubble(QWidget):
             vp.setAutoFillBackground(False)
         self.reasoning_label = QLabel(reasoning, self._reasoning_scroll)
         self.reasoning_label.setObjectName("ChatReasoningText")
+        self.reasoning_label.setMinimumWidth(0)
         self.reasoning_label.setWordWrap(True)
         self.reasoning_label.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
         self.reasoning_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -280,6 +286,8 @@ class MessageBubble(QWidget):
         # 正文与结构化报告/卡片容器
         self.body_label = QLabel(self.surface)
         self.body_label.setObjectName("ChatBody")
+        self.body_label.setMinimumWidth(0)
+        self.body_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.body_label.setWordWrap(True)
         self.body_label.setTextInteractionFlags(
             Qt.TextInteractionFlag.TextSelectableByMouse
