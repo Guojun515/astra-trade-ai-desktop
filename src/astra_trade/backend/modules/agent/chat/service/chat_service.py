@@ -9,12 +9,14 @@ import json
 import shutil
 from collections.abc import Awaitable, Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import structlog
 
 from astra_trade.backend.infra.db import get_sessionmaker
+from astra_trade.backend.modules.agent.chat.common import L4_BLOCKED_SETTING_KEYS
 from astra_trade.backend.modules.agent.chat.common.docs import (
     IMAGE_EXTENSIONS,
     IMAGE_MIME_TYPES,
@@ -34,6 +36,7 @@ from astra_trade.backend.modules.agent.chat.engine import (
     build_param_glossary,
     build_system_prompt,
     compact_history_locally,
+    format_memories_prompt,
     list_slash_commands,
     should_compact,
 )
@@ -54,8 +57,13 @@ from astra_trade.backend.modules.agent.models.dto import (
     ChatSessionRecord,
 )
 from astra_trade.backend.modules.agent.prompts import PromptComposer, PromptService
-from astra_trade.backend.modules.agent.repository import AgentRepository, ChatRepository
+from astra_trade.backend.modules.agent.repository import (
+    AgentRepository,
+    ChatRepository,
+    SignalRepository,
+)
 from astra_trade.backend.modules.agent.tools import ChatToolDeps, build_tool_registry
+from astra_trade.backend.modules.agent.tools.common import ToolDefinition, ToolError, ToolRegistry
 from astra_trade.backend.modules.agent.tools.service import ToolService
 from astra_trade.backend.modules.llm.adapters import (
     ChatLlmClient,
@@ -70,7 +78,9 @@ from astra_trade.backend.modules.llm.service import (
 )
 from astra_trade.backend.modules.system.service import (
     list_setting_registry,
+    record_config_change,
     system_config_repository,
+    validate_and_classify_setting,
 )
 from astra_trade.common.config import Settings, get_settings
 from astra_trade.common.domain.ai_tasks import TASK_CHAT
@@ -203,6 +213,7 @@ class ChatRuntime:
         self.budget_guard = ChatRateAndBudgetGuard(self.limits)
         self.action_manager = ChatActionManager(guard=self.budget_guard)
         self.tool_overrides: dict[str, str] = {}
+        self._memories: list[dict[str, Any]] = []
 
     def attach_services(
         self,
@@ -219,6 +230,7 @@ class ChatRuntime:
         for d in (self.attachments_dir, self.datasets_dir, self.exports_dir):
             d.mkdir(parents=True, exist_ok=True)
         await self._load_persisted_chat_settings()
+        await self._load_persisted_chat_memories()
         if self._checkpointer is not None:
             return
         try:
@@ -426,9 +438,265 @@ class ChatRuntime:
         )
         return data
 
+    # ---------- 用户长期记忆（偏好/输出格式/交易习惯） ----------
+
+    _DEFAULT_MEMORIES: tuple[dict[str, Any], ...] = (
+        {
+            "memory_id": "mem_default_field_format",
+            "category": "output_format",
+            "content": "系统字段输出格式：标题（字段）",
+            "scope": "global",
+            "account_id": 0,
+            "enabled": True,
+        },
+    )
+
+    async def _load_persisted_chat_memories(self) -> None:
+        """从 ``sys_config`` 恢复上次保存的长期记忆；首次初始化时写入默认词条。"""
+        try:
+            raw = await self._sys_config.get("chat.memories")
+        except Exception as exc:
+            logger.warning("chat.memories_load_failed", error=str(exc))
+            return
+        if raw is None:
+            now_ms = utc_now_ms()
+            self._memories = [
+                {**item, "created_at_ms": now_ms, "updated_at_ms": now_ms}
+                for item in self._DEFAULT_MEMORIES
+            ]
+            try:
+                await self._persist_chat_memories()
+            except Exception as exc:
+                logger.warning("chat.memories_seed_failed", error=str(exc))
+            return
+        if not raw:
+            self._memories = []
+            return
+        try:
+            data = json.loads(raw)
+        except Exception:
+            logger.warning("chat.memories_invalid_json")
+            return
+        if isinstance(data, list):
+            self._memories = [dict(item) for item in data if isinstance(item, Mapping)]
+
+    async def _persist_chat_memories(self) -> None:
+        await self._sys_config.set(
+            "chat.memories",
+            json.dumps(self._memories, ensure_ascii=False),
+            description="对话用户长期记忆（偏好、输出格式与交易习惯）",
+        )
+
+    def list_memories(self) -> list[dict[str, Any]]:
+        """列出全部长期记忆（最新更新在前）。"""
+        return sorted(
+            (dict(item) for item in self._memories),
+            key=lambda x: int(x.get("updated_at_ms") or x.get("created_at_ms") or 0),
+            reverse=True,
+        )
+
+    async def create_memory(self, body: Mapping[str, Any]) -> dict[str, Any]:
+        """新增一条长期记忆并持久化。"""
+        content = str(body.get("content") or "").strip()
+        if not content:
+            raise ValueError("记忆内容不能为空")
+        category = str(body.get("category") or "preference").strip() or "preference"
+        scope = "account" if str(body.get("scope") or "global").strip() == "account" else "global"
+        account_id = int(body.get("account_id") or 0) if scope == "account" else 0
+        now_ms = utc_now_ms()
+        record: dict[str, Any] = {
+            "memory_id": new_id("mem"),
+            "category": category,
+            "content": content,
+            "scope": scope,
+            "account_id": account_id,
+            "enabled": bool(body.get("enabled", True)),
+            "created_at_ms": now_ms,
+            "updated_at_ms": now_ms,
+        }
+        self._memories.append(record)
+        await self._persist_chat_memories()
+        return dict(record)
+
+    async def update_memory(self, memory_id: str, body: Mapping[str, Any]) -> dict[str, Any]:
+        """更新指定长期记忆并持久化。"""
+        target = next((m for m in self._memories if m.get("memory_id") == memory_id), None)
+        if target is None:
+            raise KeyError(f"记忆不存在: {memory_id}")
+        if "content" in body:
+            content = str(body.get("content") or "").strip()
+            if not content:
+                raise ValueError("记忆内容不能为空")
+            target["content"] = content
+        if "category" in body:
+            target["category"] = str(body.get("category") or "preference").strip() or "preference"
+        if "scope" in body:
+            scope = (
+                "account" if str(body.get("scope") or "global").strip() == "account" else "global"
+            )
+            target["scope"] = scope
+            if scope == "global":
+                target["account_id"] = 0
+        if "account_id" in body and target.get("scope") == "account":
+            target["account_id"] = int(body.get("account_id") or 0)
+        if "enabled" in body:
+            target["enabled"] = bool(body.get("enabled"))
+        target["updated_at_ms"] = utc_now_ms()
+        await self._persist_chat_memories()
+        return dict(target)
+
+    async def delete_memory(self, memory_id: str) -> bool:
+        """删除指定长期记忆并持久化。"""
+        before = len(self._memories)
+        self._memories = [m for m in self._memories if m.get("memory_id") != memory_id]
+        if len(self._memories) == before:
+            return False
+        await self._persist_chat_memories()
+        return True
+
     def list_commands(self) -> list[dict[str, str]]:
         """返回内置斜杠快捷指令列表。"""
         return list_slash_commands()
+
+    async def _apply_setting_change(
+        self,
+        config_key: str,
+        new_value: Any,
+        *,
+        reason: str = "",
+        actor: str = "agent_chat",
+        exchange_id: int = 0,
+        account_id: int = 0,
+    ) -> dict[str, Any]:
+        """校验并真实写入 ``risk.*`` / ``agent.*`` / ``setup.*`` / ``chat.*`` 配置项（硬禁 L4 项）。"""
+        key = (config_key or "").strip()
+        if key in L4_BLOCKED_SETTING_KEYS or key in {"risk.max_leverage", "risk.global_stop"}:
+            raise ValueError(f"安全底线禁止修改配置项: {key}")
+        provider = self._trading_service_provider
+        trading_service = provider() if callable(provider) else provider
+        old_value: Any = None
+        saved_value: Any = new_value
+
+        if key.startswith("risk."):
+            field_name = key[len("risk.") :]
+            if trading_service is None or not hasattr(trading_service, "update_risk_config"):
+                raise ValueError("交易服务未挂载风控配置更新能力")
+            current = await trading_service.get_risk_config()
+            old_value = current.get(field_name)
+            updated = await trading_service.update_risk_config(
+                {field_name: new_value}, updated_by=actor
+            )
+            saved_value = updated.get(field_name, new_value)
+        elif key.startswith("agent."):
+            field_name = key[len("agent.") :]
+            cfg_svc = AgentConfigService(self._session_factory)
+            cfg = await cfg_svc.get()
+            if not hasattr(cfg, field_name):
+                raise ValueError(f"不支持的 Agent 配置项: {key}")
+            old_value = getattr(cfg, field_name)
+            coerced: Any = new_value
+            if field_name == "enabled":
+                coerced = bool(new_value)
+            elif field_name == "max_tool_calls":
+                coerced = max(1, int(new_value))
+            elif field_name == "interval_seconds":
+                from decimal import Decimal
+
+                coerced = Decimal(str(new_value))
+            elif field_name == "symbols":
+                coerced = tuple(str(s).strip().upper() for s in (new_value or []) if str(s).strip())
+            updated_cfg = await cfg_svc.save(replace(cfg, **{field_name: coerced}))
+            saved_value = getattr(updated_cfg, field_name)
+            if isinstance(saved_value, tuple):
+                saved_value = list(saved_value)
+        elif key.startswith("setup."):
+            field_name = key[len("setup.") :]
+            sig_repo = SignalRepository(self._session_factory)
+            cur_setup = await sig_repo.get_setup_config(
+                exchange_id=exchange_id, account_id=account_id
+            )
+            if field_name not in cur_setup:
+                raise ValueError(f"不支持的机会引擎配置项: {key}")
+            old_value = cur_setup.get(field_name)
+            updated_setup = await sig_repo.update_setup_config(
+                {field_name: new_value},
+                exchange_id=exchange_id,
+                account_id=account_id,
+            )
+            saved_value = updated_setup.get(field_name, new_value)
+        elif key.startswith("chat."):
+            field_name = key[len("chat.") :]
+            cur_chat = self.get_chat_settings()
+            old_value = cur_chat.get(field_name)
+            updated_chat = await self.save_chat_settings({field_name: new_value})
+            saved_value = updated_chat.get(field_name, new_value)
+        else:
+            raise ValueError(f"暂不支持通过对话修改配置项: {key}")
+
+        try:
+            await record_config_change(
+                key,
+                old_value,
+                saved_value,
+                reason=reason or "对话模式调整配置",
+                changed_by=actor,
+            )
+        except Exception:
+            logger.debug("chat.config_change_audit_skipped", config_key=key)
+        return {
+            "status": "applied",
+            "config_key": key,
+            "old_value": old_value,
+            "new_value": saved_value,
+        }
+
+    async def _execute_confirmed_action(
+        self,
+        _action_id: str,
+        payload: Mapping[str, Any],
+        *,
+        action_type: str,
+        account_id: int,
+    ) -> dict[str, Any]:
+        """人工点击确认后真实执行配置修改或策略写操作。"""
+        if action_type == "propose_setting_change":
+            return await self._apply_setting_change(
+                str(payload.get("config_key") or ""),
+                payload.get("new_value"),
+                reason=str(payload.get("reason") or ""),
+                actor="chat_confirmed",
+                exchange_id=int(payload.get("exchange_id") or 0),
+                account_id=account_id,
+            )
+        provider = self._trading_service_provider
+        trading_service = provider() if callable(provider) else provider
+        if trading_service is None:
+            raise ActionStateError("交易服务不可用，无法执行策略操作")
+        tool_name = str(payload.get("_tool_name") or "")
+        tool_args = (
+            dict(payload.get("args") or {})
+            if isinstance(payload.get("args"), Mapping)
+            else dict(payload)
+        )
+        if action_type == "propose_strategy" or tool_name == "create_strategy":
+            return dict(await trading_service.create_strategy(tool_args))
+        if action_type == "propose_close_position" or tool_name == "close_position":
+            return dict(await trading_service.close_position(tool_args))
+        if tool_name == "update_strategy":
+            return dict(await trading_service.update_strategy(tool_args))
+        if tool_name == "edit_strategy":
+            return dict(await trading_service.edit_strategy(tool_args))
+        if tool_name == "stop_strategy":
+            return dict(
+                await trading_service.stop_strategy(
+                    str(tool_args.get("strategy_id") or ""),
+                    reason=str(tool_args.get("reason") or "chat_confirmed_stop"),
+                    exit_kind="chat_confirmed_stop",
+                )
+            )
+        if tool_name == "execute_trade":
+            return dict(await trading_service.execute_trade(tool_args))
+        raise ActionStateError(f"暂不支持执行的提案类型: {action_type} ({tool_name})")
 
     async def confirm_action(
         self,
@@ -442,9 +710,16 @@ class ChatRuntime:
         current_account_id = int(body.get("account_id") or 0)
         current_trade_env = "live" if str(body.get("trade_env") or "demo") == "live" else "demo"
         expected_phrase = str(body.get("expected_live_phrase") or "")
+        existing = self.action_manager.get(action_id)
+        action_type = existing.action_type if existing is not None else ""
 
-        async def _noop_exec(act_id: str, payload: Mapping[str, Any]) -> dict[str, Any]:
-            return {"action_id": act_id, "applied": True, "payload": dict(payload)}
+        async def _real_exec(act_id: str, payload: Mapping[str, Any]) -> dict[str, Any]:
+            return await self._execute_confirmed_action(
+                act_id,
+                payload,
+                action_type=action_type,
+                account_id=current_account_id,
+            )
 
         try:
             done = await self.action_manager.confirm_and_execute(
@@ -455,7 +730,7 @@ class ChatRuntime:
                 expected_live_phrase=expected_phrase,
                 confirm_phrase=confirm_phrase,
                 allow_for_session=allow_for_session,
-                executor=_noop_exec,
+                executor=_real_exec,
             )
             return done.to_dict()
         except ActionStateError as exc:
@@ -595,7 +870,15 @@ class ChatRuntime:
             raise RuntimeError(f"模型所属供应商不存在: {model.provider_id}")
         return model, self._client_factory(provider, model)
 
-    def _build_tool_service(self, session_id: str) -> ToolService:
+    def _build_tool_service(
+        self,
+        session_id: str,
+        *,
+        permission_mode: str = "read_only",
+        account_id: int = 0,
+        exchange_id: int = 0,
+        trade_env: str = "demo",
+    ) -> ToolService:
         provider = self._trading_service_provider
         trading_service = provider() if callable(provider) else provider
 
@@ -674,11 +957,58 @@ class ChatRuntime:
             executions = await agent_repo.list_executions(limit=min(30, limit))
             return {"decisions": decisions, "recent_executions": executions}
 
+        async def _list_signals(
+            sym: str,
+            status: str,
+            setup_type: str,
+            include_outcomes: bool,
+            limit: int,
+            since_ms: int,
+        ) -> dict[str, Any]:
+            sig_repo = SignalRepository(self._session_factory)
+            signals = await sig_repo.list_signals(
+                symbol=sym or None,
+                status=status or None,
+                setup_type=setup_type or None,
+                exchange_id=exchange_id or None,
+                account_id=account_id or None,
+                since_ms=since_ms or None,
+                limit=limit,
+            )
+            by_status: dict[str, int] = {}
+            by_setup: dict[str, int] = {}
+            items: list[dict[str, Any]] = []
+            for sig in signals:
+                st = str(sig.get("status") or "unknown")
+                by_status[st] = by_status.get(st, 0) + 1
+                stp = str(sig.get("setup_type") or "unknown")
+                by_setup[stp] = by_setup.get(stp, 0) + 1
+                entry = dict(sig)
+                if include_outcomes:
+                    sid = str(sig.get("signal_id") or "")
+                    entry["outcomes"] = await sig_repo.list_outcomes(sid) if sid else []
+                items.append(entry)
+            return {
+                "summary": {
+                    "count": len(items),
+                    "by_status": by_status,
+                    "by_setup_type": by_setup,
+                },
+                "items": items,
+            }
+
         async def _get_agent_config_safe() -> dict[str, Any]:
             cfg_svc = AgentConfigService(self._session_factory)
             cfg = await cfg_svc.get()
             models = await self._models.list()
             bindings = {b.task: b.model_id for b in await self._bindings.list()}
+            setup_cfg: dict[str, Any] = {}
+            try:
+                setup_cfg = await SignalRepository(self._session_factory).get_setup_config(
+                    exchange_id=exchange_id, account_id=account_id
+                )
+            except Exception as exc:
+                logger.debug("chat.setup_config_read_skipped", error=str(exc))
             return {
                 "agent_config": {
                     "enabled": bool(cfg.enabled),
@@ -687,6 +1017,7 @@ class ChatRuntime:
                     "trade_mode": str(cfg.trade_mode),
                     "max_tool_calls": int(cfg.max_tool_calls),
                 },
+                "setup_config": setup_cfg,
                 "task_bindings": bindings,
                 "models": [
                     {
@@ -707,6 +1038,76 @@ class ChatRuntime:
                 "chat_settings": self.get_chat_settings(),
             }
 
+        async def _update_setting(config_key: str, new_value: Any, reason: str) -> dict[str, Any]:
+            key = config_key.strip()
+            if key in L4_BLOCKED_SETTING_KEYS or key in {"risk.max_leverage", "risk.global_stop"}:
+                raise ToolError(f"安全底线禁止修改配置项: {key}")
+            old_value: Any = None
+            if key.startswith("risk.") and trading_service is not None:
+                cur_r = await trading_service.get_risk_config()
+                old_value = cur_r.get(key[len("risk.") :])
+            elif key.startswith("agent."):
+                cfg_cur = await AgentConfigService(self._session_factory).get()
+                old_value = getattr(cfg_cur, key[len("agent.") :], None)
+            elif key.startswith("setup."):
+                cur_setup = await SignalRepository(self._session_factory).get_setup_config(
+                    exchange_id=exchange_id, account_id=account_id
+                )
+                old_value = cur_setup.get(key[len("setup.") :])
+            elif key.startswith("chat."):
+                old_value = self.get_chat_settings().get(key[len("chat.") :])
+            # 校验参数边界与风险等级
+            risk_level = "L2"
+            diff_dir = "tighten"
+            try:
+                cls_res = validate_and_classify_setting(key, old_value, new_value)
+                risk_level = str(cls_res.get("risk_level") or "L2")
+                if risk_level == "L4":
+                    raise ToolError(f"L4 安全底线禁止修改配置项: {key}")
+                diff_dir = str(
+                    cls_res.get("diff_direction") or ("loosen" if risk_level == "L3" else "tighten")
+                )
+            except ValueError as exc:
+                raise ToolError(str(exc)) from exc
+            except KeyError:
+                pass
+            if permission_mode == "ask":
+                rec = self.action_manager.propose(
+                    session_id=session_id,
+                    action_type="propose_setting_change",
+                    risk_level=risk_level if risk_level in {"L1", "L2", "L3"} else "L2",  # type: ignore[arg-type]
+                    payload={
+                        "config_key": key,
+                        "old_value": old_value,
+                        "new_value": new_value,
+                        "reason": reason,
+                        "exchange_id": exchange_id,
+                    },
+                    preview={
+                        "config_key": key,
+                        "old_value": old_value,
+                        "new_value": new_value,
+                        "diff_direction": diff_dir,
+                    },
+                    exchange_id=exchange_id,
+                    account_id=account_id,
+                    trade_env=trade_env,
+                    reason=reason or f"修改 {key}",
+                )
+                return {
+                    "status": "pending_confirm",
+                    "action_card": rec.to_dict(),
+                    "message": "已生成确认卡片，请点击确认后生效",
+                }
+            return await self._apply_setting_change(
+                key,
+                new_value,
+                reason=reason,
+                actor="agent_chat_auto",
+                exchange_id=exchange_id,
+                account_id=account_id,
+            )
+
         deps = ChatToolDeps(
             exports_dir=self.exports_dir,
             datasets_dir=self.datasets_dir,
@@ -720,7 +1121,9 @@ class ChatRuntime:
             list_fills=_list_fills,
             get_strategy_history=_get_strategy_history,
             list_agent_decisions=_list_agent_decisions,
+            list_signals=_list_signals,
             get_agent_config_safe=_get_agent_config_safe,
+            update_setting=_update_setting if permission_mode in {"ask", "auto"} else None,
             mask_amounts_provider=lambda: bool(self.limits.privacy_mask_amounts),
         )
         registry = build_tool_registry(
@@ -728,6 +1131,57 @@ class ChatRuntime:
             intel_runtime=self._intel_runtime,
             chat_tool_deps=deps,
         )
+        if permission_mode == "ask" or (permission_mode == "auto" and trade_env == "live"):
+            wrapped = ToolRegistry()
+            action_map = {
+                "create_strategy": "propose_strategy",
+                "close_position": "propose_close_position",
+                "update_strategy": "propose_strategy_change",
+                "edit_strategy": "propose_strategy_change",
+                "stop_strategy": "propose_strategy_change",
+                "execute_trade": "propose_strategy",
+            }
+            for tool in registry.definitions():
+                if not tool.write or tool.name == "update_setting":
+                    wrapped.register(tool)
+                    continue
+                act_type = action_map.get(tool.name, "propose_strategy_change")
+
+                def _make_proposal_handler(
+                    tname: str,
+                    atype: str,
+                ) -> Callable[[Mapping[str, Any]], Awaitable[dict[str, Any]]]:
+                    async def _propose(args: Mapping[str, Any]) -> dict[str, Any]:
+                        rec = self.action_manager.propose(
+                            session_id=session_id,
+                            action_type=atype,
+                            risk_level="L3",
+                            payload={"_tool_name": tname, "args": dict(args)},
+                            preview={"tool_name": tname, **dict(args)},
+                            exchange_id=exchange_id,
+                            account_id=account_id,
+                            trade_env=trade_env,
+                            reason=str(args.get("reason") or f"执行 {tname}"),
+                        )
+                        return {
+                            "status": "pending_confirm",
+                            "action_card": rec.to_dict(),
+                            "message": f"已生成 {tname} 确认卡片，请点击确认后生效",
+                        }
+
+                    return _propose
+
+                wrapped.register(
+                    ToolDefinition(
+                        tool.name,
+                        f"{tool.description}（当前需人工确认，调用后将生成确认卡片）",
+                        _make_proposal_handler(tool.name, act_type),
+                        write=True,
+                        enabled_for=tool.enabled_for,
+                        schema=tool.schema,
+                    )
+                )
+            return ToolService(wrapped)
         return ToolService(registry)
 
     def _compose_base_prompt(self) -> str:
@@ -971,13 +1425,16 @@ class ChatRuntime:
             attachments = await self._repo.list_attachments(session_id)
             skills_prompt = await self._compose_active_skills_prompt(active_skills)
             param_glossary = build_param_glossary(list_setting_registry())
+            memories_prompt = format_memories_prompt(self._memories, account_id=sess.account_id)
             system_prompt = build_system_prompt(
                 self._compose_base_prompt() + skills_prompt,
                 account_label=sess.account_label,
                 trade_env=sess.trade_env,
+                permission_mode=sess.permission_mode,
                 summary=summary,
                 attachments=attachments,
                 param_glossary=param_glossary,
+                memories_prompt=memories_prompt,
             )
             max_hist = max(4000, int(model_cfg.context_window * 0.6))
             llm_messages = build_llm_messages(
@@ -993,7 +1450,13 @@ class ChatRuntime:
             )
             if vision_note:
                 llm_messages[0]["content"] = f"{llm_messages[0]['content']}\n\n{vision_note}"
-            tool_service = self._build_tool_service(session_id)
+            tool_service = self._build_tool_service(
+                session_id,
+                permission_mode=sess.permission_mode,
+                account_id=sess.account_id,
+                exchange_id=sess.exchange_id,
+                trade_env=sess.trade_env,
+            )
 
             async def _on_event(ev: dict[str, Any]) -> None:
                 await self._emit(session_id, run_id, ev)
@@ -1002,6 +1465,7 @@ class ChatRuntime:
             graph = ReadonlyChatGraph(
                 client=client,
                 tool_service=tool_service,
+                permission_mode=sess.permission_mode,
                 max_tool_calls=tool_cap,
                 max_steps=0 if tool_cap <= 0 else max(8, tool_cap),
                 max_tokens=model_cfg.max_tokens,

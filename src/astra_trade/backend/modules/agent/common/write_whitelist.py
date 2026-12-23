@@ -14,6 +14,7 @@ AGENT_WRITE_TOOL_WHITELIST: frozenset[str] = frozenset(
         "stop_strategy",
         "execute_trade",
         "close_position",
+        "update_setting",
     }
 )
 

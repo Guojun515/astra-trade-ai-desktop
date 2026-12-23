@@ -42,7 +42,7 @@ def build_direct_plan(
         atr_multiplier: ATR 倍数。
         atr_timeframe: ATR 周期。
         atr_period: ATR 计算周期。
-        take_profit_atr_multiplier: AGENT 模式下默认的 ATR 止盈倍数；为空时不设上限。
+        take_profit_atr_multiplier: AGENT 模式下默认的兜底 ATR 止盈倍数；为空时不设兜底，且不裁剪显式目标价。
 
     Returns:
         包含数量、止损价与名义金额的交易计划。

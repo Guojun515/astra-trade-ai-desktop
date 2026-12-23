@@ -354,6 +354,7 @@ class FillSnapshot:
     created_at_ms: int = field(default_factory=utc_now_ms)
     exchange_id: int = 0
     account_id: int = 0
+    strategy_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

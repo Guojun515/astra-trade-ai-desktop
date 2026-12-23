@@ -178,6 +178,7 @@ def _to_fill_snapshot(row: TradeFill) -> FillSnapshot:
         created_at_ms=row.created_at_ms,
         exchange_id=row.exchange_id,
         account_id=row.account_id,
+        strategy_id=row.strategy_id,
     )
 
 
@@ -447,6 +448,7 @@ class TradingRepository(BaseRepository[TradeOrder]):
                 exchange_trade_id=fill.exchange_trade_id,
                 exchange_order_id=fill.exchange_order_id or order.exchange_order_id,
                 local_order_id=local_order_id,
+                strategy_id=fill.strategy_id or order.strategy_id,
                 symbol=fill.symbol or order.symbol,
                 side=fill.side.value,
                 position_side=fill.position_side.value,
@@ -478,6 +480,30 @@ class TradingRepository(BaseRepository[TradeOrder]):
                 .order_by(TradeFill.created_at_ms)
             )
             return [_to_fill_snapshot(row) for row in rows]
+
+    async def list_fills_by_strategies(
+        self, strategy_ids: Sequence[str]
+    ) -> dict[str, list[FillSnapshot]]:
+        """批量按 ``strategy_id`` 查询成交明细，供策略归因与盈亏覆盖率汇总。"""
+        ids = [sid for sid in strategy_ids if sid]
+        if not ids:
+            return {}
+        async with self._session_factory() as session:
+            rows = await session.scalars(
+                select(TradeFill)
+                .where(
+                    TradeFill.exchange_id == self.exchange_id,
+                    TradeFill.account_id == self.account_id,
+                    TradeFill.strategy_id.in_(ids),
+                )
+                .order_by(TradeFill.created_at_ms)
+            )
+            grouped: dict[str, list[FillSnapshot]] = {}
+            for row in rows:
+                snap = _to_fill_snapshot(row)
+                if snap.strategy_id:
+                    grouped.setdefault(snap.strategy_id, []).append(snap)
+            return grouped
 
     async def fee_totals_by_order(self, local_order_ids: Sequence[str]) -> dict[str, Decimal]:
         """按订单汇总成交手续费，供订单列表直接展示。"""

@@ -85,9 +85,17 @@ class ChatGraphState(TypedDict):
     cancelled: bool
 
 
-def _to_openai_tools(tool_service: ToolService) -> list[dict[str, Any]]:
-    """仅导出 ``write=False`` 且对 ``chat`` 可见的只读工具。"""
-    specs = tool_service.specs(write=False, consumer="chat")
+def _to_openai_tools(
+    tool_service: ToolService,
+    *,
+    allow_write: bool = False,
+) -> list[dict[str, Any]]:
+    """按权限档位导出对 ``chat`` 可见的工具（只读档仅导出 ``write=False``）。"""
+    specs = (
+        tool_service.specs(consumer="chat")
+        if allow_write
+        else tool_service.specs(write=False, consumer="chat")
+    )
     return [
         {
             "type": "function",
@@ -102,13 +110,14 @@ def _to_openai_tools(tool_service: ToolService) -> list[dict[str, Any]]:
 
 
 class ReadonlyChatGraph:
-    """基于 LangGraph ``StateGraph`` 的 P0 只读对话循环。"""
+    """基于 LangGraph ``StateGraph`` 的三档权限对话循环（read_only / ask / auto）。"""
 
     def __init__(
         self,
         *,
         client: ChatLlmClient,
         tool_service: ToolService,
+        permission_mode: str = "read_only",
         max_tool_calls: int = 8,
         max_steps: int = 8,
         temperature: float = 0.2,
@@ -119,9 +128,14 @@ class ReadonlyChatGraph:
         emit: EventEmitter | None = None,
         cancel_event: asyncio.Event | None = None,
     ) -> None:
-        """创建只读对话图实例。"""
+        """创建对话图实例（默认 ``read_only`` 保持历史安全行为）。"""
         self._client = client
         self._tools = tool_service
+        norm_mode = (permission_mode or "read_only").strip().lower()
+        self._permission_mode = (
+            norm_mode if norm_mode in {"read_only", "ask", "auto"} else "read_only"
+        )
+        self._allow_write = self._permission_mode in {"ask", "auto"}
         self._max_tool_calls = max(0, int(max_tool_calls))
         self._max_steps = max(0, int(max_steps))
         self._temperature = temperature
@@ -130,7 +144,7 @@ class ReadonlyChatGraph:
         self._supports_stream = supports_stream
         self._emit = emit
         self._cancel = cancel_event or asyncio.Event()
-        self._openai_tools = _to_openai_tools(tool_service)
+        self._openai_tools = _to_openai_tools(tool_service, allow_write=self._allow_write)
         self._compiled = self._build(checkpointer)
 
     async def _send(self, event: dict[str, Any]) -> None:
@@ -288,7 +302,7 @@ class ReadonlyChatGraph:
             error_text = ""
             try:
                 tool_def = self._tools.get(name)
-                if tool_def.write:
+                if tool_def.write and not self._allow_write:
                     raise ToolError(f"只读对话模式禁止执行写工具: {name}")
                 result = await self._tools.call(name, args, consumer="chat")
                 status = "ok"
@@ -307,8 +321,11 @@ class ReadonlyChatGraph:
                 "error": error_text,
             }
             records.append(rec)
+            # 提案确认卡片（ask 模式或实盘 L3 操作）自动挂载到回复下方供人工点击确认。
+            if status == "ok" and isinstance(result.get("action_card"), Mapping):
+                cards.append({"type": "action", **dict(result["action_card"])})
             # 导出文件成功时自动附加文件卡片，供 UI 直接打开、下载或定位目录。
-            if (
+            elif (
                 name in {"export_table", "export_report"}
                 and status == "ok"
                 and result.get("file_path")

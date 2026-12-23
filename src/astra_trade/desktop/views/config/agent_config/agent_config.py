@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 from astra_trade.common.domain.agent import AgentTradeMode
 from astra_trade.common.utils.symbols import DEFAULT_EXCHANGE_SYMBOLS
 from astra_trade.desktop.api.api_client import BackendApiClient
+from astra_trade.desktop.api.chat_api import ChatApiClient
 from astra_trade.desktop.components.common.alert_banner import AlertBanner
 from astra_trade.desktop.components.common.combo import ComboBox
 from astra_trade.desktop.components.common.confirm_dialog import error
@@ -40,6 +41,10 @@ from astra_trade.desktop.stores.context import DesktopContext
 from astra_trade.desktop.styles.icons import make_icon
 from astra_trade.desktop.views.base import BasePage
 from astra_trade.desktop.views.config.agent_config.agent_sentiment_tab import AgentSentimentTab
+from astra_trade.desktop.views.config.agent_config.memory_dialog import (
+    MEMORY_CATEGORY_LABELS,
+    MemoryEditorDialog,
+)
 
 _TAB_NAMES = ("运行与绑定", "提示词与 Skill", "工具与 MCP", "舆情与数据源")
 
@@ -419,6 +424,32 @@ class AgentConfigPage(BasePage):
         privacy_row.addWidget(self.save_chat_settings_btn)
         self.chat_settings_panel.add_layout(privacy_row)
         layout.addWidget(self.chat_settings_panel)
+
+        # 用户长期记忆管理（偏好、输出格式与交易习惯，每次对话自动注入系统提示词）
+        self.memory_panel = Panel(
+            "记忆管理",
+            "管理全局或账户级的长期偏好与输出规则，每次对话自动注入系统提示词（不能覆盖 L4 安全底线）",
+            tab,
+        )
+        mem_top = QHBoxLayout()
+        mem_top.setContentsMargins(0, 0, 0, 0)
+        self.memory_summary_label = QLabel("已保存记忆：0 条", self.memory_panel)
+        self.memory_summary_label.setObjectName("Muted")
+        mem_top.addWidget(self.memory_summary_label)
+        mem_top.addStretch(1)
+        self.add_memory_btn = QPushButton("+ 新增记忆", self.memory_panel)
+        self.add_memory_btn.setObjectName("Primary")
+        self.add_memory_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.add_memory_btn.clicked.connect(self._add_memory)
+        mem_top.addWidget(self.add_memory_btn)
+        self.memory_panel.add_layout(mem_top)
+
+        self._memories: list[dict[str, Any]] = []
+        self._memory_list_layout = QVBoxLayout()
+        self._memory_list_layout.setContentsMargins(0, 4, 0, 0)
+        self._memory_list_layout.setSpacing(6)
+        self.memory_panel.add_layout(self._memory_list_layout)
+        layout.addWidget(self.memory_panel)
         layout.addStretch(1)
 
         self.interval_seconds.valueChanged.connect(self._mark_agent_dirty)
@@ -1047,6 +1078,7 @@ class AgentConfigPage(BasePage):
         skills: list[dict[str, Any]] = []
         tool_sources: list[dict[str, Any]] = []
         chat_settings: dict[str, Any] = {}
+        memories: list[dict[str, Any]] = []
         if self.context.token:
             import httpx
 
@@ -1065,6 +1097,9 @@ class AgentConfigPage(BasePage):
                     r_cs = http.get(f"{base}/api/chat/settings", headers=hdrs)
                     if r_cs.is_success and isinstance(r_cs.json(), dict):
                         chat_settings = dict(r_cs.json())
+                    r_mem = http.get(f"{base}/api/chat/memories", headers=hdrs)
+                    if r_mem.is_success and isinstance(r_mem.json(), list):
+                        memories = list(r_mem.json())
             except Exception:
                 pass
         return {
@@ -1078,6 +1113,7 @@ class AgentConfigPage(BasePage):
             "skills": skills,
             "tool_sources": tool_sources,
             "chat_settings": chat_settings,
+            "memories": memories,
         }
 
     def apply_data(self, data: Any) -> None:
@@ -1113,6 +1149,181 @@ class AgentConfigPage(BasePage):
         chat_settings = data.get("chat_settings")
         if isinstance(chat_settings, dict) and chat_settings:
             self._apply_chat_settings(chat_settings)
+        if "memories" in data and isinstance(data["memories"], list):
+            self._render_memories_list(data["memories"])
+
+    def _memory_client(self) -> ChatApiClient | None:
+        if not self.context.token:
+            return None
+        from astra_trade.common.config.settings import get_settings
+
+        return ChatApiClient(get_settings().backend_url, self.context.token)
+
+    def _reload_memories(self) -> None:
+        cli = self._memory_client()
+        if cli is None:
+            return
+        try:
+            self._render_memories_list(cli.list_memories())
+        except Exception as exc:
+            show_toast(
+                self,
+                f"刷新记忆列表失败：{_http_error_detail(exc)}",
+                self.context.theme.tokens,
+                level="error",
+            )
+
+    def _render_memories_list(self, items: list[dict[str, Any]]) -> None:
+        self._memories = [dict(it) for it in items if isinstance(it, dict)]
+        while self._memory_list_layout.count():
+            it = self._memory_list_layout.takeAt(0)
+            if it and it.widget() is not None:
+                it.widget().deleteLater()
+        enabled_cnt = sum(1 for m in self._memories if m.get("enabled", True))
+        self.memory_summary_label.setText(
+            f"已保存记忆：{len(self._memories)} 条（启用 {enabled_cnt} 条）"
+        )
+        if not self._memories:
+            empty = QLabel(
+                "暂无自定义记忆。点击右上角「+ 新增记忆」即可添加常用币种、输出格式或分析偏好。",
+                self.memory_panel,
+            )
+            empty.setObjectName("Muted")
+            self._memory_list_layout.addWidget(empty)
+            return
+        for mem in self._memories:
+            mid = str(mem.get("memory_id") or "")
+            card = QFrame(self.memory_panel)
+            card.setObjectName("SubCard")
+            row = QHBoxLayout(card)
+            row.setContentsMargins(12, 8, 12, 8)
+            row.setSpacing(10)
+
+            cat_code = str(mem.get("category") or "preference")
+            cat_label = MEMORY_CATEGORY_LABELS.get(cat_code, cat_code)
+            row.addWidget(StatusBadge(cat_label, "info", card))
+
+            scope = str(mem.get("scope") or "global")
+            scope_text = "账户级" if scope == "account" else "全局"
+            row.addWidget(StatusBadge(scope_text, "neutral", card))
+
+            content_lbl = QLabel(str(mem.get("content") or ""), card)
+            content_lbl.setWordWrap(True)
+            row.addWidget(content_lbl, 1)
+
+            toggle = ToggleSwitch(self.context.theme.tokens, card)
+            toggle.setChecked(bool(mem.get("enabled", True)))
+            toggle.toggled.connect(
+                lambda checked, mem_id=mid: self._toggle_memory(mem_id, bool(checked))
+            )
+            row.addWidget(toggle)
+
+            edit_btn = QPushButton("编辑", card)
+            edit_btn.setObjectName("Ghost")
+            edit_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            edit_btn.clicked.connect(lambda _=False, item=dict(mem): self._edit_memory(item))
+            row.addWidget(edit_btn)
+
+            del_btn = QPushButton("删除", card)
+            del_btn.setObjectName("Ghost")
+            del_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            del_btn.clicked.connect(lambda _=False, mem_id=mid: self._delete_memory(mem_id))
+            row.addWidget(del_btn)
+            self._memory_list_layout.addWidget(card)
+
+    def _add_memory(self) -> None:
+        cli = self._memory_client()
+        if cli is None:
+            show_toast(self, "未连接后台服务", self.context.theme.tokens, level="warning")
+            return
+        dlg = MemoryEditorDialog(
+            account_id=self.context.account_id,
+            account_label=self.context.account_scope(),
+            parent=self,
+        )
+        if dlg.exec() != dlg.DialogCode.Accepted:
+            return
+        try:
+            cli.create_memory(dlg.payload())
+            self._reload_memories()
+            show_toast(self, "已新增记忆", self.context.theme.tokens, level="success")
+        except Exception as exc:
+            show_toast(
+                self,
+                f"新增记忆失败：{_http_error_detail(exc)}",
+                self.context.theme.tokens,
+                level="error",
+            )
+
+    def _edit_memory(self, memory: dict[str, Any]) -> None:
+        cli = self._memory_client()
+        mid = str(memory.get("memory_id") or "")
+        if cli is None or not mid:
+            return
+        dlg = MemoryEditorDialog(
+            memory=memory,
+            account_id=self.context.account_id,
+            account_label=self.context.account_scope(),
+            parent=self,
+        )
+        if dlg.exec() != dlg.DialogCode.Accepted:
+            return
+        try:
+            cli.update_memory(mid, dlg.payload())
+            self._reload_memories()
+            show_toast(self, "已更新记忆", self.context.theme.tokens, level="success")
+        except Exception as exc:
+            show_toast(
+                self,
+                f"更新记忆失败：{_http_error_detail(exc)}",
+                self.context.theme.tokens,
+                level="error",
+            )
+
+    def _toggle_memory(self, memory_id: str, enabled: bool) -> None:
+        cli = self._memory_client()
+        if cli is None or not memory_id:
+            return
+        try:
+            cli.update_memory(memory_id, {"enabled": enabled})
+            self._reload_memories()
+        except Exception as exc:
+            show_toast(
+                self,
+                f"更新记忆状态失败：{_http_error_detail(exc)}",
+                self.context.theme.tokens,
+                level="error",
+            )
+            self._reload_memories()
+
+    def _delete_memory(self, memory_id: str) -> None:
+        cli = self._memory_client()
+        if cli is None or not memory_id:
+            return
+        from PySide6.QtWidgets import QMessageBox
+
+        if (
+            QMessageBox.question(
+                self,
+                "删除记忆",
+                "确认删除这条记忆？删除后后续对话将不再注入该偏好。",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            != QMessageBox.StandardButton.Yes
+        ):
+            return
+        try:
+            cli.delete_memory(memory_id)
+            self._reload_memories()
+            show_toast(self, "已删除记忆", self.context.theme.tokens, level="success")
+        except Exception as exc:
+            show_toast(
+                self,
+                f"删除记忆失败：{_http_error_detail(exc)}",
+                self.context.theme.tokens,
+                level="error",
+            )
 
     def _render_skills_list(self, items: list[dict[str, Any]]) -> None:
         self._installed_skill_names = {

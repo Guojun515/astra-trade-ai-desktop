@@ -306,6 +306,7 @@ class StrategyRepository(BaseRepository[StrategyInfo]):
         status: str = "",
         message: str = "",
         payload: Mapping[str, Any] | None = None,
+        created_at_ms: int | None = None,
     ) -> str:
         """追加策略执行记录。"""
         execution_id = new_id("exec")
@@ -318,7 +319,7 @@ class StrategyRepository(BaseRepository[StrategyInfo]):
                     status=status,
                     message=message,
                     payload_json=json.dumps(payload or {}, ensure_ascii=False, default=str),
-                    created_at_ms=utc_now_ms(),
+                    created_at_ms=created_at_ms if created_at_ms is not None else utc_now_ms(),
                 )
             )
             await session.commit()

@@ -167,7 +167,8 @@ class TrendPullbackDetector:
 
             t_swing_low = f.get_float(f"{t_tf}.structure.last_swing_low")
             base_stop_ref = min(pb_low, t_swing_low) if t_swing_low is not None else pb_low
-            # 保证止损距离至少 0.75 × structure_ATR，避免过贴毛刺扫损并与 G5_STOP_WIDTH(>=0.70) 自冲突。
+            # 硬编码最小止损下限 0.75 × structure_ATR（不走配置）：避免过贴毛刺扫损并与 G5_STOP_WIDTH(>=0.70) 自冲突。
+            # 注意：与风控 risk.atr_multiplier（如 2.0）无叠加关系——后者仅在未显式提供 stop_price 时作为回退使用。
             raw_stop = min(base_stop_ref - 0.30 * s_atr, float(suggested) - 0.75 * s_atr)
             stop_price = align_tick(to_dec(max(raw_stop, 0.000001)), ctx.price_tick, up=False)
             if stop_price >= suggested:
@@ -181,9 +182,12 @@ class TrendPullbackDetector:
                 prev_high = float(np.max(s_frame.high[-30:]))
             if prev_high <= float(suggested) + risk_dist:
                 prev_high = float(suggested) + 2.5 * risk_dist
-            # 若前高过远（>4.5R）且前方有更近阻力，优先取前阻力作为 T1。
-            if prev_high > float(suggested) + 4.5 * risk_dist and resistances:
-                t1_raw = min(prev_high, resistances[0].band_low)
+            # 若前高过远（>4.5R）且前方有更近的有效阻力（必须严格高于入场价至少 1R），优先取该阻力作为 T1。
+            valid_res = [
+                z.band_low for z in resistances if z.band_low >= float(suggested) + risk_dist
+            ]
+            if prev_high > float(suggested) + 4.5 * risk_dist and valid_res:
+                t1_raw = min(prev_high, min(valid_res))
             else:
                 t1_raw = prev_high
             # 日内逆大势反弹单：若 4h EMA50 在上方且空间足够，优先收敛 T1 至 4h EMA50。
@@ -270,7 +274,8 @@ class TrendPullbackDetector:
 
             t_swing_high = f.get_float(f"{t_tf}.structure.last_swing_high")
             base_stop_ref = max(pb_high, t_swing_high) if t_swing_high is not None else pb_high
-            # 保证止损距离至少 0.75 × structure_ATR，避免过贴毛刺扫损并与 G5_STOP_WIDTH(>=0.70) 自冲突。
+            # 硬编码最小止损下限 0.75 × structure_ATR（不走配置）：避免过贴毛刺扫损并与 G5_STOP_WIDTH(>=0.70) 自冲突。
+            # 注意：与风控 risk.atr_multiplier（如 2.0）无叠加关系——后者仅在未显式提供 stop_price 时作为回退使用。
             raw_stop = max(base_stop_ref + 0.30 * s_atr, float(suggested) + 0.75 * s_atr)
             stop_price = align_tick(to_dec(raw_stop), ctx.price_tick, up=True)
             if stop_price <= suggested:
@@ -282,8 +287,11 @@ class TrendPullbackDetector:
                 prev_low = float(np.min(s_frame.low[-30:]))
             if prev_low >= float(suggested) - risk_dist:
                 prev_low = max(0.000001, float(suggested) - 2.5 * risk_dist)
-            if prev_low < float(suggested) - 4.5 * risk_dist and supports:
-                t1_raw = max(prev_low, supports[0].band_high)
+            valid_sup = [
+                z.band_high for z in supports if z.band_high <= float(suggested) - risk_dist
+            ]
+            if prev_low < float(suggested) - 4.5 * risk_dist and valid_sup:
+                t1_raw = max(prev_low, max(valid_sup))
             else:
                 t1_raw = prev_low
             if (

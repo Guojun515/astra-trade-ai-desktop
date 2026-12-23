@@ -36,6 +36,33 @@ async def test_analytics_tools_respect_global_redaction_and_chat_isolation(tmp_p
     async def _decisions(sym: str, action: str, limit: int) -> dict[str, Any]:
         return {"decisions": [{"symbol": sym or "BTC-USDT", "action": action or "hold"}]}
 
+    seen_since: list[int] = []
+
+    async def _signals(
+        sym: str,
+        status: str,
+        setup_type: str,
+        include_outcomes: bool,
+        limit: int,
+        since_ms: int,
+    ) -> dict[str, Any]:
+        seen_since.append(since_ms)
+        return {
+            "summary": {"count": 1, "by_status": {status or "shadow": 1}},
+            "items": [
+                {
+                    "signal_id": "sig_1",
+                    "symbol": sym or "BTC-USDT",
+                    "status": status or "shadow",
+                    "setup_type": setup_type or "pullback",
+                    "entry_price": "47000",
+                    "outcomes": [{"horizon": "4h", "r_multiple": "1.2"}]
+                    if include_outcomes
+                    else [],
+                }
+            ],
+        }
+
     async def _cfg() -> dict[str, Any]:
         return {
             "agent_config": {"enabled": True, "interval_seconds": 300},
@@ -49,6 +76,7 @@ async def test_analytics_tools_respect_global_redaction_and_chat_isolation(tmp_p
         list_fills=_fills,
         get_strategy_history=_strat_hist,
         list_agent_decisions=_decisions,
+        list_signals=_signals,
         get_agent_config_safe=_cfg,
         mask_amounts_provider=lambda: flag["mask"],
     )
@@ -60,6 +88,7 @@ async def test_analytics_tools_respect_global_redaction_and_chat_isolation(tmp_p
         "list_fills",
         "get_strategy_history",
         "list_agent_decisions",
+        "list_signals",
         "get_agent_config_safe",
     }
     assert expected <= chat_names
@@ -86,3 +115,18 @@ async def test_analytics_tools_respect_global_redaction_and_chat_isolation(tmp_p
     sh_masked = await svc.call("get_strategy_history", {}, consumer="chat")
     assert sh_masked["quality"]["orphan_status_count"] == 1
     assert sh_masked["items"][0]["budget"] == "***"
+
+    sig_res = await svc.call(
+        "list_signals",
+        {
+            "symbol": "BTC-USDT",
+            "status": "shadow",
+            "include_outcomes": True,
+            "since_ms": 1798024800000,
+        },
+        consumer="chat",
+    )
+    assert seen_since == [1798024800000]
+    assert sig_res["summary"]["count"] == 1
+    assert sig_res["items"][0]["status"] == "shadow"
+    assert sig_res["items"][0]["outcomes"][0]["horizon"] == "4h"

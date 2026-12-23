@@ -7,7 +7,7 @@ from collections.abc import Mapping, Sequence
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import bindparam, desc, select, text, update
+from sqlalchemy import bindparam, desc, func, select, text, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -80,8 +80,8 @@ def _config_to_dict(row: SetupConfigRow) -> dict[str, Any]:
         "bar_close_delay_seconds": row.bar_close_delay_seconds,
         "enabled_setups": json.loads(row.enabled_setups_json or "[]"),
         "min_score": row.min_score,
-        "min_rr": _dec_str(row.min_rr),
-        "fee_rate": _dec_str(row.fee_rate),
+        "min_rr": float(row.min_rr) if row.min_rr is not None else 0.0,
+        "fee_rate": float(row.fee_rate) if row.fee_rate is not None else 0.0,
         "signal_valid_bars": row.signal_valid_bars,
         "max_same_direction": row.max_same_direction,
         "gate_overrides": json.loads(row.gate_overrides_json or "{}"),
@@ -303,6 +303,7 @@ class SignalRepository(BaseRepository[MarketSignal]):
         setup_type: str | None = None,
         exchange_id: int | None = None,
         account_id: int | None = None,
+        since_ms: int | None = None,
         limit: int = 100,
     ) -> list[dict[str, Any]]:
         """按条件倒序查询信号流水。"""
@@ -317,6 +318,8 @@ class SignalRepository(BaseRepository[MarketSignal]):
             stmt = stmt.where(MarketSignal.exchange_id == exchange_id)
         if account_id is not None:
             stmt = stmt.where(MarketSignal.account_id == account_id)
+        if since_ms is not None and since_ms > 0:
+            stmt = stmt.where(MarketSignal.created_at_ms >= int(since_ms))
         async with self._session_factory() as session:
             rows = list(await session.scalars(stmt))
             return [_signal_to_dict(row) for row in rows]
@@ -371,13 +374,43 @@ class SignalRepository(BaseRepository[MarketSignal]):
                 "hit_t1_first": stmt.excluded.hit_t1_first,
                 "hit_stop_first": stmt.excluded.hit_stop_first,
                 "simulated_r": stmt.excluded.simulated_r,
-                "realized_r": stmt.excluded.realized_r,
+                # 避免后续窗口重算时把已回填的真实 realized_r 覆盖回 NULL。
+                "realized_r": func.coalesce(stmt.excluded.realized_r, SignalOutcome.realized_r),
                 "computed_at_ms": stmt.excluded.computed_at_ms,
             },
         )
         async with self._session_factory() as session:
             await session.execute(stmt)
             await session.commit()
+
+    async def list_signals_needing_realized_r(self, *, limit: int = 200) -> list[dict[str, Any]]:
+        """查询已绑定策略、且存在 ``realized_r IS NULL`` 评估记录的信号。"""
+        missing_subq = select(SignalOutcome.signal_id).where(SignalOutcome.realized_r.is_(None))
+        stmt = (
+            select(MarketSignal)
+            .where(
+                MarketSignal.strategy_id.is_not(None),
+                MarketSignal.strategy_id != "",
+                MarketSignal.status.in_(("closed", "filled")),
+                MarketSignal.signal_id.in_(missing_subq),
+            )
+            .order_by(desc(MarketSignal.created_at_ms))
+            .limit(limit)
+        )
+        async with self._session_factory() as session:
+            rows = list(await session.scalars(stmt))
+            return [_signal_to_dict(r) for r in rows]
+
+    async def set_realized_r(self, signal_id: str, realized_r: Decimal) -> int:
+        """为指定信号的全部 ``signal_outcome`` 窗口回填真实成交净 R 倍数。"""
+        async with self._session_factory() as session:
+            res = await session.execute(
+                update(SignalOutcome)
+                .where(SignalOutcome.signal_id == signal_id)
+                .values(realized_r=realized_r)
+            )
+            await session.commit()
+            return int(getattr(res, "rowcount", 0) or 0)
 
     async def list_outcomes(self, signal_id: str) -> list[dict[str, Any]]:
         """读取单条信号在所有评估窗口下的结果记录。"""

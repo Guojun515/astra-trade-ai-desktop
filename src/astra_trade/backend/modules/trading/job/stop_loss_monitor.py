@@ -2,20 +2,47 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from decimal import ROUND_DOWN, Decimal
 from typing import TYPE_CHECKING, Any
 
 import structlog
 
+from astra_trade.backend.infra.ports import SignalStatusUpdater
 from astra_trade.backend.modules.trading.adapters import PriceProvider
 from astra_trade.common.domain.risk import ProtectionStatus, StopProtection
-from astra_trade.common.domain.trading import PositionSide
+from astra_trade.common.domain.strategy import StrategyEventType, StrategyStatus
+from astra_trade.common.domain.trading import FillSnapshot, PositionSide
+from astra_trade.common.utils.money import clean_decimal
 
 if TYPE_CHECKING:
+    from astra_trade.backend.modules.trading.repository import StrategyRepository
     from astra_trade.backend.modules.trading.service import RiskManager
 
 logger = structlog.get_logger(__name__)
+
+
+def _classify_exit_cause(
+    protection: StopProtection,
+    reason: str,
+    *,
+    trailing_tightened: bool = False,
+) -> str:
+    """将止损/止盈监控触发原因归一化为标准 ``exit_cause`` 枚举。"""
+    if reason.startswith("take_profit"):
+        return "take_profit"
+    if reason == "stop_loss":
+        moved_past_entry = False
+        if protection.entry_price > 0:
+            if protection.position_side == "long":
+                moved_past_entry = protection.stop_loss_price >= protection.entry_price
+            elif protection.position_side == "short":
+                moved_past_entry = protection.stop_loss_price <= protection.entry_price
+        if trailing_tightened or moved_past_entry:
+            return "trailing_stop"
+        return "stop_loss"
+    return reason
 
 
 class StopLossMonitor:
@@ -26,11 +53,209 @@ class StopLossMonitor:
         engine: Any,
         risk: RiskManager,
         prices: PriceProvider,
+        *,
+        strategy_repository: StrategyRepository | None = None,
+        fill_lookup: Callable[[str], Awaitable[list[FillSnapshot]]] | None = None,
+        signal_status: SignalStatusUpdater | None = None,
     ) -> None:
         self._engine = engine
         self._risk = risk
         self._prices = prices
+        self._strategy_repository = strategy_repository
+        self._fill_lookup = fill_lookup
+        self._signal_status = signal_status
         self._protections: dict[str, StopProtection] = {}
+        self._trailing_tightened: set[str] = set()
+        self._excursions: dict[str, dict[str, Any]] = {}
+
+    def _update_excursion(self, protection: StopProtection, price: Decimal) -> None:
+        """按每次巡检行情累计持仓期间的最大顺向/逆向波动（MFE/MAE，以 ATR 为单位）。"""
+        if protection.entry_price <= 0:
+            return
+        from astra_trade.common.utils.time import utc_now_ms
+
+        now_ms = utc_now_ms()
+        is_long = protection.position_side == "long"
+        fav = price - protection.entry_price if is_long else protection.entry_price - price
+        adv = -fav
+        atr = protection.atr
+        init_risk = abs(protection.entry_price - protection.stop_loss_price)
+        fav_atr = fav / atr if atr > 0 else None
+        adv_atr = adv / atr if atr > 0 else None
+        fav_r = fav / init_risk if init_risk > 0 else None
+        adv_r = adv / init_risk if init_risk > 0 else None
+        rec = self._excursions.get(protection.protection_id)
+        if rec is None:
+            self._excursions[protection.protection_id] = {
+                "mfe_price": price,
+                "mfe_fav": fav,
+                "mfe_atr": fav_atr,
+                "mfe_r": fav_r,
+                "mfe_at_ms": now_ms,
+                "mae_price": price,
+                "mae_adv": adv,
+                "mae_atr": adv_atr,
+                "mae_r": adv_r,
+                "mae_at_ms": now_ms,
+            }
+            return
+        if fav > rec["mfe_fav"]:
+            rec["mfe_fav"] = fav
+            rec["mfe_price"] = price
+            rec["mfe_atr"] = fav_atr
+            rec["mfe_r"] = fav_r
+            rec["mfe_at_ms"] = now_ms
+        if adv > rec["mae_adv"]:
+            rec["mae_adv"] = adv
+            rec["mae_price"] = price
+            rec["mae_atr"] = adv_atr
+            rec["mae_r"] = adv_r
+            rec["mae_at_ms"] = now_ms
+
+    async def _summarize_order_fills(self, local_order_id: str) -> dict[str, Any]:
+        """从 ``trade_fill`` 汇总真实手续费与已实现盈亏（无成交时返回 ``None``，绝不推测）。"""
+        empty = {"fee": None, "fee_currency": None, "realized_pnl": None, "realized_pnl_net": None}
+        if self._fill_lookup is None or not local_order_id:
+            return empty
+        try:
+            fills = await self._fill_lookup(local_order_id)
+        except Exception:
+            logger.debug("risk.stop_fill_lookup_failed", local_order_id=local_order_id)
+            return empty
+        if not fills:
+            return empty
+        total_fee = clean_decimal(sum((f.fee for f in fills), Decimal("0")))
+        total_pnl = clean_decimal(sum((f.realized_pnl for f in fills), Decimal("0")))
+        net_pnl = clean_decimal(total_pnl - total_fee)
+        currency = next((f.fee_currency for f in fills if f.fee_currency), "")
+        return {
+            "fee": str(total_fee),
+            "fee_currency": currency or None,
+            "realized_pnl": str(total_pnl),
+            "realized_pnl_net": str(net_pnl),
+        }
+
+    async def _record_exit_event(
+        self,
+        protection: StopProtection,
+        order: Any,
+        *,
+        trigger_reason: str,
+        trigger_price: Decimal,
+        partial: bool = False,
+    ) -> None:
+        """向策略执行时间线写入结构化离场事件（含标准 ``exit_cause`` 与真实成交盈亏）。"""
+        if self._strategy_repository is None or not protection.strategy_id:
+            return
+        exit_cause = _classify_exit_cause(
+            protection,
+            trigger_reason,
+            trailing_tightened=protection.protection_id in self._trailing_tightened,
+        )
+        local_order_id = str(getattr(order, "local_order_id", "") or "")
+        fill_metrics = await self._summarize_order_fills(local_order_id)
+        status_obj = getattr(order, "status", None)
+        status_text = (
+            str(getattr(status_obj, "value", status_obj))
+            if status_obj is not None
+            else ("partial" if partial else "filled")
+        )
+        avg_price = getattr(order, "avg_price", None)
+        filled_vol = getattr(order, "filled_volume", None)
+        updated_at = getattr(order, "updated_at_ms", None)
+        ref_price = (
+            protection.take_profit_price
+            if exit_cause == "take_profit"
+            else protection.stop_loss_price
+        )
+        slippage_abs: str | None = None
+        slippage_pct: str | None = None
+        if ref_price is not None and ref_price > 0 and avg_price:
+            exec_dec = Decimal(str(avg_price))
+            # 正数表示不利滑点：多单卖出价低于目标/止损价，空单买入价高于目标/止损价
+            adverse = (
+                ref_price - exec_dec if protection.position_side == "long" else exec_dec - ref_price
+            )
+            slippage_abs = str(clean_decimal(adverse))
+            slippage_pct = str((adverse / ref_price).quantize(Decimal("0.000001")))
+        exc_rec = self._excursions.get(protection.protection_id)
+        mfe_atr_str = (
+            str(exc_rec["mfe_atr"].quantize(Decimal("0.0001")))
+            if exc_rec is not None and exc_rec.get("mfe_atr") is not None
+            else None
+        )
+        mae_atr_str = (
+            str(exc_rec["mae_atr"].quantize(Decimal("0.0001")))
+            if exc_rec is not None and exc_rec.get("mae_atr") is not None
+            else None
+        )
+        mfe_r_str = (
+            str(exc_rec["mfe_r"].quantize(Decimal("0.0001")))
+            if exc_rec is not None and exc_rec.get("mfe_r") is not None
+            else None
+        )
+        mae_r_str = (
+            str(exc_rec["mae_r"].quantize(Decimal("0.0001")))
+            if exc_rec is not None and exc_rec.get("mae_r") is not None
+            else None
+        )
+        try:
+            await self._strategy_repository.append_execution(
+                protection.strategy_id,
+                StrategyEventType.POSITION_CLOSED,
+                status=status_text,
+                message=f"{exit_cause}@{trigger_price}",
+                payload={
+                    "local_order_id": local_order_id or None,
+                    "exit_cause": exit_cause,
+                    "exit_kind": exit_cause,
+                    "trigger_reason": trigger_reason,
+                    "trigger_price": str(trigger_price),
+                    "reference_price": str(ref_price) if ref_price is not None else None,
+                    "slippage_abs": slippage_abs,
+                    "slippage_pct": slippage_pct,
+                    "mfe_atr": mfe_atr_str,
+                    "mae_atr": mae_atr_str,
+                    "mfe_r": mfe_r_str,
+                    "mae_r": mae_r_str,
+                    "mfe_price": str(exc_rec["mfe_price"]) if exc_rec is not None else None,
+                    "mae_price": str(exc_rec["mae_price"]) if exc_rec is not None else None,
+                    "mfe_at_ms": exc_rec["mfe_at_ms"] if exc_rec is not None else None,
+                    "mae_at_ms": exc_rec["mae_at_ms"] if exc_rec is not None else None,
+                    "partial": partial,
+                    "exit_price": str(avg_price) if avg_price else None,
+                    "exit_qty": str(filled_vol) if filled_vol else None,
+                    "fee": fill_metrics["fee"],
+                    "fee_currency": fill_metrics["fee_currency"],
+                    "realized_pnl": fill_metrics["realized_pnl"],
+                    "realized_pnl_net": fill_metrics["realized_pnl_net"],
+                    "closed_at_ms": updated_at,
+                },
+            )
+            if not partial:
+                # 全平离场后同步将策略状态置为 STOPPED，防止继续停留在 running 阻塞后续开仓。
+                await self._strategy_repository.update_status(
+                    protection.strategy_id, StrategyStatus.STOPPED
+                )
+                if self._signal_status is not None:
+                    strat = await self._strategy_repository.get(protection.strategy_id)
+                    sig_id = (
+                        strat.direct.signal_id
+                        if strat is not None and strat.direct is not None
+                        else None
+                    )
+                    if sig_id:
+                        await self._signal_status.transition_status(
+                            sig_id,
+                            new_status="closed",
+                            expected_statuses=("pending_entry", "filled", "approved"),
+                        )
+        except Exception as exc:
+            logger.warning(
+                "risk.stop_exit_event_failed",
+                strategy_id=protection.strategy_id,
+                error=str(exc),
+            )
 
     @property
     def protections(self) -> list[StopProtection]:
@@ -52,6 +277,7 @@ class StopLossMonitor:
             if protection.status not in {ProtectionStatus.ACTIVE, ProtectionStatus.PENDING}:
                 continue
             price = await self._prices.price(protection.symbol)
+            self._update_excursion(protection, price)
             if protection.should_trigger(price):
                 await self._trigger(protection, price, "stop_loss")
                 triggered.append(protection.protection_id)
@@ -84,6 +310,7 @@ class StopLossMonitor:
             return
         await self._risk.tighten_stop(protection.protection_id, candidate)
         self._protections[protection.protection_id] = replace(protection, stop_loss_price=candidate)
+        self._trailing_tightened.add(protection.protection_id)
         logger.info(
             "risk.trailing_stop_tightened",
             protection_id=protection.protection_id,
@@ -137,13 +364,20 @@ class StopLossMonitor:
         rem_vol = avail_vol - close_vol
 
         if close_vol >= step and rem_vol >= step:
-            await self._engine.close_position(
+            order = await self._engine.close_position(
                 symbol=protection.symbol,
                 position_side=PositionSide(protection.position_side),
                 volume=close_vol,
                 strategy_id=protection.strategy_id,
                 idempotency_key=f"tp1_{protection.protection_id}",
                 reason="take_profit_t1",
+            )
+            await self._record_exit_event(
+                protection,
+                order,
+                trigger_reason="take_profit_t1",
+                trigger_price=price,
+                partial=True,
             )
 
         await self._risk.mark_t1_triggered(
@@ -157,6 +391,7 @@ class StopLossMonitor:
             stop_loss_price=effective_stop,
             take_profit_price=protection.target2_price,
         )
+        self._trailing_tightened.add(protection.protection_id)
         logger.info(
             "risk.partial_t1_completed",
             protection_id=protection.protection_id,
@@ -190,6 +425,7 @@ class StopLossMonitor:
                 reason="持仓已不存在",
             )
             self._protections.pop(protection.protection_id, None)
+            self._trailing_tightened.discard(protection.protection_id)
             return
 
         await self._risk.mark_protection(
@@ -198,7 +434,7 @@ class StopLossMonitor:
             reason=f"{reason}@{price}",
         )
         try:
-            await self._engine.close_position(
+            order = await self._engine.close_position(
                 symbol=protection.symbol,
                 position_side=PositionSide(protection.position_side),
                 volume=position.available or position.volume,
@@ -218,7 +454,16 @@ class StopLossMonitor:
                 reason=f"{reason} 平仓失败: {exc}",
             )
             return
+        await self._record_exit_event(
+            protection,
+            order,
+            trigger_reason=reason,
+            trigger_price=price,
+            partial=False,
+        )
         self._protections.pop(protection.protection_id, None)
+        self._trailing_tightened.discard(protection.protection_id)
+        self._excursions.pop(protection.protection_id, None)
 
 
 __all__ = ["StopLossMonitor"]

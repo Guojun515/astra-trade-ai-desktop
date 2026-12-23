@@ -156,6 +156,42 @@ def build_chat_router(ctx: GatewayContext, app: FastAPI) -> APIRouter:
         runtime = _require_chat_runtime(ctx)
         return await runtime.save_chat_settings(body)
 
+    @router.get("/api/chat/memories", dependencies=[Depends(require_token)])
+    async def list_chat_memories() -> list[dict[str, Any]]:
+        runtime = _require_chat_runtime(ctx)
+        return runtime.list_memories()
+
+    @router.post("/api/chat/memories", dependencies=[Depends(require_token)])
+    async def create_chat_memory(
+        body: dict[str, Any] = Body(default_factory=dict),
+    ) -> dict[str, Any]:
+        runtime = _require_chat_runtime(ctx)
+        try:
+            return await runtime.create_memory(body)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.put("/api/chat/memories/{memory_id}", dependencies=[Depends(require_token)])
+    async def update_chat_memory(
+        memory_id: str,
+        body: dict[str, Any] = Body(default_factory=dict),
+    ) -> dict[str, Any]:
+        runtime = _require_chat_runtime(ctx)
+        try:
+            return await runtime.update_memory(memory_id, body)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.delete("/api/chat/memories/{memory_id}", dependencies=[Depends(require_token)])
+    async def delete_chat_memory(memory_id: str) -> dict[str, Any]:
+        runtime = _require_chat_runtime(ctx)
+        ok = await runtime.delete_memory(memory_id)
+        if not ok:
+            raise HTTPException(status_code=404, detail=f"记忆不存在: {memory_id}")
+        return {"deleted": True, "memory_id": memory_id}
+
     @router.get("/api/chat/commands", dependencies=[Depends(require_token)])
     async def list_chat_commands() -> list[dict[str, str]]:
         runtime = _require_chat_runtime(ctx)

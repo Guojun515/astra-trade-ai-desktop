@@ -33,6 +33,9 @@ if TYPE_CHECKING:
     from astra_trade.backend.modules.agent.chat.engine.graph import (
         ReadonlyChatGraph as ReadonlyChatGraph,
     )
+    from astra_trade.backend.modules.agent.chat.engine.memory import (
+        format_memories_prompt as format_memories_prompt,
+    )
 
 _EXPORT_MODULES: dict[str, str] = {
     "ReadonlyChatGraph": "astra_trade.backend.modules.agent.chat.engine.graph",
@@ -41,6 +44,7 @@ _EXPORT_MODULES: dict[str, str] = {
     "build_system_prompt": "astra_trade.backend.modules.agent.chat.engine.context",
     "compact_history_locally": "astra_trade.backend.modules.agent.chat.engine.compaction",
     "estimate_tokens": "astra_trade.backend.modules.agent.chat.engine.context",
+    "format_memories_prompt": "astra_trade.backend.modules.agent.chat.engine.memory",
     "list_slash_commands": "astra_trade.backend.modules.agent.chat.engine.commands",
     "parse_slash_command": "astra_trade.backend.modules.agent.chat.engine.commands",
     "should_compact": "astra_trade.backend.modules.agent.chat.engine.compaction",
@@ -62,6 +66,7 @@ __all__ = [
     "build_system_prompt",
     "compact_history_locally",
     "estimate_tokens",
+    "format_memories_prompt",
     "list_slash_commands",
     "parse_slash_command",
     "should_compact",

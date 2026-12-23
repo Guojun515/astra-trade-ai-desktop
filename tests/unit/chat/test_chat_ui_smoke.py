@@ -464,12 +464,22 @@ def test_user_bubble_auto_expands_up_to_full_width() -> None:
     app = _ensure_app()
     view = ChatView()
     view.resize(960, 500)
+    view.show()
+    app.processEvents()
     short_b = view.append_message({"role": "user", "content": "你好"})
     med_b = view.append_message(
         {"role": "user", "content": "按刚刚的结果，Agent配置与风控配置哪些需要改，改成如何"}
     )
+    # 首帧即锁定合理最小宽度，避免插入瞬间窄条→拉宽的变形闪烁
+    assert med_b.surface.minimumWidth() >= 280
+    # 外层禁用重绘期间追加消息，恢复外层后消息宿主必须仍可绘制（防止永久白屏）
+    view.setUpdatesEnabled(False)
+    try:
+        view.append_message({"role": "user", "content": "防白屏回归测试"})
+    finally:
+        view.setUpdatesEnabled(True)
+    assert view._messages_host.updatesEnabled() is True
     long_b = view.append_message({"role": "user", "content": "长文本测试" * 40})
-    view.show()
     app.processEvents()
     app.processEvents()
     assert short_b.surface.width() < med_b.surface.width()
@@ -630,3 +640,83 @@ def test_chat_input_paste_image_emits_temp_png() -> None:
     finally:
         if p.exists():
             p.unlink()
+
+
+def test_message_bubble_renders_action_card_and_updates_status() -> None:
+    """MessageBubble 应渲染 ActionCard，转发确认/拒绝信号并支持原地更新状态。"""
+    _ensure_app()
+    view = ChatView()
+    confirms: list[tuple[str, str, str, bool]] = []
+    rejects: list[tuple[str, str]] = []
+    view.action_confirm_requested.connect(
+        lambda aid, ph, phrase, allow: confirms.append((aid, ph, phrase, allow))
+    )
+    view.action_reject_requested.connect(lambda aid, reason: rejects.append((aid, reason)))
+
+    bubble = view.append_message(
+        {
+            "role": "assistant",
+            "content": "请确认以下配置变更。",
+            "cards": [
+                {
+                    "type": "action",
+                    "action_id": "act_ui_1",
+                    "action_type": "propose_setting_change",
+                    "risk_level": "L2",
+                    "trade_env": "demo",
+                    "payload_hash": "hash_abc",
+                    "status": "pending",
+                    "preview": {
+                        "config_key": "risk.breakeven_trigger_atr",
+                        "old_value": "1.2",
+                        "new_value": "1.5",
+                        "diff_direction": "tighten",
+                    },
+                    "reason": "优化保本触发",
+                }
+            ],
+        }
+    )
+    cards = bubble.findChildren(ActionCard)
+    assert len(cards) == 1
+    cards[0].confirm_btn.click()
+    assert confirms == [("act_ui_1", "hash_abc", "", False)]
+    cards[0].reject_btn.click()
+    assert rejects == [("act_ui_1", "用户拒绝")]
+
+    view.update_action_status("act_ui_1", "succeeded", "已确认并生效")
+    assert cards[0].status_label.text() == "已执行"
+    assert cards[0].confirm_btn.isEnabled() is False
+    assert cards[0].reject_btn.isEnabled() is False
+    view.deleteLater()
+
+
+def test_chat_view_lazy_loads_older_messages_on_scroll_up() -> None:
+    """长历史对话首屏仅渲染最近一页（6 条），滚动到顶部/点击提示后按批前插加载。"""
+    app = _ensure_app()
+    view = ChatView()
+    view.resize(800, 420)
+    msgs = [
+        {"role": "user" if i % 2 == 0 else "assistant", "content": f"消息 #{i}"} for i in range(15)
+    ]
+    view.load_session({"session_id": "cs_lazy", "title": "长对话", "messages": msgs})
+    view.show()
+    app.processEvents()
+
+    # 完整消息缓存保留给导出与 ↑/↓ 历史，但首屏仅创建最近 6 个气泡
+    assert len(view.session_messages()) == 15
+    assert len(view.findChildren(MessageBubble)) == 6
+    assert view._load_older_btn is not None
+    assert "9" in view._load_older_btn.text()
+
+    loaded = view.load_older_messages()
+    assert loaded == 6
+    assert len(view.findChildren(MessageBubble)) == 12
+    assert view._load_older_btn is not None
+    assert "3" in view._load_older_btn.text()
+
+    loaded2 = view.load_older_messages()
+    assert loaded2 == 3
+    assert len(view.findChildren(MessageBubble)) == 15
+    assert view._load_older_btn is None
+    view.deleteLater()

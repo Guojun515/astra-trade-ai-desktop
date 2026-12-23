@@ -169,9 +169,16 @@ class AccountRuntime:
             AccountManager(self.trading_repository, self.adapter),
             risk_gate=self.risk,
         )
-        self.stop_monitor = StopLossMonitor(self.trading, self.risk, self.market)
         self.decision_lookup = decision_lookup
         self.signal_status = signal_status
+        self.stop_monitor = StopLossMonitor(
+            self.trading,
+            self.risk,
+            self.market,
+            strategy_repository=self.strategy_repository,
+            fill_lookup=self.trading_repository.list_fills,
+            signal_status=self.signal_status,
+        )
         self.direct = DirectStrategyEngine(
             self.strategy_repository,
             self.trading,

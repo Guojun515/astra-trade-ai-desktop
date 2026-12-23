@@ -43,12 +43,14 @@ async def reconcile_orphan_stopped_strategies(
         }
         backfilled = False
         if apply:
+            orig_ts = item.get("last_event_at_ms") or item.get("updated_at_ms")
             await repo.append_execution(
                 sid,
                 StrategyEventType.POSITION_CLOSED,
                 status="stopped",
                 message="孤儿状态对账补写：原离场事件缺失（历史价格/盈亏不可回溯）",
                 payload=payload,
+                created_at_ms=int(orig_ts) if orig_ts else None,
             )
             backfilled = True
         results.append({**item, "backfilled": backfilled, "payload": payload})

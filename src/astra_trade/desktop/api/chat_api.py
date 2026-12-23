@@ -55,6 +55,7 @@ class ChatApiClient:
         self,
         *,
         title: str = "新对话",
+        exchange_id: int = 0,
         account_id: int = 0,
         account_label: str = "",
         trade_env: str = "demo",
@@ -67,6 +68,7 @@ class ChatApiClient:
                 "/api/chat/sessions",
                 json_body={
                     "title": title,
+                    "exchange_id": exchange_id,
                     "account_id": account_id,
                     "account_label": account_label,
                     "trade_env": trade_env,
@@ -123,6 +125,55 @@ class ChatApiClient:
     def get_export(self, export_id: str) -> dict[str, Any]:
         """读取导出物元数据。"""
         return dict(self._request("GET", f"/api/chat/exports/{export_id}"))
+
+    def confirm_action(
+        self,
+        action_id: str,
+        *,
+        payload_hash: str,
+        account_id: int = 0,
+        trade_env: str = "demo",
+        confirm_phrase: str = "",
+        expected_live_phrase: str = "",
+        allow_for_session: bool = False,
+    ) -> dict[str, Any]:
+        """人工确认并执行挂起提案。"""
+        body: dict[str, Any] = {
+            "payload_hash": payload_hash,
+            "account_id": account_id,
+            "trade_env": trade_env,
+            "confirm_phrase": confirm_phrase,
+            "expected_live_phrase": expected_live_phrase,
+            "allow_for_session": allow_for_session,
+        }
+        return dict(self._request("POST", f"/api/chat/actions/{action_id}/confirm", json_body=body))
+
+    def reject_action(self, action_id: str, *, reason: str = "") -> dict[str, Any]:
+        """人工拒绝待确认提案。"""
+        return dict(
+            self._request(
+                "POST",
+                f"/api/chat/actions/{action_id}/reject",
+                json_body={"reason": reason},
+            )
+        )
+
+    def list_memories(self) -> list[dict[str, Any]]:
+        """列出用户长期记忆。"""
+        data = self._request("GET", "/api/chat/memories")
+        return list(data) if isinstance(data, list) else []
+
+    def create_memory(self, body: dict[str, Any]) -> dict[str, Any]:
+        """新增一条长期记忆。"""
+        return dict(self._request("POST", "/api/chat/memories", json_body=body))
+
+    def update_memory(self, memory_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        """更新指定长期记忆。"""
+        return dict(self._request("PUT", f"/api/chat/memories/{memory_id}", json_body=body))
+
+    def delete_memory(self, memory_id: str) -> dict[str, Any]:
+        """删除指定长期记忆。"""
+        return dict(self._request("DELETE", f"/api/chat/memories/{memory_id}"))
 
     def list_skills(self) -> list[dict[str, Any]]:
         """列出已安装的 Skill 清单。"""

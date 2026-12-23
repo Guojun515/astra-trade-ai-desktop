@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from astra_trade.desktop.components.chat.action_card import ActionCard
 from astra_trade.desktop.components.chat.cards import (
     FileCard,
     MarketReportCard,
@@ -48,6 +49,8 @@ class MessageBubble(QWidget):
     """单条用户或助手消息单元。"""
 
     report_action_requested = Signal(str, dict)
+    action_confirm_requested = Signal(str, str, str, bool)
+    action_reject_requested = Signal(str, str)
 
     def __init__(
         self,
@@ -64,6 +67,7 @@ class MessageBubble(QWidget):
         created_at_ms: Any = None,
         status: str = "done",
         error: str = "",
+        initial_width: int = 0,
         parent: QWidget | None = None,
     ) -> None:
         """创建消息气泡。"""
@@ -80,8 +84,12 @@ class MessageBubble(QWidget):
         self._latency_ms = int(latency_ms or 0)
         self._created_at_ms = created_at_ms
         self._status = status
-        self._trace_expanded = True
+        # 历史已完成消息默认折叠思考/工具面板并延迟填充超长文本，避免打开会话时渲染数十 KB 推理卡死。
+        self._trace_expanded = status == "streaming"
+        self._reasoning_populated = bool(self._trace_expanded and reasoning)
+        self._tools_populated = bool(self._trace_expanded and self._tool_calls)
         self._tool_chips_widget: ToolCallChips | None = None
+        self._action_cards: dict[str, ActionCard] = {}
         self._last_trace_visible: bool | None = None
         self._last_reasoning_visible: bool | None = None
 
@@ -159,7 +167,9 @@ class MessageBubble(QWidget):
             self.body_label.setTextFormat(Qt.TextFormat.PlainText)
             self.body_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
             root.addWidget(self.body_label)
-            self._sync_user_bubble_width()
+            self._sync_user_bubble_width(
+                avail_override=initial_width if initial_width > 0 else None
+            )
 
             # 占位引用，保持外部接口统一
             self.trace_card = QFrame(self.surface)
@@ -261,7 +271,9 @@ class MessageBubble(QWidget):
         vp = self._reasoning_scroll.viewport()
         if vp is not None:
             vp.setAutoFillBackground(False)
-        self.reasoning_label = QLabel(reasoning, self._reasoning_scroll)
+        self.reasoning_label = QLabel(
+            reasoning if self._reasoning_populated else "", self._reasoning_scroll
+        )
         self.reasoning_label.setObjectName("ChatReasoningText")
         self.reasoning_label.setMinimumWidth(0)
         self.reasoning_label.setWordWrap(True)
@@ -269,17 +281,18 @@ class MessageBubble(QWidget):
         self.reasoning_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self._reasoning_scroll.setWidget(self.reasoning_label)
         rb_layout.addWidget(self._reasoning_scroll)
-        self.reasoning_block.setVisible(bool(reasoning))
+        self.reasoning_block.setVisible(bool(reasoning) and self._trace_expanded)
         tb_layout.addWidget(self.reasoning_block)
 
         self._tools_box = QVBoxLayout()
         self._tools_box.setContentsMargins(0, 0, 0, 0)
         self._tools_box.setSpacing(6)
         tb_layout.addLayout(self._tools_box)
+        self._trace_body.setVisible(self._trace_expanded)
         trace_layout.addWidget(self._trace_body)
 
         root.addWidget(self.trace_card)
-        if self._tool_calls:
+        if self._tools_populated:
             self._rebuild_tools()
         self._sync_trace_visibility()
 
@@ -335,12 +348,20 @@ class MessageBubble(QWidget):
 
     def _toggle_trace(self, checked: bool) -> None:
         self._trace_expanded = bool(checked)
+        if self._trace_expanded:
+            if self._reasoning_text and not self._reasoning_populated:
+                self.reasoning_label.setText(self._reasoning_text)
+                self._reasoning_populated = True
+                self.reasoning_block.setVisible(True)
+            if self._tool_calls and not self._tools_populated:
+                self._rebuild_tools()
+                self._tools_populated = True
         self._trace_body.setVisible(self._trace_expanded)
         self.reasoning_toggle.setText(self._trace_title_text())
 
     def _sync_trace_visibility(self) -> None:
         has_trace = bool(self._reasoning_text or self._tool_calls)
-        has_reasoning = bool(self._reasoning_text)
+        has_reasoning = bool(self._reasoning_text) and self._trace_expanded
         if self._last_trace_visible != has_trace:
             self._last_trace_visible = has_trace
             self.trace_card.setVisible(has_trace)
@@ -371,6 +392,7 @@ class MessageBubble(QWidget):
             self._tools_box.addWidget(self._tool_chips_widget)
 
     def _render_body_and_cards(self, *, markdown: bool = False) -> None:
+        self._action_cards.clear()
         while self._cards_box.count():
             item = self._cards_box.takeAt(0)
             if item and item.widget() is not None:
@@ -418,12 +440,35 @@ class MessageBubble(QWidget):
                 self._cards_box.addWidget(
                     TableCard(str(card.get("title") or "数据表格"), card["rows"], self.surface)
                 )
+            elif ctype == "action":
+                ac = ActionCard(card, self.surface)
+                ac.confirm_requested.connect(self.action_confirm_requested.emit)
+                ac.reject_requested.connect(self.action_reject_requested.emit)
+                aid = str(card.get("action_id") or "")
+                if aid:
+                    self._action_cards[aid] = ac
+                self._cards_box.addWidget(ac)
 
-    def _sync_user_bubble_width(self) -> None:
-        """按内容自然宽度舒展用户气泡（最宽与 AI 回复等宽），避免短句被挤成竖长条。"""
+    def set_action_status(self, action_id: str, status: str, detail: str = "") -> None:
+        """更新气泡内指定提案确认卡的状态并同步本地卡片缓存。"""
+        for card in self._cards:
+            if (
+                isinstance(card, dict)
+                and str(card.get("type") or "") == "action"
+                and str(card.get("action_id") or "") == action_id
+            ):
+                card["status"] = status
+                if detail:
+                    card["error"] = detail
+        widget = self._action_cards.get(action_id)
+        if widget is not None:
+            widget.set_status(status, detail)
+
+    def _sync_user_bubble_width(self, *, avail_override: int | None = None) -> None:
+        """按内容自然宽度舒展用户气泡（最宽与 AI 回复等宽），避免短句被挤成竖长条或首帧变形闪烁。"""
         if not self._is_user:
             return
-        avail = self.width()
+        avail = avail_override if avail_override is not None else self.width()
         if avail <= 0:
             self.surface.setMinimumWidth(0)
             self.surface.setMaximumWidth(16_777_215)
@@ -433,8 +478,10 @@ class MessageBubble(QWidget):
         # 预留左右内边距与 QSS/DPI 误差，避免临界处多折一行
         natural_w = max(fm.horizontalAdvance(line) for line in lines) + 40
         target_w = max(48, min(avail, natural_w))
-        self.surface.setMaximumWidth(avail)
-        self.surface.setMinimumWidth(target_w)
+        if self.surface.maximumWidth() != avail:
+            self.surface.setMaximumWidth(avail)
+        if self.surface.minimumWidth() != target_w:
+            self.surface.setMinimumWidth(target_w)
 
     def resizeEvent(self, event: QResizeEvent) -> None:
         """窗口缩放时同步调整用户气泡宽度上限与自然宽度。"""
@@ -493,8 +540,14 @@ class MessageBubble(QWidget):
         self._reasoning_text = reasoning
         self._tool_calls = list(tool_calls)
         self._cards = list(cards)
-        self.reasoning_label.setText(reasoning)
-        self._rebuild_tools()
+        if self._trace_expanded:
+            self.reasoning_label.setText(reasoning)
+            self._reasoning_populated = bool(reasoning)
+            self._rebuild_tools()
+            self._tools_populated = bool(self._tool_calls)
+        else:
+            self._reasoning_populated = False
+            self._tools_populated = False
         self._sync_trace_visibility()
         self.update_meta(
             model=model,

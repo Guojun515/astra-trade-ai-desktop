@@ -242,7 +242,7 @@ class RiskPage(BasePage):
         self.take_profit_atr_multiplier.setDecimals(2)
         self.take_profit_atr_multiplier.setSingleStep(0.5)
         self.take_profit_atr_multiplier.setValue(4.0)
-        self.take_profit_atr_multiplier.setSpecialValueText("不设上限")
+        self.take_profit_atr_multiplier.setSpecialValueText("不设兜底")
         self.take_profit_atr_multiplier.setSuffix(" ×ATR")
         take_profit.add(
             Field(
@@ -256,9 +256,9 @@ class RiskPage(BasePage):
         take_profit.add(self.take_profit_field)
         take_profit.add(
             Field(
-                "上限止盈",
+                "兜底止盈",
                 _expanding(self.take_profit_atr_multiplier),
-                hint="AGENT 模式默认兜底止盈倍数（0=不设上限）",
+                hint="AGENT 模式默认兜底止盈倍数（0=不设兜底；信号有目标价时直接沿用目标价，不裁剪）",
                 width=0,
                 parent=self.stop_panel,
             )

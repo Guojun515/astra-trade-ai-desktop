@@ -87,6 +87,7 @@ class TradeFill(Base):
     exchange_trade_id: Mapped[str] = mapped_column(String(64), index=True)
     exchange_order_id: Mapped[str] = mapped_column(String(64), index=True)
     local_order_id: Mapped[str] = mapped_column(String(64), index=True)
+    strategy_id: Mapped[str | None] = mapped_column(String(64), index=True, nullable=True)
 
     symbol: Mapped[str] = mapped_column(String(64), index=True)
     side: Mapped[str] = mapped_column(String(16))

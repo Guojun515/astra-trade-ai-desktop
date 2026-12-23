@@ -180,17 +180,31 @@ class DirectStrategyEngine:
             position_side="both",
         )
         await self._repository.update_status(strategy.strategy_id, StrategyStatus.STARTING)
+        stop_distance = abs(plan.price - plan.stop_loss_price)
+        atr_band = atr * risk_config.atr_multiplier
+        stop_atr_ratio = (
+            str((stop_distance / atr_band).quantize(Decimal("0.0001"))) if atr_band > 0 else None
+        )
         await self._repository.append_execution(
             strategy.strategy_id,
             StrategyEventType.PLAN_GENERATED,
             status="planned",
             message=f"{plan.side} {money_text(plan.volume)} @ {money_text(plan.price)}",
             payload={
+                "stop_source": plan.reason,
+                "entry_price": str(plan.price),
+                "stop_price": str(plan.stop_loss_price),
                 "stop_loss_price": str(plan.stop_loss_price),
+                "stop_distance": str(stop_distance),
                 "take_profit_price": (
                     str(plan.take_profit_price) if plan.take_profit_price is not None else None
                 ),
                 "atr": str(atr),
+                "atr_value": str(atr),
+                "atr_timeframe": risk_config.atr_timeframe,
+                "atr_period": risk_config.atr_period,
+                "atr_multiplier": str(risk_config.atr_multiplier),
+                "stop_atr_ratio": stop_atr_ratio,
                 "position_side": plan.position_side,
                 "amount": str(config.amount),
                 "notional": str(plan.notional),
@@ -415,7 +429,22 @@ class DirectStrategyEngine:
             )
         fill_metrics = await self._summarize_order_fills(order.local_order_id)
         await self._repository.update_status(strategy.strategy_id, final_status)
-        exit_kind = "agent_early_stop" if reason.startswith("early_stop:") else "manual"
+        if reason.startswith("early_stop:"):
+            exit_cause = "agent_early_stop"
+        elif reason.startswith("take_profit"):
+            exit_cause = "take_profit"
+        elif reason in {
+            "stop_loss",
+            "trailing_stop",
+            "take_profit",
+            "agent_early_stop",
+            "entry_expired",
+            "entry_invalidated_drift",
+            "entry_invalidated_stop",
+        }:
+            exit_cause = reason
+        else:
+            exit_cause = "manual"
         await self._repository.append_execution(
             strategy.strategy_id,
             StrategyEventType.POSITION_CLOSED,
@@ -423,8 +452,9 @@ class DirectStrategyEngine:
             message=reason,
             payload={
                 "local_order_id": order.local_order_id,
-                "exit_kind": exit_kind,
-                "exit_cause": reason,
+                "exit_kind": exit_cause,
+                "exit_cause": exit_cause,
+                "detail": reason,
                 "exit_price": str(order.avg_price) if order.avg_price else None,
                 "exit_qty": str(order.filled_volume) if order.filled_volume else None,
                 "fee": fill_metrics["fee"],
@@ -848,6 +878,8 @@ class DirectStrategyEngine:
                     message=cancel_reason,
                     payload={
                         "local_order_id": order_id,
+                        "exit_cause": cancel_reason,
+                        "exit_kind": cancel_reason,
                         "price": str(price),
                         "planned_price": str(planned_price) if planned_price else None,
                         "market_price_at_expiry": str(price),

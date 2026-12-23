@@ -466,6 +466,7 @@ class AiAgentPage(BasePage):
         self._chat_items: dict[str, _ChatSessionItem] = {}
         self._active_chat_session_id: str = ""
         self._active_chat_run_id: str = ""
+        self._chat_select_seq: int = 0
         self._pending_chat_attachments: list[dict[str, str]] = []
         self._auto_section_expanded: bool = True
         self._chat_section_expanded: bool = True
@@ -754,6 +755,8 @@ class AiAgentPage(BasePage):
             lambda: self.navigation_requested.emit("agent_config")
         )
         self.chat_view.report_action_requested.connect(self._on_report_action_requested)
+        self.chat_view.action_confirm_requested.connect(self._on_chat_action_confirm)
+        self.chat_view.action_reject_requested.connect(self._on_chat_action_reject)
         self.workspace_stack.addWidget(self.chat_view)
         card_layout.addWidget(self.workspace_stack, 1)
 
@@ -961,6 +964,7 @@ class AiAgentPage(BasePage):
         try:
             created = self._chat_client.create_session(
                 title="新对话",
+                exchange_id=self.context.exchange_id,
                 account_id=self.context.account_id,
                 account_label=self.context.account_scope(),
                 trade_env="demo" if self.context.account_demo else "live",
@@ -976,25 +980,61 @@ class AiAgentPage(BasePage):
             self._select_chat_session(sid)
 
     def _select_chat_session(self, session_id: str) -> None:
-        """切换并加载指定对话会话。"""
+        """异步切换并加载指定对话会话，避免同步 HTTP 请求阻塞主界面造成卡顿。"""
         self._active_chat_session_id = session_id
         self._pending_chat_attachments = []
+        self._chat_select_seq += 1
+        seq = self._chat_select_seq
         self.stream_item.set_selected(False)
         for sid, item in self._chat_items.items():
             item.set_selected(sid == session_id)
         self.workspace_stack.setCurrentWidget(self.chat_view)
-        if self._chat_client is not None:
-            try:
-                detail = self._chat_client.get_session(session_id)
-                self._refresh_chat_extensions()
+        if self._chat_ws is not None:
+            self._chat_ws.set_session(session_id)
+        if self._chat_client is None:
+            return
+        chat_client = self._chat_client
+        sess_meta = next(
+            (s for s in self._chat_sessions if s.get("session_id") == session_id),
+            {},
+        )
+        if sess_meta.get("title"):
+            self.chat_view.title_label.setText(str(sess_meta["title"]))
+        self.chat_view._set_status_pill("• 加载中…", "accent")
+
+        def _fetch(_backend: BackendApiClient) -> dict[str, Any]:
+            detail = chat_client.get_session(session_id)
+            skills: list[dict[str, Any]] | None = None
+            plugins: list[dict[str, Any]] | None = None
+            with contextlib.suppress(Exception):
+                skills = chat_client.list_skills()
+            with contextlib.suppress(Exception):
+                plugins = chat_client.list_tool_sources()
+            return {"detail": detail, "skills": skills, "plugins": plugins}
+
+        def _done(payload: Any) -> None:
+            if seq != self._chat_select_seq or self._active_chat_session_id != session_id:
+                return
+            if not isinstance(payload, dict):
+                return
+            detail = payload.get("detail")
+            skills = payload.get("skills")
+            plugins = payload.get("plugins")
+            if isinstance(skills, list) or isinstance(plugins, list):
+                self.chat_view.set_available_extensions(skills or [], plugins or [])
+            if isinstance(detail, dict):
                 self.chat_view.set_models(
                     self._models, selected_id=str(detail.get("model_id") or "")
                 )
                 self.chat_view.load_session(detail)
-            except Exception as exc:
-                show_toast(self, f"读取会话失败：{exc}", self.context.theme.tokens, level="error")
-        if self._chat_ws is not None:
-            self._chat_ws.set_session(session_id)
+
+        def _fail(message: str) -> None:
+            if seq != self._chat_select_seq:
+                return
+            self.chat_view._set_status_pill("• 加载失败", "danger")
+            show_toast(self, f"读取会话失败：{message}", self.context.theme.tokens, level="error")
+
+        self.context.fetch_async(_fetch, _done, _fail)
 
     def _on_chat_model_changed(self, model_id: str) -> None:
         """持久化当前会话选中的 AI 模型。"""
@@ -1170,6 +1210,73 @@ class AiAgentPage(BasePage):
         except Exception as exc:
             show_toast(self, f"清除失败：{exc}", self.context.theme.tokens, level="error")
 
+    def _on_chat_action_confirm(
+        self,
+        action_id: str,
+        payload_hash: str,
+        confirm_phrase: str,
+        allow_for_session: bool,
+    ) -> None:
+        """人工点击确认卡片后调用后台执行写操作提案。"""
+        if not action_id or self._chat_client is None:
+            return
+        sess = next(
+            (s for s in self._chat_sessions if s.get("session_id") == self._active_chat_session_id),
+            {},
+        )
+        trade_env = str(sess.get("trade_env") or ("demo" if self.context.account_demo else "live"))
+        expected_phrase = (
+            self.context.account_code or self.context.account_name or "LIVE"
+            if trade_env == "live"
+            else ""
+        )
+        try:
+            res = self._chat_client.confirm_action(
+                action_id,
+                payload_hash=payload_hash,
+                account_id=self.context.account_id,
+                trade_env=trade_env,
+                confirm_phrase=confirm_phrase,
+                expected_live_phrase=expected_phrase,
+                allow_for_session=allow_for_session,
+            )
+            status = str(res.get("status") or "succeeded")
+            err = str(res.get("error") or "")
+            detail = err or ("已确认并生效" if status == "succeeded" else "")
+            self.chat_view.update_action_status(action_id, status, detail)
+            level = "success" if status == "succeeded" else "warning"
+            show_toast(
+                self,
+                detail or f"提案状态：{status}",
+                self.context.theme.tokens,
+                level=level,
+            )
+        except Exception as exc:
+            err_text = str(exc)
+            detail_msg = err_text
+            response = getattr(exc, "response", None)
+            if response is not None:
+                with contextlib.suppress(Exception):
+                    payload = response.json()
+                    if isinstance(payload, dict) and payload.get("detail"):
+                        detail_msg = str(payload["detail"])
+            self.chat_view.update_action_status(action_id, "failed", detail_msg)
+            show_toast(
+                self, f"确认执行失败：{detail_msg}", self.context.theme.tokens, level="error"
+            )
+
+    def _on_chat_action_reject(self, action_id: str, reason: str) -> None:
+        """人工点击拒绝按钮后作废待确认提案。"""
+        if not action_id or self._chat_client is None:
+            return
+        try:
+            res = self._chat_client.reject_action(action_id, reason=reason)
+            status = str(res.get("status") or "rejected")
+            self.chat_view.update_action_status(action_id, status, reason or "已拒绝")
+            show_toast(self, "已拒绝该写操作提案", self.context.theme.tokens, level="info")
+        except Exception as exc:
+            show_toast(self, f"拒绝提案失败：{exc}", self.context.theme.tokens, level="error")
+
     def _on_report_action_requested(self, action_key: str, data: dict[str, Any]) -> None:
         """响应研判报告卡片底部快捷操作按钮。"""
         symbol = str(data.get("symbol") or "当前标的")
@@ -1264,16 +1371,21 @@ class AiAgentPage(BasePage):
         ]
         skill_cards = self.chat_view.active_skill_cards()
         self._pending_chat_attachments.clear()
-        self.chat_view.input_bar.set_attachments([])
-        self.chat_view.set_active_skills([])
-        self.chat_view.append_message(
-            {
-                "role": "user",
-                "content": text,
-                "cards": [*skill_cards, *att_cards],
-            }
-        )
-        self.chat_view.begin_streaming()
+        self.chat_view.setUpdatesEnabled(False)
+        try:
+            self.chat_view.input_bar.set_attachments([])
+            self.chat_view.set_active_skills([])
+            self.chat_view.append_message(
+                {
+                    "role": "user",
+                    "content": text,
+                    "cards": [*skill_cards, *att_cards],
+                }
+            )
+            self.chat_view.begin_streaming()
+        finally:
+            self.chat_view.setUpdatesEnabled(True)
+            self.chat_view.update()
         try:
             selected_model = self.chat_view.selected_model_id() or None
             res = self._chat_client.send_message(

@@ -40,6 +40,7 @@ def main() -> int:
     from astra_trade.desktop.stores.context import DesktopContext, parse_ui_settings
     from astra_trade.desktop.styles.app_icon import load_app_icon, set_windows_app_user_model_id
     from astra_trade.desktop.styles.theme_manager import ThemeManager, ThemeName
+    from astra_trade.desktop.utils.wheel_guard import install_wheel_guard
 
     # Windows 任务栏按 AppUserModelID 归组，必须在 QApplication 之前设置，
     # 否则窗口会挂在 python.exe 条目下并显示解释器图标。
@@ -48,6 +49,7 @@ def main() -> int:
     app = QApplication.instance() or QApplication([])
     app.setStyle("Fusion")
     app.setWindowIcon(load_app_icon())
+    install_wheel_guard(app)
 
     skip_splash = os.environ.get("ASTRA_SKIP_SPLASH", "").lower() in {
         "1",

@@ -53,17 +53,43 @@ def build_param_glossary(specs: Sequence[Mapping[str, Any]]) -> str:
     return "\n".join(lines)
 
 
+_PERMISSION_MODE_PROMPTS: dict[str, str] = {
+    "read_only": (
+        "当前会话权限档位：只读（read_only）。仅可使用只读查询与导出工具，"
+        "不得修改任何风控/Agent/对话配置或执行策略写操作；如用户要求修改，请说明当前为只读模式。"
+    ),
+    "ask": (
+        "当前会话权限档位：询问（ask）。已开放配置修改（update_setting）与策略写操作工具。"
+        "调用后系统会自动生成待人工确认的提案卡片，并不会立刻生效——"
+        "请明确告知用户「已生成确认卡片，点击确认后生效」，不要声称已完成修改。"
+        "强制止损（stop_loss_enabled）与 API 凭证属 L4 安全底线，禁止修改。"
+    ),
+    "auto": (
+        "当前会话权限档位：自动（auto）。可直接调用 update_setting 修改非 L4 的 "
+        "risk.* / agent.* / setup.* / chat.* 参数，也可直接调用策略创建/调整/停止/平仓工具"
+        "（仍受风控预检与强制止损 L4 硬底线约束）。"
+        "如果工具返回 action_card / pending_confirm（如实盘 L3 操作），请提醒用户点击确认卡片后生效。"
+    ),
+}
+
+
 def build_system_prompt(
     base_prompt: str,
     *,
     account_label: str = "",
     trade_env: str = "demo",
+    permission_mode: str = "read_only",
     summary: str = "",
     attachments: Sequence[ChatAttachmentRecord] = (),
     param_glossary: str = "",
+    memories_prompt: str = "",
 ) -> str:
-    """拼装系统提示词（附加账户上下文、动态参数名对照规范、历史摘要与附件索引提示）。"""
+    """拼装系统提示词（附加权限档位说明、固定格式词条、记忆、账户上下文、参数对照表、摘要与附件索引）。"""
     parts = [base_prompt.strip()]
+    mode_key = (permission_mode or "read_only").strip().lower()
+    parts.append(_PERMISSION_MODE_PROMPTS.get(mode_key, _PERMISSION_MODE_PROMPTS["read_only"]))
+    if memories_prompt.strip():
+        parts.append(memories_prompt.strip())
     if param_glossary.strip():
         parts.append(param_glossary.strip())
     env_label = "实盘" if trade_env == "live" else "模拟盘"

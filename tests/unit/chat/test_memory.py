@@ -2,6 +2,12 @@
 
 from __future__ import annotations
 
+import os
+from typing import Any
+
+import pytest
+
+from astra_trade.backend.modules.agent.chat.engine.context import build_system_prompt
 from astra_trade.backend.modules.agent.chat.engine.memory import format_memories_prompt
 from astra_trade.backend.modules.agent.chat.engine.planner import PlanStep, build_plan_card
 
@@ -20,9 +26,112 @@ def test_memory_scoping_and_plan_card() -> None:
     assert "其他账户隐私" not in prompt
     assert "已停用偏好" not in prompt
 
+    sys_prompt = build_system_prompt("基础提示", permission_mode="ask", memories_prompt=prompt)
+    assert "主账户偏好波段" in sys_prompt
+    assert "系统字段输出格式：标题（字段）" not in build_system_prompt(
+        "基础提示", permission_mode="ask"
+    )
+
     card = build_plan_card(
         "BTC 复盘",
         [PlanStep(1, "拉取成交", "get_orders"), PlanStep(2, "导出报表", "export_report")],
     )
     assert card["type"] == "plan"
     assert len(card["steps"]) == 2
+
+
+@pytest.mark.asyncio
+async def test_chat_runtime_memory_crud_and_persistence(tmp_path: Any) -> None:
+    """验证 ChatRuntime 长期记忆增删改查、重启恢复与空内容校验。"""
+    from astra_trade.backend.modules.agent.chat.service.chat_service import ChatRuntime
+    from astra_trade.common.config import get_settings
+
+    store: dict[str, str] = {}
+
+    class _FakeSysConfig:
+        async def get(self, key: str) -> str | None:
+            return store.get(key)
+
+        async def set(self, key: str, value: str, *, description: str = "") -> None:
+            store[key] = value
+
+    settings = get_settings().model_copy(update={"data_dir": tmp_path})
+    rt = ChatRuntime(settings=settings, session_factory=object())
+    rt._sys_config = _FakeSysConfig()  # type: ignore[assignment]
+
+    with pytest.raises(ValueError, match="不能为空"):
+        await rt.create_memory({"content": "   "})
+
+    m1 = await rt.create_memory(
+        {"category": "output_format", "scope": "global", "content": "优先用表格汇报"}
+    )
+    assert m1["memory_id"].startswith("mem_")
+    m2 = await rt.create_memory(
+        {"category": "trading_habit", "scope": "account", "account_id": 7, "content": "主看 BTC"}
+    )
+    assert len(rt.list_memories()) == 2
+
+    updated = await rt.update_memory(
+        m1["memory_id"], {"content": "优先用精简表格", "enabled": False}
+    )
+    assert updated["content"] == "优先用精简表格"
+    assert updated["enabled"] is False
+
+    # 模拟重启恢复
+    rt2 = ChatRuntime(settings=settings, session_factory=object())
+    rt2._sys_config = _FakeSysConfig()  # type: ignore[assignment]
+    await rt2._load_persisted_chat_memories()
+    assert len(rt2.list_memories()) == 2
+
+    assert await rt2.delete_memory(m2["memory_id"]) is True
+    assert await rt2.delete_memory("mem_missing") is False
+    assert len(rt2.list_memories()) == 1
+
+    # 首次初始化（键不存在）自动种子化默认输出格式记忆；清空后不会强行复活
+    empty_store: dict[str, str] = {}
+
+    class _SeedSysConfig:
+        async def get(self, key: str) -> str | None:
+            return empty_store.get(key)
+
+        async def set(self, key: str, value: str, *, description: str = "") -> None:
+            empty_store[key] = value
+
+    rt3 = ChatRuntime(settings=settings, session_factory=object())
+    rt3._sys_config = _SeedSysConfig()  # type: ignore[assignment]
+    await rt3._load_persisted_chat_memories()
+    seeded = rt3.list_memories()
+    assert len(seeded) == 1
+    assert seeded[0]["content"] == "系统字段输出格式：标题（字段）"
+    assert await rt3.delete_memory(seeded[0]["memory_id"]) is True
+
+    rt4 = ChatRuntime(settings=settings, session_factory=object())
+    rt4._sys_config = _SeedSysConfig()  # type: ignore[assignment]
+    await rt4._load_persisted_chat_memories()
+    assert rt4.list_memories() == []
+
+
+def test_memory_editor_dialog_validation_and_payload() -> None:
+    """MemoryEditorDialog 应拦截空内容并正确输出全局/账户级载荷。"""
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    from astra_trade.desktop.views.config.agent_config.memory_dialog import MemoryEditorDialog
+
+    app = QApplication.instance() or QApplication([])
+    dlg = MemoryEditorDialog(account_id=3, account_label="模拟账户")
+    dlg._on_save()
+    assert dlg.error_label.isHidden() is False
+    dlg.category_combo.setCurrentIndex(dlg.category_combo.findData("output_format"))
+    dlg.scope_combo.setCurrentIndex(dlg.scope_combo.findData("account"))
+    dlg.content_edit.setPlainText("先给结论再给指标")
+    payload = dlg.payload()
+    assert payload == {
+        "category": "output_format",
+        "scope": "account",
+        "account_id": 3,
+        "content": "先给结论再给指标",
+        "enabled": True,
+    }
+    dlg.deleteLater()
+    assert app is not None

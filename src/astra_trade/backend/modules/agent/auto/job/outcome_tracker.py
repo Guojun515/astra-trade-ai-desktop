@@ -179,8 +179,34 @@ def evaluate_signal_outcome(
     }
 
 
+def compute_signal_realized_r(
+    signal: Mapping[str, Any],
+    metrics: Mapping[str, Any],
+) -> Decimal | None:
+    """按真实成交净盈亏 / 初始风险额计算信号的扣费净 ``realized_r``（未平仓返回 ``None``）。"""
+    status = str(metrics.get("status") or "").strip().lower()
+    if status in {"running", "pending_entry", "starting"}:
+        return None
+    raw_entry = metrics.get("entry_price") or signal.get("suggested_entry")
+    raw_stop = metrics.get("stop_loss_price") or signal.get("stop_price")
+    raw_close_vol = metrics.get("close_volume")
+    raw_net_pnl = metrics.get("net_pnl")
+    raw_cs = metrics.get("contract_size") or "1"
+    if not (raw_entry and raw_stop and raw_close_vol and raw_net_pnl is not None):
+        return None
+    entry = Decimal(str(raw_entry))
+    stop = Decimal(str(raw_stop))
+    close_vol = Decimal(str(raw_close_vol))
+    net_pnl = Decimal(str(raw_net_pnl))
+    contract_size = Decimal(str(raw_cs))
+    total_risk = abs(entry - stop) * contract_size * close_vol
+    if total_risk <= 0 or close_vol <= 0:
+        return None
+    return (net_pnl / total_risk).quantize(Decimal("0.0001"))
+
+
 class OutcomeTracker:
-    """定期回填到期信号的 ``signal_outcome`` 统计记录。"""
+    """定期回填到期信号的 ``signal_outcome`` 统计记录与真实成交 ``realized_r``。"""
 
     def __init__(
         self,
@@ -190,14 +216,44 @@ class OutcomeTracker:
         horizons: Sequence[str] = ("4h", "24h", "72h"),
         fee_rate: Decimal = Decimal("0.0006"),
     ) -> None:
-        """绑定信号仓储与 K 线读取器（需提供 ``get_kline(symbol, tf, limit)``）。"""
+        """绑定信号仓储与 K 线/成交读取器。"""
         self._repo = repository
         self._fetcher = kline_fetcher
         self._horizons = tuple(horizons)
         self._fee_rate = fee_rate
 
+    async def backfill_realized_r(self) -> int:
+        """将已平仓策略的真实成交净 ``realized_r`` 回填到 ``signal_outcome``。"""
+        loader = getattr(self._fetcher, "list_strategy_realized_metrics", None)
+        if not callable(loader):
+            return 0
+        pending = await self._repo.list_signals_needing_realized_r(limit=200)
+        if not pending:
+            return 0
+        strat_ids = list(
+            dict.fromkeys(
+                str(sig.get("strategy_id") or "").strip()
+                for sig in pending
+                if str(sig.get("strategy_id") or "").strip()
+            )
+        )
+        metrics_map = await loader(strat_ids)
+        if not isinstance(metrics_map, Mapping):
+            return 0
+        updated = 0
+        for sig in pending:
+            sid = str(sig.get("strategy_id") or "").strip()
+            metrics = metrics_map.get(sid)
+            if not isinstance(metrics, Mapping):
+                continue
+            r_val = compute_signal_realized_r(sig, metrics)
+            if r_val is None:
+                continue
+            updated += await self._repo.set_realized_r(str(sig["signal_id"]), r_val)
+        return updated
+
     async def run_once(self, *, now_ms: int | None = None) -> int:
-        """检查所有到期且未回填的信号，拉取 1h 闭合 K 线并写入 ``signal_outcome``。"""
+        """检查所有到期且未回填的信号，拉取 1h 闭合 K 线并回填 ``simulated_r`` / ``realized_r``。"""
         ts = now_ms if now_ms is not None else utc_now_ms()
         updated = 0
         frame_cache: dict[str, BarFrame] = {}
@@ -225,7 +281,16 @@ class OutcomeTracker:
                 )
                 await self._repo.upsert_outcome(outcome)
                 updated += 1
+        try:
+            updated += await self.backfill_realized_r()
+        except Exception as exc:
+            logger.warning("scanner.outcome_realized_r_failed", error=str(exc))
         return updated
 
 
-__all__ = ["HORIZON_MS", "OutcomeTracker", "evaluate_signal_outcome"]
+__all__ = [
+    "HORIZON_MS",
+    "OutcomeTracker",
+    "compute_signal_realized_r",
+    "evaluate_signal_outcome",
+]

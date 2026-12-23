@@ -57,7 +57,9 @@ class ChatToolDeps:
     list_fills: Callable[[str, int, int], Awaitable[dict[str, Any]]] | None = None
     get_strategy_history: Callable[[str, int], Awaitable[dict[str, Any]]] | None = None
     list_agent_decisions: Callable[[str, str, int], Awaitable[dict[str, Any]]] | None = None
+    list_signals: Callable[[str, str, str, bool, int, int], Awaitable[dict[str, Any]]] | None = None
     get_agent_config_safe: Callable[[], Awaitable[dict[str, Any]]] | None = None
+    update_setting: Callable[[str, Any, str], Awaitable[dict[str, Any]]] | None = None
     mask_amounts_provider: Callable[[], bool] = lambda: False
 
 
@@ -507,6 +509,50 @@ def build_chat_tools(deps: ChatToolDeps) -> ToolRegistry:
             )
         )
 
+    if deps.list_signals is not None:
+        _sig_fn = deps.list_signals
+
+        async def list_signals(args: Mapping[str, Any]) -> dict[str, Any]:
+            sym = str(args.get("symbol") or "").strip().upper()
+            status = str(args.get("status") or "").strip().lower()
+            setup_type = str(args.get("setup_type") or "").strip().lower()
+            include_outcomes = bool(args.get("include_outcomes", True))
+            limit = max(1, min(200, int(args.get("limit") or 50)))
+            since_ms = max(0, int(args.get("since_ms") or 0))
+            return _apply_redaction(
+                await _sig_fn(sym, status, setup_type, include_outcomes, limit, since_ms)
+            )
+
+        registry.register(
+            ToolDefinition(
+                "list_signals",
+                "只读查询机会引擎信号记录（含影子信号 shadow、candidate、approved、rejected、expired、filled、closed 及评估结果 signal_outcome）。",
+                list_signals,
+                enabled_for=("chat",),
+                schema={
+                    "type": "object",
+                    "properties": {
+                        "symbol": {"type": "string", "description": "可选，如 BTC-USDT"},
+                        "status": {
+                            "type": "string",
+                            "description": "可选，如 shadow / candidate / approved / rejected / expired / filled / closed",
+                        },
+                        "setup_type": {"type": "string", "description": "可选，形态类型过滤"},
+                        "include_outcomes": {
+                            "type": "boolean",
+                            "default": True,
+                            "description": "是否附带多周期评估结果（signal_outcome）",
+                        },
+                        "limit": {"type": "integer", "default": 50},
+                        "since_ms": {
+                            "type": "integer",
+                            "default": 0,
+                            "description": "可选，仅返回 created_at_ms >= since_ms 的信号（UTC 毫秒时间戳）",
+                        },
+                    },
+                },
+            )
+        )
     if deps.get_agent_config_safe is not None:
         _cfg_fn = deps.get_agent_config_safe
 
@@ -516,10 +562,50 @@ def build_chat_tools(deps: ChatToolDeps) -> ToolRegistry:
         registry.register(
             ToolDefinition(
                 "get_agent_config_safe",
-                "只读读取 Agent 调度配置与可用模型参数（强制剔除 API Key、密文与访问令牌）。",
+                "只读读取 Agent 调度配置、机会引擎（setup_config）与可用模型参数（强制剔除 API Key、密文与访问令牌）。",
                 get_agent_config_safe,
                 enabled_for=("chat",),
                 schema={"type": "object", "properties": {}},
+            )
+        )
+    if deps.update_setting is not None:
+        _upd_fn = deps.update_setting
+
+        async def update_setting(args: Mapping[str, Any]) -> dict[str, Any]:
+            key = str(args.get("config_key") or "").strip()
+            if not key:
+                raise ToolError("config_key 不能为空")
+            if "new_value" not in args:
+                raise ToolError("new_value 不能为空")
+            reason = str(args.get("reason") or "").strip()
+            return await _upd_fn(key, args["new_value"], reason)
+
+        registry.register(
+            ToolDefinition(
+                "update_setting",
+                "修改系统配置项（支持 risk.*、agent.*、setup.*、chat.* 非 L4 参数，如 risk.breakeven_trigger_atr、"
+                "risk.trailing_stop_atr、agent.max_tool_calls、setup.min_score、setup.min_net_rr、setup.mode）；"
+                "询问模式下会生成确认卡片，自动模式下直接生效（强制止损与 API 凭证永远禁止修改）。",
+                update_setting,
+                write=True,
+                enabled_for=("chat",),
+                schema={
+                    "type": "object",
+                    "properties": {
+                        "config_key": {
+                            "type": "string",
+                            "description": "配置键，如 risk.breakeven_trigger_atr / agent.max_tool_calls / setup.min_score",
+                        },
+                        "new_value": {
+                            "description": "新值（数字、布尔、字符串或列表，需符合配置类型）",
+                        },
+                        "reason": {
+                            "type": "string",
+                            "description": "修改原因说明（用于确认卡片与审计日志）",
+                        },
+                    },
+                    "required": ["config_key", "new_value"],
+                },
             )
         )
     return registry

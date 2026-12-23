@@ -274,16 +274,27 @@ def _snapshot_at(
     )
     bull_div, bear_div = _rsi_divergences(frame, rsi_arr, swing_highs, swing_lows, up_to_index=idx)
 
-    dist_sup = (
-        (close_val - supports[0].band_high) / atr_val
-        if supports and atr_val is not None and atr_val > _EPS
-        else None
-    )
-    dist_res = (
-        (resistances[0].band_low - close_val) / atr_val
-        if resistances and atr_val is not None and atr_val > _EPS
-        else None
-    )
+    # 距离口径只取顺向侧（支撑在现价下方/带内，阻力在现价上方/带内），避免刺穿时出现负距离。
+    if supports and atr_val is not None and atr_val > _EPS:
+        sup_below = [z for z in supports if z.band_high <= close_val]
+        if sup_below:
+            dist_sup = (close_val - sup_below[0].band_high) / atr_val
+        elif any(z.band_low <= close_val <= z.band_high for z in supports):
+            dist_sup = 0.0
+        else:
+            dist_sup = None
+    else:
+        dist_sup = None
+    if resistances and atr_val is not None and atr_val > _EPS:
+        res_above = [z for z in resistances if z.band_low >= close_val]
+        if res_above:
+            dist_res = (res_above[0].band_low - close_val) / atr_val
+        elif any(z.band_low <= close_val <= z.band_high for z in resistances):
+            dist_res = 0.0
+        else:
+            dist_res = None
+    else:
+        dist_res = None
     last_sh = swing_highs[-1].price if swing_highs else None
     last_sl = swing_lows[-1].price if swing_lows else None
 

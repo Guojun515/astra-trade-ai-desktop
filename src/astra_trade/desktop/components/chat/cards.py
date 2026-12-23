@@ -556,7 +556,7 @@ class MarketReportCard(QFrame):
 
 
 class TableCard(QFrame):
-    """结构化表格预览卡片（默认展示前 10 行，避免长表撑爆气泡）。"""
+    """结构化表格预览卡片（默认折叠为摘要行，点击按需创建 ``QTableWidget`` 避免卡顿）。"""
 
     def __init__(
         self,
@@ -567,29 +567,48 @@ class TableCard(QFrame):
         """创建表格卡片。"""
         super().__init__(parent)
         self.setObjectName("SubCard")
+        self._rows = list(rows)
+        self._table: QTableWidget | None = None
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(10, 8, 10, 8)
+        layout.setContentsMargins(10, 7, 10, 7)
         layout.setSpacing(6)
+        self._layout = layout
 
-        header = QLabel(f"{title}（预览 {min(len(rows), 10)} / {len(rows)} 行）", self)
+        hdr_row = QHBoxLayout()
+        hdr_row.setContentsMargins(0, 0, 0, 0)
+        hdr_row.setSpacing(8)
+        header = QLabel(f"{title}（共 {len(rows)} 行）", self)
         header.setObjectName("Muted")
-        layout.addWidget(header)
+        self.toggle_btn = QPushButton("展开预览 ▾", self)
+        self.toggle_btn.setObjectName("Ghost")
+        self.toggle_btn.setCheckable(True)
+        self.toggle_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.toggle_btn.toggled.connect(self._toggle_table)
+        hdr_row.addWidget(header, 1)
+        hdr_row.addWidget(self.toggle_btn, 0)
+        layout.addLayout(hdr_row)
 
-        columns = list(rows[0].keys())[:8] if rows else []
-        preview = rows[:10]
-        table = QTableWidget(len(preview), len(columns), self)
-        table.setHorizontalHeaderLabels([str(c) for c in columns])
-        table.verticalHeader().setVisible(False)
-        table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        table.setMaximumHeight(220)
-        hdr = table.horizontalHeader()
-        if hdr is not None:
-            hdr.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        for r_idx, row in enumerate(preview):
-            for c_idx, col in enumerate(columns):
-                val = row.get(col, "")
-                table.setItem(r_idx, c_idx, QTableWidgetItem(str(val)))
-        layout.addWidget(table)
+    def _toggle_table(self, checked: bool) -> None:
+        if checked and self._table is None and self._rows:
+            columns = list(self._rows[0].keys())[:8]
+            preview = self._rows[:10]
+            table = QTableWidget(len(preview), len(columns), self)
+            table.setHorizontalHeaderLabels([str(c) for c in columns])
+            table.verticalHeader().setVisible(False)
+            table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+            table.setMaximumHeight(220)
+            hdr = table.horizontalHeader()
+            if hdr is not None:
+                hdr.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+            for r_idx, row in enumerate(preview):
+                for c_idx, col in enumerate(columns):
+                    val = row.get(col, "")
+                    table.setItem(r_idx, c_idx, QTableWidgetItem(str(val)))
+            self._table = table
+            self._layout.addWidget(table)
+        if self._table is not None:
+            self._table.setVisible(checked)
+        self.toggle_btn.setText("收起预览 ▴" if checked else "展开预览 ▾")
 
 
 class FileCard(QFrame):

@@ -28,6 +28,9 @@ class _MessagesHost(QWidget):
         return QSize(0, hint.height())
 
 
+_HISTORY_PAGE_SIZE = 6
+
+
 class ChatView(QWidget):
     """右侧全宽自适应 AI 助手对话工作台。"""
 
@@ -42,6 +45,8 @@ class ChatView(QWidget):
     active_skills_changed = Signal(list)
     manage_extensions_requested = Signal()
     report_action_requested = Signal(str, dict)
+    action_confirm_requested = Signal(str, str, str, bool)
+    action_reject_requested = Signal(str, str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         """创建对话视图。"""
@@ -49,6 +54,9 @@ class ChatView(QWidget):
         self._session_id = ""
         self._trade_env = "demo"
         self._messages_cache: list[dict[str, Any]] = []
+        self._rendered_start_idx = 0
+        self._loading_older = False
+        self._load_older_btn: QPushButton | None = None
         self._streaming_bubble: MessageBubble | None = None
         self._pending_content = ""
         self._pending_reasoning = ""
@@ -184,14 +192,13 @@ class ChatView(QWidget):
             str(detail.get("permission_mode") or "ask"), trade_env=self._trade_env
         )
         self._set_status_pill("• 实时监控中", "ok")
-        self._clear_messages()
         self._messages_cache = [
             dict(m) for m in (detail.get("messages") or []) if isinstance(m, dict)
         ]
+        self._rendered_start_idx = max(0, len(self._messages_cache) - _HISTORY_PAGE_SIZE)
         self._streaming_bubble = None
         user_history: list[dict[str, Any]] = []
         for msg in self._messages_cache:
-            self.append_message(msg, cache=False)
             if str(msg.get("role") or "") == "user":
                 user_text = str(msg.get("content") or "").strip()
                 cards = [c for c in (msg.get("cards") or []) if isinstance(c, dict)]
@@ -219,11 +226,78 @@ class ChatView(QWidget):
                             "attachments": hist_atts,
                         }
                     )
+        # 仅首屏渲染最近 _HISTORY_PAGE_SIZE 条，其余向上滚动按需加载；显式刷新视口防白屏。
+        self._clear_messages()
+        self._sync_load_older_button()
+        for msg in self._messages_cache[self._rendered_start_idx :]:
+            self.append_message(msg, cache=False, activate_layout=False)
+        self._messages_layout.activate()
+        self._stick_to_bottom = True
+        self._scroll_to_bottom()
+        vp = self.scroll.viewport()
+        if vp is not None:
+            vp.update()
+        self.scroll.update()
         self.input_bar.set_history(user_history)
         self.input_bar.set_attachments([])
         self.input_bar.set_generating(False)
-        self._stick_to_bottom = True
-        self._scroll_to_bottom()
+
+    def _sync_load_older_button(self) -> None:
+        if self._rendered_start_idx > 0:
+            if self._load_older_btn is None:
+                btn = QPushButton("", self._messages_host)
+                btn.setObjectName("Ghost")
+                btn.setCursor(Qt.CursorShape.PointingHandCursor)
+                btn.clicked.connect(self.load_older_messages)
+                self._load_older_btn = btn
+                self._messages_layout.insertWidget(0, btn, 0, Qt.AlignmentFlag.AlignHCenter)
+            self._load_older_btn.setText(f"↑ 加载更早消息（还有 {self._rendered_start_idx} 条）")
+            self._load_older_btn.show()
+        elif self._load_older_btn is not None:
+            btn = self._load_older_btn
+            self._load_older_btn = None
+            self._messages_layout.removeWidget(btn)
+            btn.hide()
+            btn.setParent(None)
+            btn.deleteLater()
+
+    def load_older_messages(self, count: int = _HISTORY_PAGE_SIZE) -> int:
+        """向上滚动到顶部附近时按批前插更早历史消息，并保持当前阅读位置不跳动。"""
+        if self._loading_older or self._rendered_start_idx <= 0:
+            return 0
+        self._loading_older = True
+        bar = self.scroll.verticalScrollBar()
+        old_max = bar.maximum() if bar is not None else 0
+        old_val = bar.value() if bar is not None else 0
+        new_start = max(0, self._rendered_start_idx - max(1, int(count)))
+        batch = self._messages_cache[new_start : self._rendered_start_idx]
+        self._rendered_start_idx = new_start
+        self._stick_to_bottom = False
+        try:
+            self._sync_load_older_button()
+            insert_at = 1 if self._load_older_btn is not None else 0
+            for offset, msg in enumerate(batch):
+                self.append_message(
+                    msg,
+                    cache=False,
+                    activate_layout=False,
+                    insert_index=insert_at + offset,
+                )
+            self._messages_layout.activate()
+            if bar is not None:
+                delta = max(0, bar.maximum() - old_max)
+                self._programmatic_scroll = True
+                try:
+                    bar.setValue(old_val + delta)
+                finally:
+                    self._programmatic_scroll = False
+            vp = self.scroll.viewport()
+            if vp is not None:
+                vp.update()
+            self.scroll.update()
+        finally:
+            self._loading_older = False
+        return len(batch)
 
     def session_messages(self) -> list[dict[str, Any]]:
         """返回当前会话已载入的消息列表副本（用于导出报告）。"""
@@ -277,14 +351,49 @@ class ChatView(QWidget):
         self.live_auto_badge.setVisible(self._trade_env == "live" and mode == "auto")
         self.permission_mode_changed.emit(mode)
 
+    def update_action_status(self, action_id: str, status: str, detail: str = "") -> None:
+        """同步更新视图内所有匹配提案卡与消息缓存状态。"""
+        for msg in self._messages_cache:
+            for card in msg.get("cards") or []:
+                if (
+                    isinstance(card, dict)
+                    and str(card.get("type") or "") == "action"
+                    and str(card.get("action_id") or "") == action_id
+                ):
+                    card["status"] = status
+                    if detail:
+                        card["error"] = detail
+        for idx in range(self._messages_layout.count()):
+            item = self._messages_layout.itemAt(idx)
+            widget = item.widget() if item is not None else None
+            if isinstance(widget, MessageBubble):
+                widget.set_action_status(action_id, status, detail)
+
     def _clear_messages(self) -> None:
+        self._load_older_btn = None
         while self._messages_layout.count() > 1:
             item = self._messages_layout.takeAt(0)
-            if item and item.widget() is not None:
-                item.widget().deleteLater()
+            widget = item.widget() if item is not None else None
+            if widget is not None:
+                widget.hide()
+                widget.setParent(None)
+                widget.deleteLater()
 
-    def append_message(self, msg: dict[str, Any], *, cache: bool = True) -> MessageBubble:
-        """追加一条已持久化消息气泡。"""
+    def _available_bubble_width(self) -> int:
+        vp = self.scroll.viewport()
+        margins = self._messages_layout.contentsMargins()
+        host_w = vp.width() if vp is not None and vp.width() > 0 else self._messages_host.width()
+        return max(0, host_w - margins.left() - margins.right())
+
+    def append_message(
+        self,
+        msg: dict[str, Any],
+        *,
+        cache: bool = True,
+        activate_layout: bool = True,
+        insert_index: int | None = None,
+    ) -> MessageBubble:
+        """追加一条已持久化消息气泡（首帧即锁定宽度，消除发送瞬间的变形闪烁）。"""
         if cache:
             self._messages_cache.append(dict(msg))
         bubble = MessageBubble(
@@ -300,12 +409,19 @@ class ChatView(QWidget):
             created_at_ms=msg.get("created_at_ms"),
             status=str(msg.get("status") or "done"),
             error=str(msg.get("error") or ""),
+            initial_width=self._available_bubble_width(),
             parent=self._messages_host,
         )
         bubble.report_action_requested.connect(self.report_action_requested.emit)
-        idx = max(0, self._messages_layout.count() - 1)
+        bubble.action_confirm_requested.connect(self.action_confirm_requested.emit)
+        bubble.action_reject_requested.connect(self.action_reject_requested.emit)
+        idx = (
+            insert_index if insert_index is not None else max(0, self._messages_layout.count() - 1)
+        )
         self._messages_layout.insertWidget(idx, bubble)
-        self._scroll_to_bottom()
+        if activate_layout:
+            self._messages_layout.activate()
+            self._scroll_to_bottom()
         return bubble
 
     def begin_streaming(self) -> None:
@@ -405,6 +521,8 @@ class ChatView(QWidget):
         if bar is None:
             return
         self._stick_to_bottom = bar.maximum() - value <= 72
+        if value <= 80 and self._rendered_start_idx > 0 and not self._loading_older:
+            self.load_older_messages()
 
     def _on_scroll_range_changed(self, _min_val: int, max_val: int) -> None:
         """仅在布局真实计算完新高度后贴底，消除同步滚动产生的回弹抖动。"""
