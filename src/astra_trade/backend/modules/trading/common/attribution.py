@@ -1,0 +1,235 @@
+"""策略离场归因字段（exit_cause / mfe_r / mae_r）计算与 MFE/MAE 跟踪。
+
+所有策略退出路径（止盈止损监控、手动平仓、AI 提前退出、策略停止、网格退出）
+统一复用本模块，保证写入 ``strategy_execution.payload_json`` 的离场事件
+始终带有标准化的 ``exit_cause``、``mfe_r``、``mae_r`` 等字段。
+"""
+
+from __future__ import annotations
+
+from decimal import Decimal
+from typing import Any
+
+from astra_trade.common.domain.risk import StopProtection
+from astra_trade.common.utils.time import utc_now_ms
+
+_QUANT = Decimal("0.0001")
+
+_EXCURSION_KEYS: tuple[str, ...] = (
+    "mfe_atr",
+    "mae_atr",
+    "mfe_r",
+    "mae_r",
+    "mfe_price",
+    "mae_price",
+    "mfe_at_ms",
+    "mae_at_ms",
+)
+
+
+def _moved_past_entry(protection: StopProtection) -> bool:
+    """止损价是否已被推至开仓价之上（多单）或之下（空单），即移动止损/保本。"""
+    if protection.entry_price <= 0:
+        return False
+    if protection.position_side == "long":
+        return protection.stop_loss_price >= protection.entry_price
+    if protection.position_side == "short":
+        return protection.stop_loss_price <= protection.entry_price
+    return False
+
+
+def classify_exit_cause(
+    reason: str,
+    *,
+    protection: StopProtection | None = None,
+    trailing_tightened: bool = False,
+) -> str:
+    """把各类退出原因归一化为标准 ``exit_cause`` 枚举。"""
+    raw = str(reason or "").strip()
+    lower = raw.lower()
+    if not lower:
+        return "unknown"
+    if lower.startswith("early_stop:") or lower.startswith("early_exit:"):
+        return "agent_early_stop"
+    if lower.startswith("take_profit"):
+        return "take_profit"
+    if lower.startswith("trailing_stop"):
+        return "trailing_stop"
+    if (
+        lower == "stop_loss"
+        or lower.startswith("stop_loss")
+        or lower.startswith("grid_overall_stop")
+    ):
+        if protection is not None and (trailing_tightened or _moved_past_entry(protection)):
+            return "trailing_stop"
+        if trailing_tightened:
+            return "trailing_stop"
+        return "stop_loss"
+    if lower.startswith("entry_"):
+        return lower
+    if lower in {
+        "manual",
+        "manual_ui",
+        "manual_close",
+        "manual_stop",
+        "close:manual_ui",
+        "close:manual",
+        "stop:manual",
+    }:
+        return "manual"
+    if lower.startswith("close:"):
+        return classify_exit_cause(
+            lower[len("close:") :],
+            protection=protection,
+            trailing_tightened=trailing_tightened,
+        )
+    if lower.startswith("stop:"):
+        return classify_exit_cause(
+            lower[len("stop:") :],
+            protection=protection,
+            trailing_tightened=trailing_tightened,
+        )
+    if "agent" in lower:
+        if "exit" in lower or "early" in lower:
+            return "agent_early_stop"
+        if "close" in lower:
+            return "agent_close"
+        if "stop" in lower:
+            return "agent_stop"
+    return raw
+
+
+class ExcursionTracker:
+    """持仓期间 MFE/MAE 极值跟踪（按保护单 ID 记录，止盈止损监控与策略引擎共享）。"""
+
+    def __init__(self) -> None:
+        """初始化空的极值记录表。"""
+        self._records: dict[str, dict[str, Any]] = {}
+
+    @property
+    def records(self) -> dict[str, dict[str, Any]]:
+        """内部记录表（兼容旧代码直接读取 ``_excursions``）。"""
+        return self._records
+
+    def get(self, protection_id: str) -> dict[str, Any] | None:
+        """读取指定保护单的极值记录。"""
+        if not protection_id:
+            return None
+        return self._records.get(protection_id)
+
+    def discard(self, protection_id: str) -> None:
+        """移除已结束持仓的极值记录。"""
+        self._records.pop(protection_id, None)
+
+    def update(
+        self,
+        protection: StopProtection,
+        price: Decimal,
+        *,
+        now_ms: int | None = None,
+    ) -> dict[str, Any] | None:
+        """按最新价格累计最大顺向/逆向波动（MFE/MAE，以 ATR 与初始风险 R 表示）。"""
+        if protection.entry_price <= 0:
+            return None
+        ts = utc_now_ms() if now_ms is None else int(now_ms)
+        is_long = protection.position_side == "long"
+        fav = price - protection.entry_price if is_long else protection.entry_price - price
+        adv = -fav
+        atr = protection.atr
+        init_risk = abs(protection.entry_price - protection.stop_loss_price)
+        fav_atr = fav / atr if atr > 0 else None
+        adv_atr = adv / atr if atr > 0 else None
+        fav_r = fav / init_risk if init_risk > 0 else None
+        adv_r = adv / init_risk if init_risk > 0 else None
+        rec = self._records.get(protection.protection_id)
+        if rec is None:
+            self._records[protection.protection_id] = {
+                "mfe_price": price,
+                "mfe_fav": fav,
+                "mfe_atr": fav_atr,
+                "mfe_r": fav_r,
+                "mfe_at_ms": ts,
+                "mae_price": price,
+                "mae_adv": adv,
+                "mae_atr": adv_atr,
+                "mae_r": adv_r,
+                "mae_at_ms": ts,
+            }
+            return self._records[protection.protection_id]
+        if fav > rec["mfe_fav"]:
+            rec["mfe_fav"] = fav
+            rec["mfe_price"] = price
+            rec["mfe_atr"] = fav_atr
+            rec["mfe_r"] = fav_r
+            rec["mfe_at_ms"] = ts
+        if adv > rec["mae_adv"]:
+            rec["mae_adv"] = adv
+            rec["mae_price"] = price
+            rec["mae_atr"] = adv_atr
+            rec["mae_r"] = adv_r
+            rec["mae_at_ms"] = ts
+        return rec
+
+
+def _fmt(value: Any, *, quantize: bool = True) -> str | None:
+    if value is None:
+        return None
+    dec = value if isinstance(value, Decimal) else Decimal(str(value))
+    if quantize:
+        dec = dec.quantize(_QUANT)
+    return str(dec)
+
+
+def build_excursion_fields(
+    record: dict[str, Any] | None,
+    *,
+    protection: StopProtection | None = None,
+    exit_price: Decimal | None = None,
+) -> dict[str, Any]:
+    """生成标准化 MFE/MAE 字段；无实时跟踪记录时用退出价与保护单兜底计算。"""
+    fields: dict[str, Any] = {key: None for key in _EXCURSION_KEYS}
+    if (
+        record is None
+        and protection is not None
+        and exit_price is not None
+        and protection.entry_price > 0
+    ):
+        is_long = protection.position_side == "long"
+        fav = (
+            exit_price - protection.entry_price
+            if is_long
+            else protection.entry_price - exit_price
+        )
+        adv = -fav
+        atr = protection.atr
+        init_risk = abs(protection.entry_price - protection.stop_loss_price)
+        ts = utc_now_ms()
+        record = {
+            "mfe_price": exit_price,
+            "mfe_atr": fav / atr if atr > 0 else None,
+            "mfe_r": fav / init_risk if init_risk > 0 else None,
+            "mfe_at_ms": ts,
+            "mae_price": exit_price,
+            "mae_atr": adv / atr if atr > 0 else None,
+            "mae_r": adv / init_risk if init_risk > 0 else None,
+            "mae_at_ms": ts,
+        }
+    if record is not None:
+        fields["mfe_atr"] = _fmt(record.get("mfe_atr"))
+        fields["mae_atr"] = _fmt(record.get("mae_atr"))
+        fields["mfe_r"] = _fmt(record.get("mfe_r"))
+        fields["mae_r"] = _fmt(record.get("mae_r"))
+        mfe_price = record.get("mfe_price")
+        mae_price = record.get("mae_price")
+        fields["mfe_price"] = str(mfe_price) if mfe_price is not None else None
+        fields["mae_price"] = str(mae_price) if mae_price is not None else None
+        fields["mfe_at_ms"] = record.get("mfe_at_ms")
+        fields["mae_at_ms"] = record.get("mae_at_ms")
+    return fields
+
+
+__all__ = [
+    "ExcursionTracker",
+    "build_excursion_fields",
+    "classify_exit_cause",
+]

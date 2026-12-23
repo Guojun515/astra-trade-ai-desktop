@@ -92,11 +92,6 @@ def _to_config(row: RiskConfigRow) -> RiskConfig:
             if row.take_profit_atr_multiplier is not None
             else None
         ),
-        risk_per_trade_pct=(
-            to_decimal(row.risk_per_trade_pct)
-            if getattr(row, "risk_per_trade_pct", None) is not None
-            else Decimal("0.01")
-        ),
     )
 
 
@@ -201,7 +196,6 @@ class RiskRepository(BaseRepository[RiskRecord]):
             row.breakeven_fee_buffer = config.breakeven_fee_buffer
             row.trailing_stop_atr = config.trailing_stop_atr
             row.take_profit_atr_multiplier = config.take_profit_atr_multiplier
-            row.risk_per_trade_pct = config.risk_per_trade_pct
             row.updated_by = updated_by
             row.updated_at_ms = utc_now_ms()
             await session.commit()

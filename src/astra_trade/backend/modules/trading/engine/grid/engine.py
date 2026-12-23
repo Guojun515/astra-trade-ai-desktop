@@ -13,8 +13,13 @@ from typing import Any
 
 import structlog
 
-from astra_trade.backend.infra.ports import MarketData
+from astra_trade.backend.infra.ports import MarketData, SignalStatusUpdater
 from astra_trade.backend.modules.exchange.service import LeverageConfigService
+from astra_trade.backend.modules.trading.common.attribution import (
+    ExcursionTracker,
+    build_excursion_fields,
+    classify_exit_cause,
+)
 from astra_trade.backend.modules.trading.engine.grid.calculator import (
     GridLevel,
     GridPlan,
@@ -52,14 +57,18 @@ class GridStrategyEngine:
         market: MarketData,
         order_repository: Any | None = None,
         leverage: LeverageConfigService | None = None,
+        signal_status: SignalStatusUpdater | None = None,
+        excursion_tracker: ExcursionTracker | None = None,
     ) -> None:
-        """绑定仓储、交易端口、风控、行情、订单仓储与账户杠杆配置。"""
+        """绑定仓储、交易端口、风控、行情、订单仓储、账户杠杆与信号状态回写端口。"""
         self._repository = repository
         self._trading = trading
         self._risk = risk
         self._market = market
         self._order_repository = order_repository
         self._leverage = leverage
+        self._signal_status = signal_status
+        self._excursion_tracker = excursion_tracker or ExcursionTracker()
         self._plans: dict[str, GridPlan] = {}
         self._orders: dict[str, dict[str, GridOrderRef]] = {}
         self._generation: dict[str, int] = {}
@@ -328,6 +337,34 @@ class GridStrategyEngine:
                 ProtectionStatus.TRIGGERED if "stop" in reason else ProtectionStatus.CLOSED,
                 reason=reason,
             )
+        exit_cause = classify_exit_cause(reason, protection=protection)
+        exit_prices = [
+            Decimal(str(order.avg_price))
+            for order in orders
+            if getattr(order, "avg_price", None)
+        ]
+        exit_price = exit_prices[-1] if exit_prices else None
+        if exit_price is None:
+            try:
+                exit_price = await self._market.price(strategy.symbol)
+            except Exception:
+                exit_price = None
+        filled_volumes = [
+            Decimal(str(order.filled_volume))
+            for order in orders
+            if getattr(order, "filled_volume", None)
+        ]
+        wait_now = utc_now_ms()
+        excursion_fields = build_excursion_fields(
+            self._excursion_tracker.get(protection.protection_id)
+            if protection is not None
+            else None,
+            protection=protection,
+            exit_price=exit_price,
+        )
+        if protection is not None:
+            self._excursion_tracker.discard(protection.protection_id)
+        order_ids = [order.local_order_id for order in orders]
         self._plans.pop(strategy.strategy_id, None)
         self._orders.pop(strategy.strategy_id, None)
         await self._repository.update_status(strategy.strategy_id, StrategyStatus.STOPPED)
@@ -336,9 +373,50 @@ class GridStrategyEngine:
             StrategyEventType.STOP_LOSS_TRIGGERED,
             status="exited",
             message=reason,
-            payload={"orders": [order.local_order_id for order in orders]},
+            payload={
+                "orders": order_ids,
+                "exit_cause": exit_cause,
+                "exit_kind": exit_cause,
+                "detail": reason,
+                **excursion_fields,
+            },
         )
+        await self._repository.append_execution(
+            strategy.strategy_id,
+            StrategyEventType.POSITION_CLOSED,
+            status="exited",
+            message=reason,
+            payload={
+                "local_order_id": order_ids[-1] if order_ids else None,
+                "orders": order_ids,
+                "exit_cause": exit_cause,
+                "exit_kind": exit_cause,
+                "detail": reason,
+                "trigger_reason": reason,
+                **excursion_fields,
+                "exit_price": str(exit_price) if exit_price is not None else None,
+                "exit_qty": str(sum(filled_volumes, Decimal("0"))) if filled_volumes else None,
+                "fee": None,
+                "fee_currency": None,
+                "realized_pnl": None,
+                "realized_pnl_net": None,
+                "closed_at_ms": wait_now,
+            },
+        )
+        await self._close_linked_signals(strategy.strategy_id, "closed")
         return orders
+
+    async def _close_linked_signals(self, strategy_id: str, new_status: str = "closed") -> None:
+        """策略退出后收口关联的在途信号，避免信号长期停留在持仓中。"""
+        if not strategy_id or self._signal_status is None:
+            return
+        closer = getattr(self._signal_status, "close_signals_for_strategy", None)
+        if closer is None:
+            return
+        try:
+            await closer(strategy_id, new_status=new_status)
+        except Exception as exc:
+            logger.warning("grid.signal_close_failed", strategy_id=strategy_id, error=str(exc))
 
     async def adjust(
         self, strategy: StrategyDefinition, *, new_config: GridConfig | None = None

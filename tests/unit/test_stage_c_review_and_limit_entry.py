@@ -885,7 +885,7 @@ async def test_direct_signal_lifecycle_sync_on_fill_stop_and_close(
             return self.p
 
         async def atr(self, symbol: str, timeframe: str = "1h", period: int = 14) -> Decimal:
-            return Decimal("1")
+            return Decimal("2")
 
     class _FakeTrading:
         def __init__(self) -> None:

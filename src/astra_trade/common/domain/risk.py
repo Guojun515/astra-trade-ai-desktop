@@ -101,7 +101,6 @@ class RiskConfig:
     breakeven_fee_buffer: Decimal = Decimal("0.001")
     trailing_stop_atr: Decimal = Decimal("1.0")
     take_profit_atr_multiplier: Decimal | None = Decimal("4.0")
-    risk_per_trade_pct: Decimal = Decimal("0.01")
 
     def __post_init__(self) -> None:
         """校验关键参数范围。
@@ -141,8 +140,6 @@ class RiskConfig:
             raise RiskConfigError("trailing_stop_atr 必须大于 0")
         if self.take_profit_atr_multiplier is not None and self.take_profit_atr_multiplier <= 0:
             raise RiskConfigError("take_profit_atr_multiplier 必须大于 0")
-        if self.risk_per_trade_pct <= 0 or self.risk_per_trade_pct > Decimal("0.1"):
-            raise RiskConfigError("risk_per_trade_pct 必须在 0..0.1 之间")
 
     def with_changes(self, **changes: Any) -> RiskConfig:
         """返回修改后的新配置。
@@ -170,7 +167,6 @@ class RiskConfig:
             "breakeven_fee_buffer",
             "trailing_stop_atr",
             "take_profit_atr_multiplier",
-            "risk_per_trade_pct",
         ):
             if key in changes and changes[key] is not None:
                 changes[key] = to_decimal(changes[key])
@@ -193,7 +189,6 @@ class RiskConfig:
             "breakeven_fee_buffer",
             "trailing_stop_atr",
             "take_profit_atr_multiplier",
-            "risk_per_trade_pct",
         ):
             value = payload[key]
             payload[key] = str(value) if value is not None else None
@@ -230,7 +225,6 @@ class RiskConfig:
             "breakeven_fee_buffer",
             "trailing_stop_atr",
             "take_profit_atr_multiplier",
-            "risk_per_trade_pct",
         }
         data = {key: payload[key] for key in allowed if key in payload}
         for key in (
@@ -243,7 +237,6 @@ class RiskConfig:
             "breakeven_fee_buffer",
             "trailing_stop_atr",
             "take_profit_atr_multiplier",
-            "risk_per_trade_pct",
         ):
             if key in data and data[key] is not None:
                 data[key] = to_decimal(data[key])

@@ -1236,6 +1236,237 @@ async def test_grid_close_all_avoids_idempotency_conflict_across_closes(
     assert second_orders[0].volume == Decimal("3")
 
 
+class _RecordingSignalUpdater:
+    """记录信号状态回写的测试替身。"""
+
+    def __init__(self) -> None:
+        self.transitions: list[tuple[str, str]] = []
+        self.closed_strategies: list[tuple[str, str]] = []
+
+    async def transition_status(
+        self,
+        signal_id: str,
+        *,
+        new_status: str,
+        expected_statuses: object = None,
+        reject_code: object = None,
+    ) -> bool:
+        self.transitions.append((signal_id, new_status))
+        return True
+
+    async def close_signals_for_strategy(
+        self,
+        strategy_id: str,
+        *,
+        new_status: str = "closed",
+    ) -> int:
+        self.closed_strategies.append((strategy_id, new_status))
+        return 1
+
+
+async def _manual_close_direct_fixture(
+    session_factory: async_sessionmaker[AsyncSession],
+    *,
+    volume: str,
+) -> tuple[StrategyRepository, StrategyDefinition, TradingRepository, _RecordingSignalUpdater, dict[str, object]]:
+    """构造 DIRECT 策略已开仓并带本地持仓的手动平仓环境。"""
+    from types import SimpleNamespace
+
+    import astra_trade.backend.modules.trading.service.query_service as query_service
+
+    strategies, trading_repo, risk, trading, market = await build_services(session_factory)
+    strategy = await strategies.create(
+        StrategyDefinition(
+            strategy_id="str_direct_manual",
+            name="手动平仓联动",
+            symbol="BTC-USDT",
+            mode=StrategyMode.DIRECT,
+            status=StrategyStatus.DRAFT,
+            direct=DirectConfig(
+                direction="long",
+                amount=Decimal("100"),
+                leverage=2,
+                contract_size=Decimal("1"),
+                price_tick=Decimal("0.01"),
+                signal_id="sig_manual_1",
+            ),
+            created_at_ms=utc_now_ms(),
+            updated_at_ms=utc_now_ms(),
+        )
+    )
+    signals = _RecordingSignalUpdater()
+    direct = DirectStrategyEngine(
+        strategies, trading, risk, market, signal_status=signals  # type: ignore[arg-type]
+    )
+    grid = GridStrategyEngine(strategies, EngineGridPort(trading), risk, market)
+    dispatcher = StrategyEngine(strategies, direct, grid, risk, market)
+    await direct.start(strategy)
+    await trading_repo.replace_positions(
+        [
+            PositionSnapshot(
+                symbol="BTC-USDT",
+                position_side=PositionSide.LONG,
+                margin_mode="cross",
+                volume=Decimal("2"),
+                available=Decimal("2"),
+                entry_price=Decimal("100"),
+                mark_price=Decimal("100"),
+                unrealized_pnl=Decimal("0"),
+                leverage=2,
+            )
+        ]
+    )
+    account = SimpleNamespace(
+        trading=trading,
+        strategy_repository=strategies,
+        strategies=dispatcher,
+        risk=risk,
+        grid=grid,
+        signal_status=signals,
+    )
+    runtime = SimpleNamespace(account=lambda _key=None: account)
+    return strategies, strategy, trading_repo, signals, {
+        "runtime": runtime,
+        "query_service": query_service,
+        "volume": volume,
+    }
+
+
+async def test_manual_close_full_position_stops_direct_strategy_and_closes_signal(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """手动全平持仓应联动把 DIRECT 策略置为 STOPPED 并收口关联信号。"""
+    strategies, strategy, _, signals, env = await _manual_close_direct_fixture(
+        session_factory, volume="2"
+    )
+    query_service = env["query_service"]
+    result = await query_service.close_position(  # type: ignore[attr-defined]
+        env["runtime"],
+        None,
+        {"symbol": "BTC-USDT", "position_side": "long", "volume": "2"},
+    )
+
+    assert result["strategy_ids"] == [strategy.strategy_id]
+    assert result["local_order_id"]
+    latest = await strategies.get(strategy.strategy_id)
+    assert latest is not None and latest.status is StrategyStatus.STOPPED
+    assert ("sig_manual_1", "closed") in signals.transitions
+    assert (strategy.strategy_id, "closed") in signals.closed_strategies
+    events = await strategies.list_executions(strategy.strategy_id)
+    closed_ev = next(item for item in events if item["event_type"] == "position_closed")
+    closed_payload = closed_ev["payload"]
+    assert closed_payload["exit_cause"] == "manual"
+    assert closed_payload["mfe_r"] is not None
+    assert closed_payload["mae_r"] is not None
+
+
+async def test_direct_stop_writes_attribution_fields(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """停止策略的 STOPPED 事件也必须写入 exit_cause / mfe_r / mae_r。"""
+    strategies, _, risk, trading, market = await build_services(session_factory)
+    strategy = await strategies.create(direct_strategy())
+    engine = DirectStrategyEngine(strategies, trading, risk, market)
+    await engine.start(strategy)
+    await engine.stop(
+        await strategies.get(strategy.strategy_id),
+        reason="手工停止",
+        exit_kind="manual_stop",
+    )
+    events = await strategies.list_executions(strategy.strategy_id)
+    stopped = next(item for item in events if item["event_type"] == "stopped")
+    payload = stopped["payload"]
+    assert payload["exit_cause"] == "manual"
+    assert payload["exit_kind"] == "manual_stop"
+    assert payload["mfe_r"] is not None
+    assert payload["mae_r"] is not None
+
+
+def test_direct_plan_rejects_structure_stop_wider_than_max_atr() -> None:
+    """显式结构止损距离超过 1.25×ATR 时必须拒绝，防止单笔计划亏损失控。"""
+    from astra_trade.backend.modules.trading.engine.direct.planner import build_direct_plan
+
+    def _config(stop: Decimal) -> DirectConfig:
+        return DirectConfig(
+            direction="long",
+            amount=Decimal("100"),
+            leverage=2,
+            contract_size=Decimal("1"),
+            price_tick=Decimal("0.01"),
+            min_volume=Decimal("1"),
+            entry_type="limit",
+            entry_price=Decimal("100"),
+            stop_loss_price=stop,
+        )
+
+    with pytest.raises(StrategyValidationError, match=r"1\.25"):
+        build_direct_plan(
+            strategy_id="str_wide",
+            symbol="BTC-USDT",
+            config=_config(Decimal("90.5")),
+            entry_price=Decimal("100"),
+            atr=Decimal("5"),
+            atr_multiplier=Decimal("2"),
+        )
+    ok = build_direct_plan(
+        strategy_id="str_ok",
+        symbol="BTC-USDT",
+        config=_config(Decimal("94")),
+        entry_price=Decimal("100"),
+        atr=Decimal("5"),
+        atr_multiplier=Decimal("2"),
+    )
+    assert ok.stop_loss_price == Decimal("94")
+
+
+async def test_worker_preflight_rejects_wide_structure_stop(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """策略风险预检对超过 1.25×ATR 的止损返回结构化拒绝而非抛异常。"""
+    strategies, trading_repo, risk, trading, market = await build_services(session_factory)
+    backend = _worker_backend(market, risk, trading, strategies, trading_repo)
+    await trading.refresh_account()
+
+    result = await backend.check_strategy_risk(
+        {
+            "symbol": "BTC-USDT",
+            "mode": "DIRECT",
+            "direction": "long",
+            "amount": "100",
+            "leverage": 2,
+            "entry_type": "limit",
+            "entry_price": "100",
+            "stop_loss_price": "90.5",
+        }
+    )
+
+    assert result["approved"] is False
+    assert result["checks"]["stop_distance_cap"] is False
+    assert "1.25" in result["reason"]
+
+
+async def test_manual_close_partial_keeps_direct_strategy_running(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """手动部分减仓不应停止策略或收口信号。"""
+    strategies, strategy, _, signals, env = await _manual_close_direct_fixture(
+        session_factory, volume="1"
+    )
+    query_service = env["query_service"]
+    result = await query_service.close_position(  # type: ignore[attr-defined]
+        env["runtime"],
+        None,
+        {"symbol": "BTC-USDT", "position_side": "long", "volume": "1"},
+    )
+
+    assert "strategy_ids" not in result
+    assert result["local_order_id"]
+    latest = await strategies.get(strategy.strategy_id)
+    assert latest is not None and latest.status is StrategyStatus.RUNNING
+    assert signals.transitions == []
+    assert signals.closed_strategies == []
+
+
 async def test_direct_close_avoids_idempotency_conflict_across_closes(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:

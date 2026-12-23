@@ -41,5 +41,14 @@ class SignalStatusUpdater(Protocol):
         """按预期前置状态原子迁移信号状态。"""
         ...
 
+    async def close_signals_for_strategy(
+        self,
+        strategy_id: str,
+        *,
+        new_status: str = "closed",
+    ) -> int:
+        """策略停止或平仓后，将关联的在途信号统一收口为指定状态。"""
+        ...
+
 
 __all__ = ["AgentDecisionLookup", "SignalStatusUpdater"]

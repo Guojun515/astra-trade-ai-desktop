@@ -12,6 +12,7 @@ from astra_trade.backend.modules.trading.job.stop_loss_monitor import (
     StopLossMonitor,
     _classify_exit_cause,
 )
+from astra_trade.common.domain.atr import MAX_STOP_ATR_MULTIPLE
 from astra_trade.common.domain.risk import ProtectionStatus, StopProtection
 from astra_trade.common.domain.strategy import StrategyEventType, StrategyStatus
 from astra_trade.common.domain.trading import (
@@ -183,3 +184,31 @@ async def test_stop_loss_monitor_writes_exit_cause_and_fill_pnl() -> None:
     assert pl["mfe_price"] == "100.5"
     assert pl["mfe_at_ms"] is not None
     assert status_updates == [("str_ts", StrategyStatus.STOPPED)]
+
+
+def test_attribution_exit_cause_and_fallback_excursion_fields() -> None:
+    """各策略退出原因应归一化，无实时跟踪时可从保护单与退出价计算 MFE/MAE。"""
+    from astra_trade.backend.modules.trading.common.attribution import (
+        build_excursion_fields,
+        classify_exit_cause,
+    )
+
+    assert Decimal("1.25") == MAX_STOP_ATR_MULTIPLE
+    prot = _make_protection(entry="100", sl="95", side="long")
+    assert classify_exit_cause("grid_overall_stop@90", protection=prot) == "stop_loss"
+    assert classify_exit_cause("close:manual_ui", protection=prot) == "manual"
+    assert classify_exit_cause("early_exit:risk", protection=prot) == "agent_early_stop"
+    assert classify_exit_cause("stop:agent_stop_strategy", protection=prot) == "agent_stop"
+    assert classify_exit_cause("manual_stop", protection=prot) == "manual"
+
+    fields = build_excursion_fields(
+        None,
+        protection=prot,
+        exit_price=Decimal("98"),
+    )
+    assert "mfe_r" in fields and "mae_r" in fields
+    # 多单从 100 跌到 98：顺向波动 -2（-0.4R）、逆向波动 +2（0.4R），初始风险 5。
+    assert fields["mfe_r"] == "-0.4000"
+    assert fields["mae_r"] == "0.4000"
+    empty = build_excursion_fields(None)
+    assert empty["mfe_r"] is None and empty["mae_r"] is None

@@ -16,11 +16,16 @@ from astra_trade.backend.infra.ports import (
     SignalStatusUpdater,
 )
 from astra_trade.backend.modules.exchange.service import LeverageConfigService
+from astra_trade.backend.modules.trading.common.attribution import (
+    ExcursionTracker,
+    build_excursion_fields,
+    classify_exit_cause,
+)
 from astra_trade.backend.modules.trading.engine.direct.planner import build_direct_plan
 from astra_trade.backend.modules.trading.engine.engine import TradingEngine
 from astra_trade.backend.modules.trading.repository import StrategyRepository
 from astra_trade.backend.modules.trading.service import RiskManager
-from astra_trade.common.domain.risk import ProtectionStatus
+from astra_trade.common.domain.risk import ProtectionStatus, StopProtection
 from astra_trade.common.domain.strategy import (
     DirectConfig,
     StrategyDefinition,
@@ -70,6 +75,7 @@ class DirectStrategyEngine:
         leverage: LeverageConfigService | None = None,
         signal_status: SignalStatusUpdater | None = None,
         fill_lookup: Callable[[str], Awaitable[list[FillSnapshot]]] | None = None,
+        excursion_tracker: ExcursionTracker | None = None,
     ) -> None:
         """绑定仓储、交易引擎、风控、行情、AI 决策审计、账户杠杆与成交汇总查询。"""
         self._repository = repository
@@ -80,6 +86,36 @@ class DirectStrategyEngine:
         self._leverage = leverage
         self._signal_status = signal_status
         self._fill_lookup = fill_lookup
+        self._excursion_tracker = excursion_tracker or ExcursionTracker()
+
+    async def _latest_protection_safe(self, strategy_id: str) -> StopProtection | None:
+        """读取最新止损保护；无该能力或读取失败时返回 ``None``。"""
+        loader = getattr(self._risk, "latest_protection", None)
+        if loader is None:
+            return None
+        try:
+            protection = await loader(strategy_id)
+        except Exception:
+            return None
+        return protection if isinstance(protection, StopProtection) else None
+
+    def _exit_excursion_fields(
+        self,
+        protection: StopProtection | None,
+        *,
+        exit_price: Decimal | None = None,
+        discard: bool = False,
+    ) -> dict[str, Any]:
+        """生成离场事件的 MFE/MAE 字段，必要时用退出价兜底计算。"""
+        record = (
+            self._excursion_tracker.get(protection.protection_id)
+            if protection is not None
+            else None
+        )
+        fields = build_excursion_fields(record, protection=protection, exit_price=exit_price)
+        if discard and protection is not None:
+            self._excursion_tracker.discard(protection.protection_id)
+        return fields
 
     async def _summarize_order_fills(self, local_order_id: str) -> dict[str, Any]:
         """从 ``trade_fill`` 汇总真实手续费与已实现盈亏（无成交记录时返回 ``None``，绝不推测）。"""
@@ -185,6 +221,9 @@ class DirectStrategyEngine:
         stop_atr_ratio = (
             str((stop_distance / atr_band).quantize(Decimal("0.0001"))) if atr_band > 0 else None
         )
+        stop_atr_multiple = (
+            str((stop_distance / atr).quantize(Decimal("0.0001"))) if atr > 0 else None
+        )
         await self._repository.append_execution(
             strategy.strategy_id,
             StrategyEventType.PLAN_GENERATED,
@@ -196,6 +235,7 @@ class DirectStrategyEngine:
                 "stop_price": str(plan.stop_loss_price),
                 "stop_loss_price": str(plan.stop_loss_price),
                 "stop_distance": str(stop_distance),
+                "stop_atr_multiple": stop_atr_multiple,
                 "take_profit_price": (
                     str(plan.take_profit_price) if plan.take_profit_price is not None else None
                 ),
@@ -395,8 +435,9 @@ class DirectStrategyEngine:
         reason: str = "manual",
         final_status: StrategyStatus = StrategyStatus.STOPPED,
     ) -> OrderSnapshot | None:
-        """平掉策略持仓并关闭止损保护。"""
+        """平掉策略持仓、关闭止损保护并写入完整离场归因字段。"""
         direction = await self._position_side(strategy)
+        protection = await self._latest_protection_safe(strategy.strategy_id)
         positions = await self._trading.positions()
         position = next(
             (
@@ -406,10 +447,40 @@ class DirectStrategyEngine:
             ),
             None,
         )
+        exit_cause = classify_exit_cause(reason, protection=protection)
         if position is None or position.volume <= 0:
+            if protection is not None:
+                await self._risk.mark_protection(
+                    protection.protection_id,
+                    ProtectionStatus.CLOSED,
+                    reason=reason,
+                )
+            excursion_fields = self._exit_excursion_fields(protection, discard=True)
             await self._repository.update_status(strategy.strategy_id, final_status)
+            await self._repository.append_execution(
+                strategy.strategy_id,
+                StrategyEventType.POSITION_CLOSED,
+                status="closed",
+                message=reason,
+                payload={
+                    "local_order_id": None,
+                    "exit_kind": exit_cause,
+                    "exit_cause": exit_cause,
+                    "detail": reason,
+                    "note": "position_missing",
+                    **excursion_fields,
+                    "exit_price": None,
+                    "exit_qty": None,
+                    "fee": None,
+                    "fee_currency": None,
+                    "realized_pnl": None,
+                    "realized_pnl_net": None,
+                    "closed_at_ms": utc_now_ms(),
+                },
+            )
             if strategy.direct is not None:
                 await self._sync_signal_status(strategy.direct.signal_id, "closed")
+            await self._close_linked_signals(strategy.strategy_id, "closed")
             return None
 
         order = await self._trading.close_position(
@@ -420,7 +491,6 @@ class DirectStrategyEngine:
             idempotency_key=f"direct_close_{strategy.strategy_id}_{uuid.uuid4().hex[:8]}",
             reason=reason,
         )
-        protection = await self._risk.latest_protection(strategy.strategy_id)
         if protection is not None:
             await self._risk.mark_protection(
                 protection.protection_id,
@@ -428,23 +498,18 @@ class DirectStrategyEngine:
                 reason=reason,
             )
         fill_metrics = await self._summarize_order_fills(order.local_order_id)
+        exit_price = Decimal(str(order.avg_price)) if order.avg_price else None
+        if exit_price is None:
+            try:
+                exit_price = await self._market.price(strategy.symbol)
+            except Exception:
+                exit_price = None
+        excursion_fields = self._exit_excursion_fields(
+            protection,
+            exit_price=exit_price,
+            discard=True,
+        )
         await self._repository.update_status(strategy.strategy_id, final_status)
-        if reason.startswith("early_stop:"):
-            exit_cause = "agent_early_stop"
-        elif reason.startswith("take_profit"):
-            exit_cause = "take_profit"
-        elif reason in {
-            "stop_loss",
-            "trailing_stop",
-            "take_profit",
-            "agent_early_stop",
-            "entry_expired",
-            "entry_invalidated_drift",
-            "entry_invalidated_stop",
-        }:
-            exit_cause = reason
-        else:
-            exit_cause = "manual"
         await self._repository.append_execution(
             strategy.strategy_id,
             StrategyEventType.POSITION_CLOSED,
@@ -455,6 +520,7 @@ class DirectStrategyEngine:
                 "exit_kind": exit_cause,
                 "exit_cause": exit_cause,
                 "detail": reason,
+                **excursion_fields,
                 "exit_price": str(order.avg_price) if order.avg_price else None,
                 "exit_qty": str(order.filled_volume) if order.filled_volume else None,
                 "fee": fill_metrics["fee"],
@@ -466,6 +532,7 @@ class DirectStrategyEngine:
         )
         if strategy.direct is not None:
             await self._sync_signal_status(strategy.direct.signal_id, "closed")
+        await self._close_linked_signals(strategy.strategy_id, "closed")
         return order
 
     async def early_stop(
@@ -528,9 +595,21 @@ class DirectStrategyEngine:
         source_decision_id: str = "",
     ) -> StrategyDefinition:
         """停止策略；不会取消已有仓位的强制止损，并写入结构化离场载荷。"""
+        protection = await self._latest_protection_safe(strategy.strategy_id)
+        current_price: Decimal | None = None
+        if protection is not None:
+            try:
+                current_price = await self._market.price(strategy.symbol)
+            except Exception:
+                current_price = None
         await self._repository.update_status(strategy.strategy_id, StrategyStatus.STOPPING)
         effective_reason = reason.strip() or "manual_stop"
         effective_kind = exit_kind or ("agent_stop" if source_decision_id else "manual_stop")
+        exit_cause = classify_exit_cause(
+            effective_kind or effective_reason,
+            protection=protection,
+        )
+        excursion_fields = self._exit_excursion_fields(protection, exit_price=current_price)
         await self._repository.append_execution(
             strategy.strategy_id,
             StrategyEventType.STOPPED,
@@ -538,21 +617,24 @@ class DirectStrategyEngine:
             message=effective_reason,
             payload={
                 "exit_kind": effective_kind,
-                "exit_cause": effective_reason,
+                "exit_cause": exit_cause,
                 "reason": effective_reason,
+                "detail": effective_reason,
                 "source_decision_id": source_decision_id or None,
+                **excursion_fields,
             },
         )
         updated = await self._repository.update_status(strategy.strategy_id, StrategyStatus.STOPPED)
+        target_signal_status = (
+            "invalidated" if strategy.status is StrategyStatus.PENDING_ENTRY else "closed"
+        )
         if strategy.direct is not None and strategy.direct.signal_id:
-            target_signal_status = (
-                "invalidated" if strategy.status is StrategyStatus.PENDING_ENTRY else "closed"
-            )
             await self._sync_signal_status(
                 strategy.direct.signal_id,
                 target_signal_status,
                 expected_statuses=("pending_entry", "filled", "approved"),
             )
+        await self._close_linked_signals(strategy.strategy_id, target_signal_status)
         return updated
 
     async def migrate_pending_entry(
@@ -880,6 +962,7 @@ class DirectStrategyEngine:
                         "local_order_id": order_id,
                         "exit_cause": cancel_reason,
                         "exit_kind": cancel_reason,
+                        **build_excursion_fields(None),
                         "price": str(price),
                         "planned_price": str(planned_price) if planned_price else None,
                         "market_price_at_expiry": str(price),
@@ -951,6 +1034,18 @@ class DirectStrategyEngine:
             await self._signal_status.transition_status(signal_id, **kwargs)
         except Exception as exc:
             logger.warning("direct.signal_sync_failed", signal_id=signal_id, error=str(exc))
+
+    async def _close_linked_signals(self, strategy_id: str, new_status: str = "closed") -> None:
+        """按策略关联收口信号（覆盖 ``direct.signal_id`` 缺失但信号已绑定策略的场景）。"""
+        if not strategy_id or self._signal_status is None:
+            return
+        closer = getattr(self._signal_status, "close_signals_for_strategy", None)
+        if closer is None:
+            return
+        try:
+            await closer(strategy_id, new_status=new_status)
+        except Exception as exc:
+            logger.warning("direct.signal_close_failed", strategy_id=strategy_id, error=str(exc))
 
 
 __all__ = ["DirectRunResult", "DirectStrategyEngine"]

@@ -18,6 +18,7 @@ from astra_trade.desktop.styles.tokens import DARK_TOKENS, LIGHT_TOKENS, ThemeTo
 
 DEFAULT_THEME = "light"
 _CURRENT_QSS_ATTR = "_astra_current_stylesheet"
+_CURRENT_THEME_ATTR = "_astra_current_theme"
 _STYLESHEET_CACHE: dict[str, str] = {}
 
 
@@ -29,6 +30,22 @@ def current_stylesheet() -> str:
     if app is None:
         return ""
     return str(getattr(app, _CURRENT_QSS_ATTR, "") or "")
+
+
+def current_theme_tokens() -> ThemeTokens:
+    """返回当前已发布到 Qt 应用的主题令牌；未发布或未安装 PySide6 时回退浅色。
+
+    Note:
+        局部 QSS 作用域下 ``QWidget.palette()`` 会被 Qt 重置为默认浅色调色板，
+        不能用来推断当前主题；需要按主题渲染富文本的控件应通过本函数读取。
+    """
+    from PySide6.QtWidgets import QApplication
+
+    app = QApplication.instance()
+    if app is None:
+        return LIGHT_TOKENS
+    name = str(getattr(app, _CURRENT_THEME_ATTR, "") or "")
+    return DARK_TOKENS if name == ThemeName.DARK.value else LIGHT_TOKENS
 
 
 class ThemeName(StrEnum):
@@ -71,9 +88,10 @@ class ThemeManager:
         return cached
 
     def _publish(self, app: object) -> None:
-        """把当前 QSS 发布到 Qt 应用对象，供局部作用域根控件与弹窗读取。"""
+        """把当前 QSS 与主题名发布到 Qt 应用对象，供局部作用域根控件、弹窗与富文本读取。"""
         with contextlib.suppress(Exception):
             setattr(app, _CURRENT_QSS_ATTR, self.stylesheet())
+            setattr(app, _CURRENT_THEME_ATTR, self._theme.value)
 
     def set_theme(self, theme: ThemeName, *, app: object | None = None) -> None:
         """切换进程内主题；持久化由调用方通过后台服务 API 完成。
@@ -108,4 +126,10 @@ class ThemeManager:
             listener(self.tokens)
 
 
-__all__ = ["DEFAULT_THEME", "ThemeManager", "ThemeName", "current_stylesheet"]
+__all__ = [
+    "DEFAULT_THEME",
+    "ThemeManager",
+    "ThemeName",
+    "current_stylesheet",
+    "current_theme_tokens",
+]

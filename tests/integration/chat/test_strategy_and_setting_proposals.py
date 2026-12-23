@@ -101,17 +101,17 @@ async def test_strategy_dual_risk_precheck_and_setting_proposals() -> None:
     tighten = propose_setting_change(
         mgr,
         session_id="s1",
-        config_key="risk.risk_per_trade_pct",
-        old_value="0.02",
-        new_value="0.01",
+        config_key="risk.max_position_amount",
+        old_value="2000",
+        new_value="1000",
     )
     assert tighten.risk_level == "L2"
     loosen = propose_setting_change(
         mgr,
         session_id="s1",
-        config_key="risk.risk_per_trade_pct",
-        old_value="0.01",
-        new_value="0.03",
+        config_key="risk.max_position_amount",
+        old_value="1000",
+        new_value="3000",
     )
     assert loosen.risk_level == "L3"
     with pytest.raises(ActionStateError, match="L4"):

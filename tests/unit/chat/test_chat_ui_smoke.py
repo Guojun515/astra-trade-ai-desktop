@@ -7,7 +7,7 @@ import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QInputMethodEvent
+from PySide6.QtGui import QInputMethodEvent, QPalette
 from PySide6.QtWidgets import QApplication, QLabel, QPushButton
 
 from astra_trade.desktop.components.chat import (
@@ -435,6 +435,39 @@ def test_markdown_renderer_outputs_styled_qt_richtext() -> None:
     assert "#1E293B" in dark_html
     assert "<th " in light_html
     assert "<td " in light_html
+
+
+def test_chat_bubble_markdown_follows_published_theme_not_palette() -> None:
+    """局部 QSS 会把气泡调色板重置为浅色；正文配色必须按已发布主题渲染并在切换后刷新。"""
+    from astra_trade.desktop.styles.theme_manager import current_theme_tokens
+
+    app = _ensure_app()
+    dark_theme = ThemeManager(ThemeName.DARK)
+    view = ChatView()
+    try:
+        # 先在浅色状态渲染历史消息（此时气泡 palette 为默认浅色）
+        bubble = view.append_message(
+            {"role": "assistant", "content": "## 建议\n\n- 条目一\n\n说明：正文段落"}
+        )
+        assert "#1E293B" in bubble.body_label.text()
+
+        # 主题发布为深色后重渲染：正文切换为深色令牌，不再残留浅色 HTML
+        dark_theme.set_theme(ThemeName.DARK, app=app)
+        assert current_theme_tokens().name == "dark"
+        view.apply_theme(dark_theme.tokens)
+        assert "#E6EDF3" in bubble.body_label.text()
+        assert "#1E293B" not in bubble.body_label.text()
+
+        # 深色主题下新增消息（即使调色板仍为浅色）同样按深色渲染
+        new_bubble = view.append_message(
+            {"role": "assistant", "content": "## 新回复\n\n- 条目二"}
+        )
+        assert new_bubble.palette().color(QPalette.ColorRole.Window).lightness() >= 128
+        assert "#E6EDF3" in new_bubble.body_label.text()
+    finally:
+        # 还原应用级主题发布状态，避免污染同进程其他用例
+        ThemeManager(ThemeName.LIGHT).apply(app)
+        view.deleteLater()
 
 
 def test_user_bubble_displays_explicit_skill_pills() -> None:

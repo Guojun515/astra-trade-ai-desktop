@@ -30,6 +30,7 @@ from astra_trade.backend.modules.exchange.service import (
     leverage_service_for,
 )
 from astra_trade.backend.modules.trading.adapters import TradingAdapter
+from astra_trade.backend.modules.trading.common.attribution import ExcursionTracker
 from astra_trade.backend.modules.trading.engine import StrategyEngine, TradingEngine
 from astra_trade.backend.modules.trading.engine.direct import DirectStrategyEngine
 from astra_trade.backend.modules.trading.engine.grid import EngineGridPort, GridStrategyEngine
@@ -171,6 +172,8 @@ class AccountRuntime:
         )
         self.decision_lookup = decision_lookup
         self.signal_status = signal_status
+        # 止损监控与策略引擎共享同一份持仓期间 MFE/MAE 极值记录。
+        self.excursion_tracker = ExcursionTracker()
         self.stop_monitor = StopLossMonitor(
             self.trading,
             self.risk,
@@ -178,6 +181,7 @@ class AccountRuntime:
             strategy_repository=self.strategy_repository,
             fill_lookup=self.trading_repository.list_fills,
             signal_status=self.signal_status,
+            excursion_tracker=self.excursion_tracker,
         )
         self.direct = DirectStrategyEngine(
             self.strategy_repository,
@@ -188,6 +192,7 @@ class AccountRuntime:
             self.leverage_repository,
             signal_status=self.signal_status,
             fill_lookup=self.trading_repository.list_fills,
+            excursion_tracker=self.excursion_tracker,
         )
         self.grid = GridStrategyEngine(
             self.strategy_repository,
@@ -196,6 +201,8 @@ class AccountRuntime:
             self.market,
             self.trading_repository,
             self.leverage_repository,
+            signal_status=self.signal_status,
+            excursion_tracker=self.excursion_tracker,
         )
         self.strategies = StrategyEngine(
             self.strategy_repository, self.direct, self.grid, self.risk, self.market

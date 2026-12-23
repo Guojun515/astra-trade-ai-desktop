@@ -9,6 +9,15 @@ import importlib
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from astra_trade.backend.modules.trading.common.attribution import (
+        ExcursionTracker as ExcursionTracker,
+    )
+    from astra_trade.backend.modules.trading.common.attribution import (
+        build_excursion_fields as build_excursion_fields,
+    )
+    from astra_trade.backend.modules.trading.common.attribution import (
+        classify_exit_cause as classify_exit_cause,
+    )
     from astra_trade.backend.modules.trading.common.risk_helpers import (
         _grid_overall_stop as _grid_overall_stop,
     )
@@ -49,6 +58,9 @@ if TYPE_CHECKING:
     from astra_trade.common.domain.trading import TradeEventType as TradeEventType
 
 _EXPORT_MODULES: dict[str, str] = {
+    "ExcursionTracker": "astra_trade.backend.modules.trading.common.attribution",
+    "build_excursion_fields": "astra_trade.backend.modules.trading.common.attribution",
+    "classify_exit_cause": "astra_trade.backend.modules.trading.common.attribution",
     "AccountSnapshot": "astra_trade.common.domain.trading",
     "CancelOutcome": "astra_trade.common.domain.trading",
     "ExchangeOrder": "astra_trade.common.domain.trading",
@@ -86,6 +98,7 @@ __all__ = [
     "AccountSnapshot",
     "CancelOutcome",
     "ExchangeOrder",
+    "ExcursionTracker",
     "FillSnapshot",
     "OrderRequest",
     "OrderSide",
@@ -103,6 +116,8 @@ __all__ = [
     "_request_notional",
     "_required_margin",
     "_strategy_notional",
+    "build_excursion_fields",
+    "classify_exit_cause",
     "stop_distance_for_config",
     "total_occupied_notional",
 ]

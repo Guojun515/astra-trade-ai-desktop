@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 
 from astra_trade.desktop.components.chat.chat_input import ChatInput
 from astra_trade.desktop.components.chat.message_bubble import MessageBubble
+from astra_trade.desktop.styles.tokens import ThemeTokens
 
 
 class _MessagesHost(QWidget):
@@ -66,6 +67,7 @@ class ChatView(QWidget):
         self._dirty_stream = False
         self._stick_to_bottom = True
         self._programmatic_scroll = False
+        self._tokens: ThemeTokens | None = None
 
         # 流式 delta 节流定时器（约 18 fps，避免高频重排抖动）
         self._flush_timer = QTimer(self)
@@ -299,6 +301,15 @@ class ChatView(QWidget):
             self._loading_older = False
         return len(batch)
 
+    def apply_theme(self, tokens: ThemeTokens) -> None:
+        """主题切换后刷新对话消息气泡的 Markdown 配色（含历史消息）。"""
+        self._tokens = tokens
+        for idx in range(self._messages_layout.count()):
+            item = self._messages_layout.itemAt(idx)
+            widget = item.widget() if item is not None else None
+            if isinstance(widget, MessageBubble):
+                widget.apply_theme(tokens)
+
     def session_messages(self) -> list[dict[str, Any]]:
         """返回当前会话已载入的消息列表副本（用于导出报告）。"""
         return [dict(m) for m in self._messages_cache]
@@ -410,6 +421,7 @@ class ChatView(QWidget):
             status=str(msg.get("status") or "done"),
             error=str(msg.get("error") or ""),
             initial_width=self._available_bubble_width(),
+            tokens=self._tokens,
             parent=self._messages_host,
         )
         bubble.report_action_requested.connect(self.report_action_requested.emit)

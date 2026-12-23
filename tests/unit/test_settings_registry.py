@@ -21,7 +21,7 @@ def test_builtin_settings_cover_core_scopes_and_are_unique() -> None:
     keys = [spec.key for spec in BUILTIN_SETTINGS]
     assert len(keys) == len(set(keys))
     for key in (
-        "risk.risk_per_trade_pct",
+        "risk.max_position_amount",
         "risk.enable_trading",
         "risk.stop_loss_enabled",
         "setup.mode",
@@ -37,7 +37,10 @@ def test_builtin_settings_cover_core_scopes_and_are_unique() -> None:
     assert symbol_specs
     assert all(spec.scope == "symbol" for spec in symbol_specs)
 
-    spec = get_setting_spec("risk.risk_per_trade_pct")
+    # 已改为动态定仓：原单笔风险预算比例字段不再登记，避免暴露给 AI/配置界面。
+    assert get_setting_spec("risk.risk_per_trade_pct") is None
+
+    spec = get_setting_spec("risk.max_position_amount")
     assert spec is not None
     payload = spec.to_dict()
     assert payload["risk_direction"] == "higher_riskier"
@@ -60,11 +63,11 @@ def test_stop_loss_is_locked_l4() -> None:
 
 def test_higher_riskier_classification() -> None:
     """越高越危险的参数：上调升级为 L3，下调收紧为 L2。"""
-    spec = get_setting_spec("risk.risk_per_trade_pct")
+    spec = get_setting_spec("risk.max_position_amount")
     assert spec is not None
-    assert classify_change(spec, "0.01", "0.02") is RiskLevel.L3
-    assert classify_change(spec, "0.02", "0.01") is RiskLevel.L2
-    assert classify_change(spec, "0.01", "0.01") is RiskLevel.L2
+    assert classify_change(spec, "1000", "2000") is RiskLevel.L3
+    assert classify_change(spec, "2000", "1000") is RiskLevel.L2
+    assert classify_change(spec, "1000", "1000") is RiskLevel.L2
 
 
 def test_lower_riskier_and_enable_flags() -> None:
@@ -104,12 +107,12 @@ def test_enum_setup_mode_risk_levels_and_neutral_levels() -> None:
 
 def test_batch_change_takes_highest_level() -> None:
     """批量变更取最高风险级别；空变更返回 L1。"""
-    risk = get_setting_spec("risk.risk_per_trade_pct")
+    risk = get_setting_spec("risk.max_position_amount")
     stop = get_setting_spec("risk.stop_loss_enabled")
     theme = get_setting_spec("ui.theme")
     assert risk is not None and stop is not None and theme is not None
-    assert classify_changes([(risk, "0.01", "0.02"), (theme, "light", "dark")]) is RiskLevel.L3
-    assert classify_changes([(risk, "0.01", "0.02"), (stop, True, False)]) is RiskLevel.L4
+    assert classify_changes([(risk, "1000", "2000"), (theme, "light", "dark")]) is RiskLevel.L3
+    assert classify_changes([(risk, "1000", "2000"), (stop, True, False)]) is RiskLevel.L4
     assert classify_changes([]) is RiskLevel.L1
 
 
@@ -140,7 +143,7 @@ def test_validate_setting_value_range_and_types() -> None:
 
 def test_validate_rejects_nan_and_inf() -> None:
     """数值参数拒绝 NaN 与无穷值。"""
-    spec = get_setting_spec("risk.risk_per_trade_pct")
+    spec = get_setting_spec("risk.atr_multiplier")
     assert spec is not None
     with pytest.raises(ValueError, match="NaN"):
         validate_setting_value(spec, "nan")

@@ -57,6 +57,8 @@ async def test_bootstrap_wires_in_process_dependencies(bootstrap: BackendBootstr
     assert bootstrap.agent_runtime._intel_service is bootstrap.intel_runtime
     assert bootstrap.intel_runtime._detector._trigger_callback is not None
     assert bootstrap.agent_runtime._event_publisher is not None
+    # 交易侧策略平仓/止损后能直接回写 Agent 信号状态。
+    assert bootstrap.worker_runtime.signal_status is bootstrap.agent_runtime.signal_repository
 
 
 async def test_sentiment_context_reaches_intel_runtime(bootstrap: BackendBootstrap) -> None:

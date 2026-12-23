@@ -22,8 +22,14 @@ from astra_trade.backend.modules.trading.service.strategy_service import (
 from astra_trade.backend.modules.trading.service.strategy_service import (
     migrate_strategy as migrate_strategy_command,
 )
-from astra_trade.common.domain.risk import RiskConfig, RiskConfigError
-from astra_trade.common.domain.strategy import StrategyEventType, StrategyMode, StrategyStatus
+from astra_trade.common.domain.risk import ProtectionStatus, RiskConfig, RiskConfigError
+from astra_trade.common.domain.strategy import (
+    GridMode,
+    StrategyDefinition,
+    StrategyEventType,
+    StrategyMode,
+    StrategyStatus,
+)
 from astra_trade.common.domain.trading import FillSnapshot, PositionSide
 from astra_trade.common.utils.money import clean_decimal
 from astra_trade.common.utils.time import utc_now_ms
@@ -385,18 +391,167 @@ async def cancel_order(
     return {"local_order_id": order.local_order_id, "status": order.status.value}
 
 
+_MANUAL_CLOSE_LINKED_STATUSES = frozenset(
+    {
+        StrategyStatus.RUNNING,
+        StrategyStatus.PAUSED,
+        StrategyStatus.PENDING_ENTRY,
+    }
+)
+
+
+async def _resolve_strategy_position_side(
+    selected: AccountRuntime,
+    strategy: StrategyDefinition,
+) -> str:
+    """解析策略当前实际持仓方向（``long`` / ``short``），无法判定时返回空串。"""
+    if strategy.mode is StrategyMode.DIRECT:
+        config = strategy.direct
+        if config is None:
+            return ""
+        if config.direction in {"long", "short"}:
+            return config.direction
+        protection = await selected.risk.latest_protection(strategy.strategy_id)
+        if protection is not None and protection.status in {
+            ProtectionStatus.ACTIVE,
+            ProtectionStatus.PENDING,
+        }:
+            return protection.position_side
+        return ""
+    if strategy.mode is StrategyMode.GRID:
+        plan = selected.grid.plans.get(strategy.strategy_id)
+        if plan is not None:
+            return plan.stop_side
+        protection = await selected.risk.latest_protection(strategy.strategy_id)
+        if protection is not None and protection.status in {
+            ProtectionStatus.ACTIVE,
+            ProtectionStatus.PENDING,
+        }:
+            return protection.position_side
+        if strategy.grid is not None:
+            if strategy.grid.grid_mode is GridMode.LONG:
+                return "long"
+            if strategy.grid.grid_mode is GridMode.SHORT:
+                return "short"
+        return ""
+    return ""
+
+
+async def _match_manual_close_strategies(
+    selected: AccountRuntime,
+    *,
+    strategy_id: str,
+    symbol: str,
+    side: PositionSide,
+) -> list[StrategyDefinition]:
+    """匹配本次手动全平需要联动结束的策略（方向不符或无法判定的策略不误停）。"""
+    repository = getattr(selected, "strategy_repository", None)
+    if repository is None:
+        return []
+    target_symbol = symbol.strip().upper()
+    if not target_symbol:
+        return []
+    if strategy_id:
+        strategy = await repository.get(strategy_id)
+        if strategy is None or strategy.status not in _MANUAL_CLOSE_LINKED_STATUSES:
+            return []
+        if str(strategy.symbol or "").strip().upper() != target_symbol:
+            return []
+        resolved = await _resolve_strategy_position_side(selected, strategy)
+        if resolved and resolved != side.value:
+            return []
+        return [strategy]
+    try:
+        strategies = await repository.list_strategies()
+    except Exception as exc:
+        logger.warning("manual_close.list_strategies_failed", symbol=target_symbol, error=str(exc))
+        return []
+    matched: list[StrategyDefinition] = []
+    for strategy in strategies:
+        if str(strategy.symbol or "").strip().upper() != target_symbol:
+            continue
+        if strategy.status not in _MANUAL_CLOSE_LINKED_STATUSES:
+            continue
+        resolved = await _resolve_strategy_position_side(selected, strategy)
+        if not resolved or resolved != side.value:
+            continue
+        matched.append(strategy)
+    return matched
+
+
+async def _close_linked_strategies(
+    selected: AccountRuntime,
+    strategies: list[StrategyDefinition],
+) -> dict[str, Any]:
+    """按统一策略退出链路平仓：撤挂单、关保护、置 STOPPED 并收口关联信号。"""
+    closed_strategy_ids: list[str] = []
+    orders: list[Any] = []
+    for strategy in strategies:
+        result = await selected.strategies.close(strategy.strategy_id, reason="manual_ui")
+        closed_strategy_ids.append(strategy.strategy_id)
+        if isinstance(result, (list, tuple)):
+            orders.extend(item for item in result if item is not None)
+        elif result is not None:
+            orders.append(result)
+    first = orders[0] if orders else None
+    status_obj = getattr(first, "status", None)
+    status_text = str(getattr(status_obj, "value", status_obj) or "") or "stopped"
+    return {
+        "local_order_id": getattr(first, "local_order_id", "") or "",
+        "status": status_text,
+        "strategy_ids": closed_strategy_ids,
+    }
+
+
 async def close_position(
     runtime: Any,
     account: str | None,
     body: Mapping[str, Any],
 ) -> dict[str, Any]:
-    """手动平仓（只允许减仓）。"""
+    """手动平仓（只允许减仓）；全平后同步停止关联策略并收口信号状态。"""
+    selected = runtime.account(account)
     side = PositionSide(str(body.get("position_side") or ""))
-    volume = body.get("volume")
-    if volume is None:
+    raw_volume = body.get("volume")
+    if raw_volume is None:
         raise ValueError("缺少平仓数量")
-    order = await runtime.account(account).trading.close_position(
-        symbol=str(body.get("symbol") or ""),
+    volume = Decimal(str(raw_volume))
+    if volume <= 0:
+        raise ValueError("平仓数量必须大于 0")
+    symbol = str(body.get("symbol") or "").strip()
+    strategy_id = str(body.get("strategy_id") or "").strip()
+
+    full_close = True
+    positions_loader = getattr(selected.trading, "positions", None)
+    if callable(positions_loader):
+        try:
+            positions = await positions_loader()
+        except Exception as exc:
+            logger.warning("manual_close.load_positions_failed", symbol=symbol, error=str(exc))
+            positions = None
+        if positions is not None:
+            position = next(
+                (
+                    item
+                    for item in positions
+                    if str(item.symbol).strip().upper() == symbol.upper()
+                    and getattr(item.position_side, "value", item.position_side) == side.value
+                ),
+                None,
+            )
+            full_close = volume >= Decimal(str(position.volume)) if position is not None else True
+        else:
+            # 无法读取本地持仓时保持原行为，只按请求数量减仓，不擅自结束策略。
+            full_close = False
+
+    if full_close:
+        strategies = await _match_manual_close_strategies(
+            selected, strategy_id=strategy_id, symbol=symbol, side=side
+        )
+        if strategies:
+            return await _close_linked_strategies(selected, strategies)
+
+    order = await selected.trading.close_position(
+        symbol=symbol,
         position_side=side,
         volume=str(volume),
         strategy_id=body.get("strategy_id"),
@@ -738,11 +893,6 @@ async def get_risk_config(runtime: Any, account: str | None = None) -> dict[str,
     payload["symbol_overrides"] = await selected.risk.symbol_overrides()
     reverse_enabled = bool(payload.get("reverse_probe_enabled"))
     payload["effective_flags"] = {
-        "risk_per_trade_pct": {
-            "effective": False,
-            "mode": "readonly_reference",
-            "reason": "当前采用名义上限风控（max_position_amount / max_total_position_amount + 强制止损），该值仅作只读参考",
-        },
         "reverse_min_confidence": {
             "effective": reverse_enabled,
             "disabled_by": None if reverse_enabled else "reverse_probe_enabled",

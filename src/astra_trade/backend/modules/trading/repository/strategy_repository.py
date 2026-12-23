@@ -331,7 +331,7 @@ class StrategyRepository(BaseRepository[StrategyInfo]):
             rows = await session.scalars(
                 select(StrategyExecution)
                 .where(StrategyExecution.strategy_id == strategy_id)
-                .order_by(StrategyExecution.created_at_ms.desc())
+                .order_by(StrategyExecution.created_at_ms.desc(), StrategyExecution.id.desc())
                 .limit(limit)
             )
             return [

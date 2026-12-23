@@ -767,6 +767,16 @@ class AiAgentPage(BasePage):
         self.content.addWidget(self.workspace_splitter, 1)
 
         self._render_messages(force=True, scroll_to_bottom=True)
+        self.chat_view.apply_theme(tokens)
+        context.theme.add_listener(self._apply_theme)
+
+    def _apply_theme(self, tokens: Any) -> None:
+        """主题切换后刷新对话气泡 Markdown 配色；页面隐藏时延后到重新显示执行。"""
+        self._run_theme_update(tokens, self._refresh_theme_widgets)
+
+    def _refresh_theme_widgets(self, tokens: Any) -> None:
+        """按新主题重渲染已加载的对话消息。"""
+        self.chat_view.apply_theme(tokens)
 
     def _refresh_with_loading(self) -> None:
         """手动点击刷新时强制拉取最新一页并恢复顶部视图。"""

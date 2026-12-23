@@ -82,8 +82,13 @@ class BackendBootstrap:
         self._started_at_ms: int | None = None
 
         self.prompt_provider = PromptService()
-        self.worker_runtime = build_default_runtime(settings, managed_loops=True)
         self.agent_runtime = AgentRuntime(settings, managed_loops=True)
+        # 交易侧策略平仓/止损后需要回写信号状态，直接复用 Agent 仓储实现端口。
+        self.worker_runtime = build_default_runtime(
+            settings,
+            managed_loops=True,
+            signal_status=self.agent_runtime.signal_repository,
+        )
         self.intel_runtime = IntelRuntime(
             settings,
             prompt_provider=self.prompt_provider,

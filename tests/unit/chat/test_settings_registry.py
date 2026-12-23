@@ -19,10 +19,10 @@ from astra_trade.backend.modules.system.service import (
 def test_settings_registry_risk_direction_and_l4_locks() -> None:
     """校验风控/机会引擎/对话默认档位的收紧/放宽判定及 L4 锁死拒绝。"""
     # 风控收紧 -> L2，放宽 -> L3
-    risk_pct = get_setting_spec("risk.risk_per_trade_pct")
-    assert risk_pct is not None
-    assert classify_change(risk_pct, "0.02", "0.01") is RiskLevel.L2
-    assert classify_change(risk_pct, "0.01", "0.03") is RiskLevel.L3
+    risk_cap = get_setting_spec("risk.max_position_amount")
+    assert risk_cap is not None
+    assert classify_change(risk_cap, "2000", "1000") is RiskLevel.L2
+    assert classify_change(risk_cap, "1000", "3000") is RiskLevel.L3
 
     # 机会引擎最低评分：提高门槛=收紧(L2)，降低门槛=放宽(L3)
     min_score = get_setting_spec("setup.min_score")

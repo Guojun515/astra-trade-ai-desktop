@@ -4,7 +4,11 @@ from __future__ import annotations
 
 from decimal import ROUND_DOWN, ROUND_UP, Decimal
 
-from astra_trade.common.domain.atr import stop_loss_price, take_profit_price
+from astra_trade.common.domain.atr import (
+    MAX_STOP_ATR_MULTIPLE,
+    stop_loss_price,
+    take_profit_price,
+)
 from astra_trade.common.domain.risk import TakeProfitMode
 from astra_trade.common.domain.strategy import DirectConfig, StrategyValidationError, TradePlan
 from astra_trade.common.utils.money import clean_decimal, money_text
@@ -88,6 +92,15 @@ def build_direct_plan(
         raise StrategyValidationError("多单止损价必须低于开仓价")
     if position_side == "short" and stop <= planned_entry:
         raise StrategyValidationError("空单止损价必须高于开仓价")
+    # 结构止损此前不受 atr_multiplier 约束，是唯一没有上限保护的止损入口；
+    # 统一硬约束止损距离 ≤ 1.25×ATR，避免宽止损放大单笔计划亏损。
+    if config.stop_loss_price is not None and atr > 0:
+        stop_multiple = abs(planned_entry - stop) / atr
+        if stop_multiple > MAX_STOP_ATR_MULTIPLE:
+            raise StrategyValidationError(
+                f"止损距离 {stop_multiple.quantize(Decimal('0.01'))}×ATR 超过上限 "
+                f"{MAX_STOP_ATR_MULTIPLE}×ATR"
+            )
 
     tp_distance: Decimal | None = None
     if config.take_profit_distance is not None:

@@ -470,6 +470,84 @@ async def test_grid_port_keeps_overall_stop_out_of_order_request() -> None:
     )
 
 
+async def test_manual_close_full_grid_position_stops_grid_and_closes_signal(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """手动全平网格持仓应撤销挂单、停止策略并收口关联信号。"""
+    from types import SimpleNamespace
+
+    import astra_trade.backend.modules.trading.service.query_service as query_service
+    from astra_trade.backend.modules.trading.engine.dispatcher import StrategyEngine
+
+    strategies, engine, port = await build_grid(session_factory)
+
+    class _Signals:
+        def __init__(self) -> None:
+            self.closed_strategies: list[tuple[str, str]] = []
+
+        async def transition_status(self, *_args: object, **_kwargs: object) -> bool:
+            return True
+
+        async def close_signals_for_strategy(
+            self, strategy_id: str, *, new_status: str = "closed"
+        ) -> int:
+            self.closed_strategies.append((strategy_id, new_status))
+            return 1
+
+    signals = _Signals()
+    engine._signal_status = signals  # type: ignore[assignment]
+    strategy = await strategies.create(grid_strategy(GridMode.LONG))
+    await engine.start(strategy)
+
+    class _TradingView:
+        async def positions(self) -> list[PositionSnapshot]:
+            return [
+                PositionSnapshot(
+                    symbol="BTC-USDT",
+                    position_side=PositionSide.LONG,
+                    margin_mode="cross",
+                    volume=Decimal("1"),
+                    available=Decimal("1"),
+                    entry_price=Decimal("100"),
+                    mark_price=Decimal("100"),
+                    unrealized_pnl=Decimal("0"),
+                    leverage=2,
+                )
+            ]
+
+        async def close_position(self, **_kwargs: object) -> object:
+            raise AssertionError("全平应走策略退出链路而非裸平仓单")
+
+    dispatcher = StrategyEngine(strategies, None, engine, None, None)  # type: ignore[arg-type]
+    account = SimpleNamespace(
+        trading=_TradingView(),
+        strategy_repository=strategies,
+        strategies=dispatcher,
+        risk=SimpleNamespace(),
+        grid=engine,
+        signal_status=signals,
+    )
+    runtime = SimpleNamespace(account=lambda _key=None: account)
+    result = await query_service.close_position(  # type: ignore[attr-defined]
+        runtime,
+        None,
+        {"symbol": "BTC-USDT", "position_side": "long", "volume": "1"},
+    )
+
+    assert result["strategy_ids"] == [strategy.strategy_id]
+    assert "close:manual_ui" in port.closed
+    assert port.cancelled
+    latest = await strategies.get(strategy.strategy_id)
+    assert latest is not None and latest.status is StrategyStatus.STOPPED
+    assert (strategy.strategy_id, "closed") in signals.closed_strategies
+    events = await strategies.list_executions(strategy.strategy_id)
+    closed_ev = next(item for item in events if item["event_type"] == "position_closed")
+    payload = closed_ev["payload"]
+    assert payload["exit_cause"] == "manual"
+    assert payload["mfe_r"] is not None
+    assert payload["mae_r"] is not None
+
+
 async def test_grid_overall_stop_cancels_and_exits(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:

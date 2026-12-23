@@ -47,7 +47,7 @@ def test_setting_registry_lists_specs_and_filters() -> None:
     """参数注册表返回声明表规格，并支持按作用域与配置键过滤。"""
     items = list_setting_registry()
     keys = {item["key"] for item in items}
-    assert "risk.risk_per_trade_pct" in keys
+    assert "risk.max_position_amount" in keys
     assert "ui.theme" in keys
     assert "chat.daily_token_budget" in keys
 
@@ -72,15 +72,15 @@ async def test_record_and_list_config_changes_classifies_risk(
     )
 
     saved = await record_config_change(
-        "risk.risk_per_trade_pct",
-        "0.01",
-        "0.02",
+        "risk.max_position_amount",
+        "1000",
+        "2000",
         reason="test",
         changed_by="alice",
     )
-    assert saved["config_key"] == "risk.risk_per_trade_pct"
-    assert saved["old_value"] == "0.01"
-    assert saved["new_value"] == "0.02"
+    assert saved["config_key"] == "risk.max_position_amount"
+    assert saved["old_value"] == "1000"
+    assert saved["new_value"] == "2000"
     assert saved["risk_level"] == "L3"
     assert saved["status"] == "applied"
 

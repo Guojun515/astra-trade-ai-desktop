@@ -210,7 +210,7 @@ def test_alembic_upgrade_and_downgrade_swing_signals(
             tables = set(insp.get_table_names())
             assert {"market_signal", "signal_outcome", "setup_config", "factor_report"} <= tables
             risk_cols = {col["name"] for col in insp.get_columns("risk_config")}
-            assert "risk_per_trade_pct" in risk_cols
+            assert "risk_per_trade_pct" not in risk_cols
             direct_cols = {col["name"] for col in insp.get_columns("strategy_direct_config")}
             assert {"entry_type", "entry_price", "stop_loss_price", "signal_id"} <= direct_cols
         finally:

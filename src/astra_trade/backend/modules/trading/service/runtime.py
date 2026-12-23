@@ -469,13 +469,15 @@ def build_default_runtime(
     settings: Settings | None = None,
     *,
     managed_loops: bool = False,
+    signal_status: SignalStatusUpdater | None = None,
 ) -> TradingWorkerRuntime:
-    """用全局数据库配置构建运行时。"""
+    """用全局数据库配置构建运行时；``signal_status`` 用于策略平仓后回写信号状态。"""
     from astra_trade.backend.infra.db import get_sessionmaker
 
     return TradingWorkerRuntime(
         get_sessionmaker(),
         settings=settings,
+        signal_status=signal_status,
         managed_loops=managed_loops,
     )
 

@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from astra_trade.desktop.components.chat.chat_view import ChatView
+from astra_trade.desktop.styles.theme_manager import current_theme_tokens
 
 
 class ChatDrawer(QDialog):
@@ -35,6 +38,11 @@ class ChatDrawer(QDialog):
 
         self.chat_view = ChatView(self)
         root.addWidget(self.chat_view, 1)
+
+    def showEvent(self, event: Any) -> None:
+        """抽屉显示时同步当前主题，避免复用旧主题渲染的 Markdown 正文。"""
+        super().showEvent(event)
+        self.chat_view.apply_theme(current_theme_tokens())
 
 
 __all__ = ["ChatDrawer"]

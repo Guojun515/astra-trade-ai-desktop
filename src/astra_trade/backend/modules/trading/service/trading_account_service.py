@@ -25,6 +25,7 @@ from astra_trade.backend.modules.trading.engine.grid import (
 )
 from astra_trade.backend.modules.trading.repository import StrategyRepository, TradingRepository
 from astra_trade.backend.modules.trading.service.risk_service import RiskManager
+from astra_trade.common.domain.atr import MAX_STOP_ATR_MULTIPLE
 from astra_trade.common.domain.kline_session import (
     DEFAULT_KLINE_SESSION_MODE,
     KlineSessionMode,
@@ -34,6 +35,7 @@ from astra_trade.common.domain.kline_session import (
 )
 from astra_trade.common.domain.risk import (
     RiskConfig,
+    RiskDecision,
     TakeProfitMode,
     amount_text,
     margin_cap,
@@ -290,11 +292,6 @@ class TradingAccountService:
         payload["symbol_leverages"] = await self._symbol_leverages()
         reverse_enabled = bool(payload.get("reverse_probe_enabled"))
         payload["effective_flags"] = {
-            "risk_per_trade_pct": {
-                "effective": False,
-                "mode": "readonly_reference",
-                "reason": "当前采用名义上限风控（max_position_amount / max_total_position_amount + 强制止损），该值仅作只读参考",
-            },
             "reverse_min_confidence": {
                 "effective": reverse_enabled,
                 "disabled_by": None if reverse_enabled else "reverse_probe_enabled",
@@ -463,16 +460,58 @@ class TradingAccountService:
         plan_stop: Decimal | None = None
         if mode is StrategyMode.DIRECT:
             assert direct is not None
-            direct_plan = build_direct_plan(
-                strategy_id="agent-preflight",
-                symbol=symbol,
-                config=direct,
-                entry_price=price,
-                atr=atr,
-                atr_multiplier=risk_config.atr_multiplier,
-                atr_timeframe=risk_config.atr_timeframe,
-                atr_period=risk_config.atr_period,
-            )
+            try:
+                direct_plan = build_direct_plan(
+                    strategy_id="agent-preflight",
+                    symbol=symbol,
+                    config=direct,
+                    entry_price=price,
+                    atr=atr,
+                    atr_multiplier=risk_config.atr_multiplier,
+                    atr_timeframe=risk_config.atr_timeframe,
+                    atr_period=risk_config.atr_period,
+                )
+            except StrategyValidationError as exc:
+                checks = [("stop_distance_cap", False)]
+                reason = str(exc)
+                decision = RiskDecision(False, reason, tuple(checks))
+                await self._risk.record_strategy_preflight(
+                    symbol=symbol,
+                    position_side=(
+                        direct.direction if direct.direction in {"long", "short"} else "long"
+                    ),
+                    decision=decision,
+                    checks=checks,
+                    plan={
+                        "stop_loss_price": (
+                            str(direct.stop_loss_price)
+                            if direct.stop_loss_price is not None
+                            else None
+                        ),
+                        "atr": str(atr),
+                        "max_stop_atr_multiple": str(MAX_STOP_ATR_MULTIPLE),
+                    },
+                    stop_loss_price=direct.stop_loss_price,
+                    details=market_detail or None,
+                )
+                return {
+                    "approved": False,
+                    "reason": reason,
+                    "checks": dict(checks),
+                    "mode": mode.value,
+                    "symbol": symbol,
+                    "plan": {
+                        "stop_loss_price": (
+                            str(direct.stop_loss_price)
+                            if direct.stop_loss_price is not None
+                            else None
+                        ),
+                        "atr": str(atr),
+                        "max_stop_atr_multiple": str(MAX_STOP_ATR_MULTIPLE),
+                    },
+                    "limits": {},
+                    "risk": risk_config.to_dict(),
+                }
             plan_volume = direct_plan.volume
             plan_notional = direct_plan.notional
             request = OrderRequest(

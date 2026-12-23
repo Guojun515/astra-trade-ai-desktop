@@ -6,7 +6,7 @@ from datetime import datetime
 from typing import Any
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QPalette, QResizeEvent
+from PySide6.QtGui import QResizeEvent
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -28,8 +28,9 @@ from astra_trade.desktop.components.chat.cards import (
 )
 from astra_trade.desktop.components.chat.markdown_renderer import (
     render_markdown_html,
-    resolve_tokens,
 )
+from astra_trade.desktop.styles.theme_manager import current_theme_tokens
+from astra_trade.desktop.styles.tokens import ThemeTokens
 
 
 def _format_msg_time(ts_ms: Any) -> str:
@@ -68,6 +69,7 @@ class MessageBubble(QWidget):
         status: str = "done",
         error: str = "",
         initial_width: int = 0,
+        tokens: ThemeTokens | None = None,
         parent: QWidget | None = None,
     ) -> None:
         """创建消息气泡。"""
@@ -75,6 +77,10 @@ class MessageBubble(QWidget):
         self.role = role
         self._is_user = role == "user"
         self._content_text = content
+        # 主题令牌用于 Markdown 富文本着色；未显式传入时按已发布主题解析，
+        # 不能依赖 widget.palette()（局部 QSS 会把调色板重置为默认浅色）。
+        self._tokens = tokens
+        self._markdown_rendered = False
         self._reasoning_text = reasoning
         self._tool_calls: list[dict[str, Any]] = list(tool_calls or [])
         self._cards: list[dict[str, Any]] = list(cards or [])
@@ -411,16 +417,15 @@ class MessageBubble(QWidget):
 
         if auto_report is not None or has_explicit_report:
             self.body_label.hide()
+            self._markdown_rendered = False
         else:
             initial_text = self._content_text or ("思考中…" if self._status == "streaming" else "")
             if markdown and self._content_text:
-                is_dark = self.palette().color(QPalette.ColorRole.Window).lightness() < 128
-                html_text = render_markdown_html(self._content_text, resolve_tokens(dark=is_dark))
-                self.body_label.setTextFormat(Qt.TextFormat.RichText)
-                self.body_label.setText(html_text)
+                self._apply_markdown_body()
             else:
                 self.body_label.setTextFormat(Qt.TextFormat.PlainText)
                 self.body_label.setText(initial_text)
+                self._markdown_rendered = False
             self.body_label.setVisible(bool(initial_text))
 
         if auto_report is not None:
@@ -448,6 +453,24 @@ class MessageBubble(QWidget):
                 if aid:
                     self._action_cards[aid] = ac
                 self._cards_box.addWidget(ac)
+
+    def _resolve_tokens(self) -> ThemeTokens:
+        """返回当前渲染应使用的主题令牌。"""
+        return self._tokens if self._tokens is not None else current_theme_tokens()
+
+    def _apply_markdown_body(self) -> None:
+        """按当前主题令牌把正文渲染为 Qt RichText 排版 HTML。"""
+        html_text = render_markdown_html(self._content_text, self._resolve_tokens())
+        self.body_label.setTextFormat(Qt.TextFormat.RichText)
+        self.body_label.setText(html_text)
+        self._markdown_rendered = True
+
+    def apply_theme(self, tokens: ThemeTokens) -> None:
+        """主题切换后按新令牌重渲染已完成消息的 Markdown 正文。"""
+        self._tokens = tokens
+        if self._is_user or self._status == "streaming" or not self._markdown_rendered:
+            return
+        self._apply_markdown_body()
 
     def set_action_status(self, action_id: str, status: str, detail: str = "") -> None:
         """更新气泡内指定提案确认卡的状态并同步本地卡片缓存。"""
@@ -505,6 +528,7 @@ class MessageBubble(QWidget):
     def update_streaming_text(self, text: str) -> None:
         """流式正文高频快路径：仅更新文本，绝不销毁重建卡片或切换格式。"""
         self._content_text = text
+        self._markdown_rendered = False
         if self.body_label.textFormat() != Qt.TextFormat.PlainText:
             self.body_label.setTextFormat(Qt.TextFormat.PlainText)
         self.body_label.setText(text)

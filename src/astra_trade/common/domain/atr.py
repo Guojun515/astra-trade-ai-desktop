@@ -37,6 +37,10 @@ class KlineLike(Protocol):
         ...
 
 
+# 策略结构止损距离硬上限（相对 ATR 倍数）：防止宽结构止损在名义上限模式下放大单笔风险。
+MAX_STOP_ATR_MULTIPLE: Decimal = Decimal("1.25")
+
+
 class AtrError(ValueError):
     """ATR 无法计算（数据不足或参数非法）。"""
 
@@ -254,6 +258,7 @@ def take_profit_price(
 
 
 __all__ = [
+    "MAX_STOP_ATR_MULTIPLE",
     "AtrError",
     "AtrResult",
     "KlineLike",
