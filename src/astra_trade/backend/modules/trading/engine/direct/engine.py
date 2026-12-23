@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from decimal import Decimal
 from typing import Any
@@ -30,6 +31,7 @@ from astra_trade.common.domain.strategy import (
     TradePlan,
 )
 from astra_trade.common.domain.trading import (
+    FillSnapshot,
     OrderRequest,
     OrderSide,
     OrderSnapshot,
@@ -38,7 +40,7 @@ from astra_trade.common.domain.trading import (
     PositionSide,
     TimeInForce,
 )
-from astra_trade.common.utils.money import money_text
+from astra_trade.common.utils.money import clean_decimal, money_text
 from astra_trade.common.utils.time import utc_now_ms
 
 logger = structlog.get_logger(__name__)
@@ -67,8 +69,9 @@ class DirectStrategyEngine:
         agent_repository: AgentDecisionLookup | None = None,
         leverage: LeverageConfigService | None = None,
         signal_status: SignalStatusUpdater | None = None,
+        fill_lookup: Callable[[str], Awaitable[list[FillSnapshot]]] | None = None,
     ) -> None:
-        """绑定仓储、交易引擎、风控、行情、AI 决策审计与账户杠杆配置。"""
+        """绑定仓储、交易引擎、风控、行情、AI 决策审计、账户杠杆与成交汇总查询。"""
         self._repository = repository
         self._trading = trading
         self._risk = risk
@@ -76,6 +79,30 @@ class DirectStrategyEngine:
         self._agent_repository = agent_repository
         self._leverage = leverage
         self._signal_status = signal_status
+        self._fill_lookup = fill_lookup
+
+    async def _summarize_order_fills(self, local_order_id: str) -> dict[str, Any]:
+        """从 ``trade_fill`` 汇总真实手续费与已实现盈亏（无成交记录时返回 ``None``，绝不推测）。"""
+        empty = {"fee": None, "fee_currency": None, "realized_pnl": None, "realized_pnl_net": None}
+        if self._fill_lookup is None or not local_order_id:
+            return empty
+        try:
+            fills = await self._fill_lookup(local_order_id)
+        except Exception:
+            logger.debug("direct.fill_lookup_failed", local_order_id=local_order_id)
+            return empty
+        if not fills:
+            return empty
+        total_fee = clean_decimal(sum((f.fee for f in fills), Decimal("0")))
+        total_pnl = clean_decimal(sum((f.realized_pnl for f in fills), Decimal("0")))
+        net_pnl = clean_decimal(total_pnl - total_fee)
+        currency = next((f.fee_currency for f in fills if f.fee_currency), "")
+        return {
+            "fee": str(total_fee),
+            "fee_currency": currency or None,
+            "realized_pnl": str(total_pnl),
+            "realized_pnl_net": str(net_pnl),
+        }
 
     async def start(self, strategy: StrategyDefinition) -> DirectRunResult:
         """启动 DIRECT 策略并完成首次开仓。
@@ -328,6 +355,7 @@ class DirectStrategyEngine:
             )
             return DirectRunResult(updated, plan, order, protection_id, "开仓状态未知")
 
+        open_fills = await self._summarize_order_fills(order.local_order_id)
         updated = await self._repository.update_status(strategy.strategy_id, StrategyStatus.RUNNING)
         await self._repository.append_execution(
             strategy.strategy_id,
@@ -338,6 +366,10 @@ class DirectStrategyEngine:
                 "local_order_id": order.local_order_id,
                 "stop_loss_price": str(plan.stop_loss_price),
                 "position_side": plan.position_side,
+                "avg_fill_price": str(order.avg_price) if order.avg_price else None,
+                "filled_volume": str(order.filled_volume or plan.volume),
+                "fee": open_fills["fee"],
+                "fee_currency": open_fills["fee_currency"],
             },
         )
         return DirectRunResult(updated, plan, order, protection_id, "已开仓")
@@ -381,6 +413,7 @@ class DirectStrategyEngine:
                 ProtectionStatus.CLOSED,
                 reason=reason,
             )
+        fill_metrics = await self._summarize_order_fills(order.local_order_id)
         await self._repository.update_status(strategy.strategy_id, final_status)
         exit_kind = "agent_early_stop" if reason.startswith("early_stop:") else "manual"
         await self._repository.append_execution(
@@ -394,6 +427,10 @@ class DirectStrategyEngine:
                 "exit_cause": reason,
                 "exit_price": str(order.avg_price) if order.avg_price else None,
                 "exit_qty": str(order.filled_volume) if order.filled_volume else None,
+                "fee": fill_metrics["fee"],
+                "fee_currency": fill_metrics["fee_currency"],
+                "realized_pnl": fill_metrics["realized_pnl"],
+                "realized_pnl_net": fill_metrics["realized_pnl_net"],
                 "closed_at_ms": order.updated_at_ms,
             },
         )
@@ -728,6 +765,7 @@ class DirectStrategyEngine:
                 await self._ensure_entry_protection(strategy, cfg, order)
                 await self._repository.update_status(strategy.strategy_id, StrategyStatus.RUNNING)
                 fill_price = order.avg_price or cfg.entry_price or price
+                fill_metrics = await self._summarize_order_fills(order.local_order_id)
                 await self._repository.append_execution(
                     strategy.strategy_id,
                     StrategyEventType.POSITION_OPENED,
@@ -737,6 +775,8 @@ class DirectStrategyEngine:
                         "local_order_id": order.local_order_id,
                         "avg_fill_price": str(fill_price),
                         "filled_volume": str(order.filled_volume or 0),
+                        "fee": fill_metrics["fee"],
+                        "fee_currency": fill_metrics["fee_currency"],
                     },
                 )
                 await self._sync_signal_status(cfg.signal_id, "filled")

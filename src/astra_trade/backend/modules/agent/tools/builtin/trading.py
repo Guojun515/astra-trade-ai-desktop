@@ -88,8 +88,22 @@ def build_trading_tools(
         return await edit_strategy_service(service, args)
 
     async def stop_strategy(args: Mapping[str, Any]) -> dict[str, Any]:
-        """停止策略。"""
-        return await service.stop_strategy(str(args.get("strategy_id") or ""))
+        """停止策略并透传可选的离场原因与来源决策 ID。"""
+        strategy_id = str(args.get("strategy_id") or "")
+        reason = str(args.get("reason") or "").strip()
+        exit_kind = str(args.get("exit_kind") or "").strip()
+        source_decision_id = str(args.get("source_decision_id") or "").strip()
+        if reason or exit_kind or source_decision_id:
+            try:
+                return await service.stop_strategy(
+                    strategy_id,
+                    reason=reason or "agent_stop_strategy",
+                    exit_kind=exit_kind or "agent_stop",
+                    source_decision_id=source_decision_id,
+                )
+            except TypeError:
+                pass
+        return await service.stop_strategy(strategy_id)
 
     async def execute_trade(args: Mapping[str, Any]) -> dict[str, Any]:
         """请求交易执行。"""

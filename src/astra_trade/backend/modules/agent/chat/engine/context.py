@@ -2,12 +2,19 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from astra_trade.backend.modules.agent.models.dto import (
     ChatAttachmentRecord,
     ChatMessageRecord,
+)
+
+_GLOSSARY_GROUPS: tuple[tuple[str, str], ...] = (
+    ("risk.", "风控配置"),
+    ("agent.", "Agent 配置"),
+    ("setup.", "机会引擎"),
+    ("chat.", "对话设置"),
 )
 
 
@@ -20,6 +27,32 @@ def estimate_tokens(text: str) -> int:
     return max(1, int(cjk * 1.5 + other / 4.0))
 
 
+def build_param_glossary(specs: Sequence[Mapping[str, Any]]) -> str:
+    """根据 ``settings_registry`` 声明动态生成「UI显示名（代码字段）」对照表。"""
+    grouped: dict[str, list[str]] = {label: [] for _, label in _GLOSSARY_GROUPS}
+    for spec in specs:
+        key = str(spec.get("key") or "").strip()
+        title = str(spec.get("title") or "").strip()
+        if not key or not title or "<symbol>" in key:
+            continue
+        for prefix, label in _GLOSSARY_GROUPS:
+            if key.startswith(prefix):
+                field = key[len(prefix) :]
+                grouped[label].append(f"{title}（{field}）")
+                break
+    lines = [
+        "输出参数或配置项时，请统一使用「UI显示名（代码字段）」格式，便于用户直接对照界面查找与修改："
+    ]
+    for _, label in _GLOSSARY_GROUPS:
+        entries = grouped.get(label) or []
+        if entries:
+            lines.append(f"- {label}：" + "、".join(entries) + "。")
+    if len(lines) == 1:
+        return ""
+    lines.append("表外字段若能明确含义，也按「中文名（字段名）」格式输出。")
+    return "\n".join(lines)
+
+
 def build_system_prompt(
     base_prompt: str,
     *,
@@ -27,9 +60,12 @@ def build_system_prompt(
     trade_env: str = "demo",
     summary: str = "",
     attachments: Sequence[ChatAttachmentRecord] = (),
+    param_glossary: str = "",
 ) -> str:
-    """拼装系统提示词（附加账户上下文、历史摘要与附件索引提示）。"""
+    """拼装系统提示词（附加账户上下文、动态参数名对照规范、历史摘要与附件索引提示）。"""
     parts = [base_prompt.strip()]
+    if param_glossary.strip():
+        parts.append(param_glossary.strip())
     env_label = "实盘" if trade_env == "live" else "模拟盘"
     if account_label:
         parts.append(f"当前会话关联账户：{account_label}（{env_label}）。")

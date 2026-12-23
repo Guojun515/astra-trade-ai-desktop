@@ -396,6 +396,41 @@ class StrategyRepository(BaseRepository[StrategyInfo]):
             row = await session.scalar(statement.limit(1))
             return row is not None
 
+    async def list_orphan_stopped_strategies(self) -> list[dict[str, Any]]:
+        """查找 ``status = stopped`` 但最新事件不是 ``stopped``/``position_closed`` 的孤儿策略。"""
+        async with self._session_factory() as session:
+            stmt = select(StrategyInfo).where(StrategyInfo.status == StrategyStatus.STOPPED.value)
+            if self.account_id is not None:
+                stmt = stmt.where(StrategyInfo.account_id == self.account_id)
+            stopped_rows = list(await session.scalars(stmt.order_by(StrategyInfo.updated_at_ms)))
+            orphans: list[dict[str, Any]] = []
+            for strat in stopped_rows:
+                last_ev = await session.scalar(
+                    select(StrategyExecution)
+                    .where(StrategyExecution.strategy_id == strat.strategy_id)
+                    .order_by(StrategyExecution.created_at_ms.desc(), StrategyExecution.id.desc())
+                    .limit(1)
+                )
+                last_type = last_ev.event_type if last_ev is not None else None
+                if last_type in {
+                    StrategyEventType.STOPPED.value,
+                    StrategyEventType.POSITION_CLOSED.value,
+                }:
+                    continue
+                orphans.append(
+                    {
+                        "strategy_id": strat.strategy_id,
+                        "symbol": strat.symbol,
+                        "exchange_id": strat.exchange_id,
+                        "account_id": strat.account_id,
+                        "status": strat.status,
+                        "updated_at_ms": strat.updated_at_ms,
+                        "last_event_type": last_type,
+                        "last_event_at_ms": last_ev.created_at_ms if last_ev is not None else None,
+                    }
+                )
+            return orphans
+
 
 def _strategy_take_profit_mode(value: str, source: StrategySource) -> TakeProfitMode:
     """兼容旧版 Agent 策略的 NONE 配置，读取时按 AGENT 模式处理。"""

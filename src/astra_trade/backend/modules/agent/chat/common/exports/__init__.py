@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from astra_trade.backend.modules.agent.chat.common.exports.redact import (
+    is_amount_key,
     is_sensitive_key,
+    redact_for_chat,
     redact_text,
     redact_value,
 )
@@ -31,8 +33,10 @@ __all__ = [
     "export_report",
     "export_session_transcript",
     "export_tabular",
+    "is_amount_key",
     "is_sensitive_key",
     "iter_jsonl_rows",
+    "redact_for_chat",
     "redact_text",
     "redact_value",
     "render_report_html",

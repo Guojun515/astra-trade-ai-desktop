@@ -180,6 +180,7 @@ class AccountRuntime:
             self.decision_lookup,
             self.leverage_repository,
             signal_status=self.signal_status,
+            fill_lookup=self.trading_repository.list_fills,
         )
         self.grid = GridStrategyEngine(
             self.strategy_repository,

@@ -23,6 +23,7 @@ from astra_trade.backend.modules.agent.chat.common.exports import (
 from astra_trade.backend.modules.agent.chat.common.exports import (
     export_tabular,
     iter_jsonl_rows,
+    redact_for_chat,
     render_svg_bar_chart,
     render_svg_line_chart,
 )
@@ -53,6 +54,11 @@ class ChatToolDeps:
     record_export: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]] | None = None
     intel_runtime: IntelRuntime | None = None
     run_in_pool: Callable[..., Awaitable[Any]] | None = None
+    list_fills: Callable[[str, int, int], Awaitable[dict[str, Any]]] | None = None
+    get_strategy_history: Callable[[str, int], Awaitable[dict[str, Any]]] | None = None
+    list_agent_decisions: Callable[[str, str, int], Awaitable[dict[str, Any]]] | None = None
+    get_agent_config_safe: Callable[[], Awaitable[dict[str, Any]]] | None = None
+    mask_amounts_provider: Callable[[], bool] = lambda: False
 
 
 def build_chat_tools(deps: ChatToolDeps) -> ToolRegistry:
@@ -413,6 +419,109 @@ def build_chat_tools(deps: ChatToolDeps) -> ToolRegistry:
             },
         )
     )
+
+    def _apply_redaction(data: dict[str, Any]) -> dict[str, Any]:
+        masked = bool(deps.mask_amounts_provider())
+        cleaned = redact_for_chat(data, mask_amounts=masked)
+        return dict(cleaned) if isinstance(cleaned, Mapping) else data
+
+    if deps.list_fills is not None:
+        _fills_fn = deps.list_fills
+
+        async def list_fills(args: Mapping[str, Any]) -> dict[str, Any]:
+            sym = str(args.get("symbol") or "").strip().upper()
+            since_hours = max(0, int(args.get("since_hours") or 0))
+            limit = max(1, min(500, int(args.get("limit") or 100)))
+            return _apply_redaction(await _fills_fn(sym, since_hours, limit))
+
+        registry.register(
+            ToolDefinition(
+                "list_fills",
+                "只读查询历史成交流水（trade_fill）与汇总（笔数、胜率、手续费、已实现盈亏、净盈亏）；金额是否脱敏受全局设置控制。",
+                list_fills,
+                enabled_for=("chat",),
+                schema={
+                    "type": "object",
+                    "properties": {
+                        "symbol": {"type": "string", "description": "可选，如 BTC-USDT"},
+                        "since_hours": {
+                            "type": "integer",
+                            "description": "可选，仅查最近 N 小时（0 为全历史）",
+                        },
+                        "limit": {"type": "integer", "default": 100},
+                    },
+                },
+            )
+        )
+
+    if deps.get_strategy_history is not None:
+        _strat_hist_fn = deps.get_strategy_history
+
+        async def get_strategy_history(args: Mapping[str, Any]) -> dict[str, Any]:
+            sid = str(args.get("strategy_id") or "").strip()
+            limit = max(1, min(200, int(args.get("limit") or 50)))
+            return _apply_redaction(await _strat_hist_fn(sid, limit))
+
+        registry.register(
+            ToolDefinition(
+                "get_strategy_history",
+                "只读查询单策略或全部策略的执行事件明细、last_fill_at 及数据质量指标（孤儿策略数、离场原因/盈亏覆盖率）。",
+                get_strategy_history,
+                enabled_for=("chat",),
+                schema={
+                    "type": "object",
+                    "properties": {
+                        "strategy_id": {
+                            "type": "string",
+                            "description": "可选；传空返回近期策略汇总与质量指标",
+                        },
+                        "limit": {"type": "integer", "default": 50},
+                    },
+                },
+            )
+        )
+
+    if deps.list_agent_decisions is not None:
+        _dec_fn = deps.list_agent_decisions
+
+        async def list_agent_decisions(args: Mapping[str, Any]) -> dict[str, Any]:
+            sym = str(args.get("symbol") or "").strip().upper()
+            action = str(args.get("action") or "").strip().lower()
+            limit = max(1, min(200, int(args.get("limit") or 50)))
+            return _apply_redaction(await _dec_fn(sym, action, limit))
+
+        registry.register(
+            ToolDefinition(
+                "list_agent_decisions",
+                "只读查询自动 Agent 决策与运行日志（agent_decision / agent_execution），用于复盘分析。",
+                list_agent_decisions,
+                enabled_for=("chat",),
+                schema={
+                    "type": "object",
+                    "properties": {
+                        "symbol": {"type": "string", "description": "可选，如 BTC-USDT"},
+                        "action": {"type": "string", "description": "可选，如 open_direct / hold"},
+                        "limit": {"type": "integer", "default": 50},
+                    },
+                },
+            )
+        )
+
+    if deps.get_agent_config_safe is not None:
+        _cfg_fn = deps.get_agent_config_safe
+
+        async def get_agent_config_safe(_: Mapping[str, Any]) -> dict[str, Any]:
+            return _apply_redaction(await _cfg_fn())
+
+        registry.register(
+            ToolDefinition(
+                "get_agent_config_safe",
+                "只读读取 Agent 调度配置与可用模型参数（强制剔除 API Key、密文与访问令牌）。",
+                get_agent_config_safe,
+                enabled_for=("chat",),
+                schema={"type": "object", "properties": {}},
+            )
+        )
     return registry
 
 

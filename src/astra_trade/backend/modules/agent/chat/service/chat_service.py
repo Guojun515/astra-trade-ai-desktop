@@ -31,6 +31,7 @@ from astra_trade.backend.modules.agent.chat.common.skills import (
 from astra_trade.backend.modules.agent.chat.engine import (
     ReadonlyChatGraph,
     build_llm_messages,
+    build_param_glossary,
     build_system_prompt,
     compact_history_locally,
     list_slash_commands,
@@ -53,7 +54,7 @@ from astra_trade.backend.modules.agent.models.dto import (
     ChatSessionRecord,
 )
 from astra_trade.backend.modules.agent.prompts import PromptComposer, PromptService
-from astra_trade.backend.modules.agent.repository import ChatRepository
+from astra_trade.backend.modules.agent.repository import AgentRepository, ChatRepository
 from astra_trade.backend.modules.agent.tools import ChatToolDeps, build_tool_registry
 from astra_trade.backend.modules.agent.tools.service import ToolService
 from astra_trade.backend.modules.llm.adapters import (
@@ -62,11 +63,15 @@ from astra_trade.backend.modules.llm.adapters import (
 )
 from astra_trade.backend.modules.llm.models.dto import AIModelConfig, AIProviderConfig
 from astra_trade.backend.modules.llm.service import (
+    AgentConfigService,
     ModelConfigService,
     ProviderConfigService,
     TaskBindingConfigService,
 )
-from astra_trade.backend.modules.system.service import system_config_repository
+from astra_trade.backend.modules.system.service import (
+    list_setting_registry,
+    system_config_repository,
+)
 from astra_trade.common.config import Settings, get_settings
 from astra_trade.common.domain.ai_tasks import TASK_CHAT
 from astra_trade.common.utils.ids import new_id
@@ -643,6 +648,65 @@ class ChatRuntime:
             )
             return _export_to_dict(saved)
 
+        async def _list_fills(sym: str, since_hours: int, limit: int) -> dict[str, Any]:
+            if trading_service is None or not hasattr(trading_service, "list_fills_summary"):
+                return {"summary": {}, "items": [], "error": "交易服务未挂载成交查询"}
+            return dict(
+                await trading_service.list_fills_summary(
+                    symbol=sym,
+                    since_hours=since_hours,
+                    limit=limit,
+                )
+            )
+
+        async def _get_strategy_history(sid: str, limit: int) -> dict[str, Any]:
+            if trading_service is None or not hasattr(trading_service, "get_strategy_history"):
+                return {"items": [], "error": "交易服务未挂载策略历史查询"}
+            return dict(await trading_service.get_strategy_history(strategy_id=sid, limit=limit))
+
+        async def _list_agent_decisions(sym: str, action: str, limit: int) -> dict[str, Any]:
+            agent_repo = AgentRepository(self._session_factory)
+            decisions = await agent_repo.list_decisions(
+                symbol=sym or None,
+                action=action or None,
+                limit=limit,
+            )
+            executions = await agent_repo.list_executions(limit=min(30, limit))
+            return {"decisions": decisions, "recent_executions": executions}
+
+        async def _get_agent_config_safe() -> dict[str, Any]:
+            cfg_svc = AgentConfigService(self._session_factory)
+            cfg = await cfg_svc.get()
+            models = await self._models.list()
+            bindings = {b.task: b.model_id for b in await self._bindings.list()}
+            return {
+                "agent_config": {
+                    "enabled": bool(cfg.enabled),
+                    "interval_seconds": float(cfg.interval_seconds),
+                    "symbols": list(cfg.symbols),
+                    "trade_mode": str(cfg.trade_mode),
+                    "max_tool_calls": int(cfg.max_tool_calls),
+                },
+                "task_bindings": bindings,
+                "models": [
+                    {
+                        "model_id": m.model_id,
+                        "model_name": m.model_name,
+                        "display_name": m.display_name,
+                        "max_tokens": m.max_tokens,
+                        "context_window": m.context_window,
+                        "temperature": float(m.temperature),
+                        "supports_tools": bool(m.supports_tools),
+                        "supports_stream": bool(m.supports_stream),
+                        "supports_vision": bool(m.supports_vision),
+                        "enabled": bool(m.enabled),
+                        "is_default": bool(m.is_default),
+                    }
+                    for m in models
+                ],
+                "chat_settings": self.get_chat_settings(),
+            }
+
         deps = ChatToolDeps(
             exports_dir=self.exports_dir,
             datasets_dir=self.datasets_dir,
@@ -653,6 +717,11 @@ class ChatRuntime:
             record_export=_record_export,
             intel_runtime=self._intel_runtime,
             run_in_pool=self.run_in_pool,
+            list_fills=_list_fills,
+            get_strategy_history=_get_strategy_history,
+            list_agent_decisions=_list_agent_decisions,
+            get_agent_config_safe=_get_agent_config_safe,
+            mask_amounts_provider=lambda: bool(self.limits.privacy_mask_amounts),
         )
         registry = build_tool_registry(
             trading_service,
@@ -901,12 +970,14 @@ class ChatRuntime:
                 await self._repo.update_session(session_id, summary=summary)
             attachments = await self._repo.list_attachments(session_id)
             skills_prompt = await self._compose_active_skills_prompt(active_skills)
+            param_glossary = build_param_glossary(list_setting_registry())
             system_prompt = build_system_prompt(
                 self._compose_base_prompt() + skills_prompt,
                 account_label=sess.account_label,
                 trade_env=sess.trade_env,
                 summary=summary,
                 attachments=attachments,
+                param_glossary=param_glossary,
             )
             max_hist = max(4000, int(model_cfg.context_window * 0.6))
             llm_messages = build_llm_messages(

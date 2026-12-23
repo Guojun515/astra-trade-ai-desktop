@@ -22,6 +22,9 @@ if TYPE_CHECKING:
         build_llm_messages as build_llm_messages,
     )
     from astra_trade.backend.modules.agent.chat.engine.context import (
+        build_param_glossary as build_param_glossary,
+    )
+    from astra_trade.backend.modules.agent.chat.engine.context import (
         build_system_prompt as build_system_prompt,
     )
     from astra_trade.backend.modules.agent.chat.engine.context import (
@@ -34,6 +37,7 @@ if TYPE_CHECKING:
 _EXPORT_MODULES: dict[str, str] = {
     "ReadonlyChatGraph": "astra_trade.backend.modules.agent.chat.engine.graph",
     "build_llm_messages": "astra_trade.backend.modules.agent.chat.engine.context",
+    "build_param_glossary": "astra_trade.backend.modules.agent.chat.engine.context",
     "build_system_prompt": "astra_trade.backend.modules.agent.chat.engine.context",
     "compact_history_locally": "astra_trade.backend.modules.agent.chat.engine.compaction",
     "estimate_tokens": "astra_trade.backend.modules.agent.chat.engine.context",
@@ -54,6 +58,7 @@ def __getattr__(name: str) -> Any:
 __all__ = [
     "ReadonlyChatGraph",
     "build_llm_messages",
+    "build_param_glossary",
     "build_system_prompt",
     "compact_history_locally",
     "estimate_tokens",

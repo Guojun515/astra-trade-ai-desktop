@@ -283,10 +283,26 @@ class TradingAccountService:
         ]
 
     async def get_risk_config(self) -> dict[str, Any]:
-        """获取策略生成必须遵守的风控上限（含按币种覆盖与实际杠杆）。"""
+        """获取策略生成必须遵守的风控上限（含按币种覆盖、实际杠杆与参数生效标注）。"""
         payload = (await self._risk.config()).to_dict()
         payload["symbol_overrides"] = await self._risk.symbol_overrides()
         payload["symbol_leverages"] = await self._symbol_leverages()
+        reverse_enabled = bool(payload.get("reverse_probe_enabled"))
+        payload["effective_flags"] = {
+            "risk_per_trade_pct": {
+                "effective": False,
+                "mode": "readonly_reference",
+                "reason": "当前采用名义上限风控（max_position_amount / max_total_position_amount + 强制止损），该值仅作只读参考",
+            },
+            "reverse_min_confidence": {
+                "effective": reverse_enabled,
+                "disabled_by": None if reverse_enabled else "reverse_probe_enabled",
+            },
+            "reverse_cooldown_seconds": {
+                "effective": reverse_enabled,
+                "disabled_by": None if reverse_enabled else "reverse_probe_enabled",
+            },
+        }
         return payload
 
     async def _symbol_leverages(self) -> dict[str, int]:
@@ -1157,6 +1173,130 @@ class TradingAccountService:
                 if result is not None
                 else []
             ),
+        }
+
+    async def list_fills_summary(
+        self,
+        *,
+        symbol: str = "",
+        since_hours: int = 0,
+        limit: int = 100,
+    ) -> dict[str, Any]:
+        """只读查询历史成交流水与盈亏/手续费/胜率汇总（供对话数据分析工具使用）。"""
+        since_ms = max(0, utc_now_ms() - int(since_hours) * 3600 * 1000) if since_hours > 0 else 0
+        fills = await self._trading_repository.list_fills_since(since_ms)
+        sym = symbol.strip().upper()
+        if sym:
+            fills = [f for f in fills if f.symbol.upper() == sym]
+        total_fee = sum((f.fee for f in fills), Decimal("0"))
+        total_pnl = sum((f.realized_pnl for f in fills), Decimal("0"))
+        closing = [f for f in fills if f.realized_pnl != 0]
+        win_cnt = sum(1 for f in closing if f.realized_pnl > 0)
+        loss_cnt = sum(1 for f in closing if f.realized_pnl < 0)
+        win_rate = round(win_cnt / len(closing), 4) if closing else None
+        cap = max(1, min(500, int(limit or 100)))
+        recent = list(reversed(fills))[:cap]
+        return {
+            "summary": {
+                "fill_count": len(fills),
+                "closing_fill_count": len(closing),
+                "win_count": win_cnt,
+                "loss_count": loss_cnt,
+                "win_rate": win_rate,
+                "total_fee": str(total_fee.normalize()),
+                "total_realized_pnl": str(total_pnl.normalize()),
+                "net_pnl": str((total_pnl - total_fee).normalize()),
+            },
+            "items": [
+                {
+                    "exchange_trade_id": f.exchange_trade_id,
+                    "exchange_order_id": f.exchange_order_id,
+                    "symbol": f.symbol,
+                    "side": f.side.value,
+                    "position_side": f.position_side.value,
+                    "price": str(f.price),
+                    "volume": str(f.volume),
+                    "fee": str(f.fee),
+                    "fee_currency": f.fee_currency or None,
+                    "realized_pnl": str(f.realized_pnl),
+                    "created_at_ms": f.created_at_ms,
+                }
+                for f in recent
+            ],
+        }
+
+    async def get_strategy_history(
+        self,
+        *,
+        strategy_id: str = "",
+        limit: int = 50,
+    ) -> dict[str, Any]:
+        """只读查询单策略或全部策略执行事件时间线与数据质量指标。"""
+        sid = strategy_id.strip()
+        cap = max(1, min(200, int(limit or 50)))
+        if sid:
+            strategy = await self._strategies.get(sid)
+            executions = await self._strategy_repository.list_executions(sid, limit=cap)
+            last_fill_at = next(
+                (
+                    ev["created_at_ms"]
+                    for ev in executions
+                    if ev.get("event_type") in {"filled", "position_opened"}
+                ),
+                None,
+            )
+            return {
+                "strategy": _strategy_dict(strategy),
+                "last_fill_at": last_fill_at,
+                "executions": executions,
+            }
+        strategies = await self._strategy_repository.list_strategies(limit=cap)
+        orphans = await self._strategy_repository.list_orphan_stopped_strategies()
+        stopped = [s for s in strategies if s.status is StrategyStatus.STOPPED]
+        reason_ok = 0
+        pnl_ok = 0
+        items: list[dict[str, Any]] = []
+        for s in strategies:
+            evs = await self._strategy_repository.list_executions(s.strategy_id, limit=20)
+            last_ev = evs[0] if evs else None
+            last_fill_at = next(
+                (
+                    ev["created_at_ms"]
+                    for ev in evs
+                    if ev.get("event_type") in {"filled", "position_opened"}
+                ),
+                None,
+            )
+            if s.status is StrategyStatus.STOPPED:
+                exit_ev = next(
+                    (ev for ev in evs if ev.get("event_type") in {"position_closed", "stopped"}),
+                    None,
+                )
+                if exit_ev is not None:
+                    pl = exit_ev.get("payload") or {}
+                    msg = str(exit_ev.get("message") or "").strip()
+                    if (msg and msg != "agent") or (isinstance(pl, dict) and pl.get("reason")):
+                        reason_ok += 1
+                    if isinstance(pl, dict) and pl.get("realized_pnl") not in (None, ""):
+                        pnl_ok += 1
+            items.append(
+                {
+                    **_strategy_dict(s),
+                    "last_fill_at": last_fill_at,
+                    "last_event": last_ev,
+                }
+            )
+        return {
+            "quality": {
+                "total_strategies": len(strategies),
+                "stopped_count": len(stopped),
+                "orphan_status_count": len(orphans),
+                "exit_reason_completeness": (
+                    round(reason_ok / len(stopped), 4) if stopped else None
+                ),
+                "pnl_coverage": round(pnl_ok / len(stopped), 4) if stopped else None,
+            },
+            "items": items,
         }
 
 
