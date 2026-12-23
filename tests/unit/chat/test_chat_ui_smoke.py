@@ -459,6 +459,24 @@ def test_user_bubble_displays_explicit_skill_pills() -> None:
     assert "🖼️ shot.png" in texts
 
 
+def test_user_bubble_auto_expands_up_to_full_width() -> None:
+    """用户消息气泡随内容自动拉长（最宽与回复区等宽），不再挤成窄竖条。"""
+    app = _ensure_app()
+    view = ChatView()
+    view.resize(960, 500)
+    short_b = view.append_message({"role": "user", "content": "你好"})
+    med_b = view.append_message(
+        {"role": "user", "content": "按刚刚的结果，Agent配置与风控配置哪些需要改，改成如何"}
+    )
+    long_b = view.append_message({"role": "user", "content": "长文本测试" * 40})
+    view.show()
+    app.processEvents()
+    app.processEvents()
+    assert short_b.surface.width() < med_b.surface.width()
+    assert med_b.surface.width() >= 280
+    assert long_b.surface.width() > 680
+
+
 def test_chat_input_history_recall_and_slash_skill_picker() -> None:
     """验证 ↑/↓ 历史输入回填（含草稿恢复）与 / 自动补全激活 Skill。"""
     from PySide6.QtTest import QTest

@@ -6,7 +6,7 @@ from datetime import datetime
 from typing import Any
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QPalette
+from PySide6.QtGui import QPalette, QResizeEvent
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -100,7 +100,6 @@ class MessageBubble(QWidget):
             bubble_row.addStretch(1)
             self.surface = QFrame(self)
             self.surface.setObjectName("ChatUserBubble")
-            self.surface.setMaximumWidth(680)
             self.surface.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
             root = QVBoxLayout(self.surface)
             root.setContentsMargins(14, 10, 14, 10)
@@ -159,6 +158,7 @@ class MessageBubble(QWidget):
             self.body_label.setTextFormat(Qt.TextFormat.PlainText)
             self.body_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
             root.addWidget(self.body_label)
+            self._sync_user_bubble_width()
 
             # 占位引用，保持外部接口统一
             self.trace_card = QFrame(self.surface)
@@ -411,12 +411,36 @@ class MessageBubble(QWidget):
                     TableCard(str(card.get("title") or "数据表格"), card["rows"], self.surface)
                 )
 
+    def _sync_user_bubble_width(self) -> None:
+        """按内容自然宽度舒展用户气泡（最宽与 AI 回复等宽），避免短句被挤成竖长条。"""
+        if not self._is_user:
+            return
+        avail = self.width()
+        if avail <= 0:
+            self.surface.setMinimumWidth(0)
+            self.surface.setMaximumWidth(16_777_215)
+            return
+        lines = (self._content_text or "").splitlines() or [""]
+        fm = self.body_label.fontMetrics()
+        # 预留左右内边距与 QSS/DPI 误差，避免临界处多折一行
+        natural_w = max(fm.horizontalAdvance(line) for line in lines) + 40
+        target_w = max(48, min(avail, natural_w))
+        self.surface.setMaximumWidth(avail)
+        self.surface.setMinimumWidth(target_w)
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        """窗口缩放时同步调整用户气泡宽度上限与自然宽度。"""
+        super().resizeEvent(event)
+        if self._is_user:
+            self._sync_user_bubble_width()
+
     def set_content(self, text: str, *, markdown: bool = False) -> None:
         """更新气泡正文（流式阶段使用纯文本避免抖动，完成态切换 Markdown 或研判卡）。"""
         self._content_text = text
         if self._is_user:
             self.body_label.setText(text)
             self.body_label.setVisible(bool(text))
+            self._sync_user_bubble_width()
             return
         if not markdown:
             self.update_streaming_text(text)
