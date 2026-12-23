@@ -65,11 +65,12 @@ def validate_url(
     url: str,
     *,
     resolver: ResolverFunc | None = None,
+    check_ip: bool = True,
 ) -> ValidatedUrl:
-    """校验 URL 协议与目标 IP，返回固定 IP 以防 DNS 重绑定。
+    """校验 URL 协议与主机名；``check_ip=True`` 时同时执行 SSRF 内网/保留 IP 拦截。
 
     Raises:
-        SsrfBlockedError: URL 不合法或解析到内网/保留地址。
+        SsrfBlockedError: URL 协议非法、缺少主机名或（启用 ``check_ip`` 时）命中受限地址。
     """
     raw = (url or "").strip()
     if not raw:
@@ -83,10 +84,20 @@ def validate_url(
     hostname = (parsed.hostname or "").strip().lower()
     if not hostname:
         raise SsrfBlockedError("URL 缺少主机名")
+
+    port = parsed.port or (443 if scheme == "https" else 80)
+    if not check_ip:
+        return ValidatedUrl(
+            url=raw,
+            scheme=scheme,
+            hostname=hostname,
+            port=port,
+            pinned_ip="",
+        )
+
     if hostname in BLOCKED_HOSTS or hostname.endswith(".local") or hostname.endswith(".internal"):
         raise SsrfBlockedError(f"禁止访问内部主机: {hostname}")
 
-    port = parsed.port or (443 if scheme == "https" else 80)
     # 主机名本身是 IP 字面量时直接校验。
     try:
         literal_ip = ipaddress.ip_address(hostname)

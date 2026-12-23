@@ -1411,7 +1411,29 @@ QLabel#ChatUserBody {{
 QLabel#ChatBody {{
     color: {tokens.text};
     font-size: 13px;
+    font-family: "Microsoft YaHei UI", "PingFang SC", "Segoe UI", sans-serif;
     background: transparent;
+}}
+QScrollArea#ChatMessagesScroll, QScrollArea#ChatMessagesScroll > QWidget > QWidget {{
+    background: transparent;
+    border: none;
+}}
+QScrollArea#ChatMessagesScroll QScrollBar:vertical {{
+    background: transparent;
+    width: 6px;
+    margin: 4px 0px 4px 0px;
+}}
+QScrollArea#ChatMessagesScroll QScrollBar::handle:vertical {{
+    background: {_overlay_rgba(tokens.muted, 0.30)};
+    border-radius: 3px;
+    min-height: 28px;
+}}
+QScrollArea#ChatMessagesScroll QScrollBar::handle:vertical:hover {{
+    background: {_overlay_rgba(tokens.muted, 0.55)};
+}}
+QScrollArea#ChatMessagesScroll QScrollBar::add-line:vertical,
+QScrollArea#ChatMessagesScroll QScrollBar::sub-line:vertical {{
+    height: 0px;
 }}
 QLabel#ChatMetaLabel {{
     color: {tokens.muted};
@@ -1441,6 +1463,15 @@ QFrame#ChatReasoningBlock {{
     border: 1px solid {tokens.border};
     border-left: 3px solid {tokens.border_strong};
     border-radius: 6px;
+}}
+QScrollArea#ChatReasoningScroll, QScrollArea#ChatReasoningScroll > QWidget > QWidget {{
+    background: transparent;
+    border: none;
+}}
+QLabel#ChatReasoningText {{
+    color: {tokens.muted};
+    font-size: 12px;
+    background: transparent;
 }}
 QPushButton#ChatToolChip {{
     background-color: {tokens.surface};
@@ -1594,6 +1625,24 @@ QPlainTextEdit#ChatComposerEdit {{
     padding: 2px 2px;
     selection-background-color: {tokens.accent};
     selection-color: {tokens.on_accent};
+}}
+QListWidget#ChatSkillPopup {{
+    background-color: {tokens.surface};
+    border: 1px solid {tokens.border_strong};
+    border-radius: 10px;
+    padding: 4px;
+    color: {tokens.text};
+    font-size: 12.5px;
+    outline: none;
+}}
+QListWidget#ChatSkillPopup::item {{
+    padding: 6px 10px;
+    border-radius: 6px;
+}}
+QListWidget#ChatSkillPopup::item:selected,
+QListWidget#ChatSkillPopup::item:hover {{
+    background-color: {tokens.accent_soft};
+    color: {tokens.accent};
 }}
 QPushButton#ComposerToolBtn {{
     background-color: {tokens.surface_alt};

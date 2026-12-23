@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import ipaddress
-import socket
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -23,48 +21,10 @@ DEFAULT_GITHUB_SKILLS_REPO = "anthropics/skills"
 DEFAULT_SKILLS_SH_URL = "https://skills.sh/api/search"
 DEFAULT_SKILLS_SH_QUERY = "trading"
 DEFAULT_MAX_PACKAGE_BYTES = 10 * 1024 * 1024
-_TRUSTED_REGISTRY_HOSTS = frozenset(
-    {
-        "api.github.com",
-        "raw.githubusercontent.com",
-        "registry.modelcontextprotocol.io",
-        "skills.sh",
-    }
-)
-_FAKE_IP_NET = ipaddress.ip_network("198.18.0.0/15")
 
 
 class SkillIndexError(ValueError):
     """索引拉取、哈希校验或 Registry 浏览失败。"""
-
-
-def _is_trusted_fake_ip_resolution(url: str, resolver: ResolverFunc | None) -> bool:
-    """仅对硬编码官方 HTTPS 仓库域名放行代理 TUN Fake-IP 网段（198.18.0.0/15）。
-
-    其他域名以及全部回环/内网/链路本地/元数据地址仍由 ``validate_url`` 严格拦截；
-    同时实际请求必须启用 HTTPS TLS 证书校验。
-    """
-    parsed = urlparse(url)
-    host = (parsed.hostname or "").strip().lower()
-    if parsed.scheme.lower() != "https" or host not in _TRUSTED_REGISTRY_HOSTS:
-        return False
-    if parsed.username or parsed.password:
-        return False
-    port = parsed.port or 443
-    try:
-        if resolver is not None:
-            ips = resolver(host, port)
-        else:
-            infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-            ips = [str(info[4][0]) for info in infos if info[4][0]]
-    except OSError:
-        return False
-    if not ips:
-        return False
-    try:
-        return all(ipaddress.ip_address(ip) in _FAKE_IP_NET for ip in ips)
-    except ValueError:
-        return False
 
 
 def _ensure_safe_https(url: str, *, resolver: ResolverFunc | None = None) -> str:
@@ -72,11 +32,9 @@ def _ensure_safe_https(url: str, *, resolver: ResolverFunc | None = None) -> str
     if not raw.lower().startswith("https://"):
         raise SkillIndexError(f"远程索引仅允许 HTTPS 地址: {raw or '(空)'}")
     try:
-        validated = validate_url(raw, resolver=resolver)
+        validated = validate_url(raw, resolver=resolver, check_ip=False)
     except SsrfBlockedError as exc:
-        if _is_trusted_fake_ip_resolution(raw, resolver):
-            return raw
-        raise SkillIndexError(f"SSRF 安全拦截: {exc}") from exc
+        raise SkillIndexError(f"URL 校验失败: {exc}") from exc
     return validated.url
 
 

@@ -23,6 +23,51 @@ def _append_messages(
     return [*left, *right]
 
 
+def _sanitize_messages_for_llm(messages: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """严格确保 OpenAI/DeepSeek 协议中每条 ``assistant.tool_calls`` 都有对应的 ``tool`` 响应。
+
+    清除未配对的 ``tool_calls`` 与孤立的 ``role='tool'`` 消息，杜绝 HTTP 400。
+    """
+    raw = [dict(m) for m in messages]
+    cleaned: list[dict[str, Any]] = []
+    idx = 0
+    total = len(raw)
+    while idx < total:
+        msg = raw[idx]
+        role = str(msg.get("role") or "")
+        if role == "tool":
+            # 孤立 tool 消息直接丢弃
+            idx += 1
+            continue
+        if role == "assistant" and msg.get("tool_calls"):
+            tcs = list(msg.get("tool_calls") or [])
+            # 收集紧随其后的连续 tool 消息
+            j = idx + 1
+            tool_replies: dict[str, dict[str, Any]] = {}
+            while j < total and str(raw[j].get("role") or "") == "tool":
+                tid = str(raw[j].get("tool_call_id") or "")
+                if tid:
+                    tool_replies[tid] = raw[j]
+                j += 1
+            matched_tcs = [tc for tc in tcs if str(tc.get("id") or "") in tool_replies]
+            if matched_tcs:
+                fixed = dict(msg)
+                fixed["tool_calls"] = matched_tcs
+                cleaned.append(fixed)
+                for tc in matched_tcs:
+                    cleaned.append(tool_replies[str(tc.get("id") or "")])
+            else:
+                # 没有任何 tool 响应时剥离 tool_calls，若正文非空保留纯文本
+                content = str(msg.get("content") or "")
+                if content.strip():
+                    cleaned.append({"role": "assistant", "content": content})
+            idx = j
+            continue
+        cleaned.append(msg)
+        idx += 1
+    return cleaned
+
+
 class ChatGraphState(TypedDict):
     """LangGraph 对话图状态。"""
 
@@ -77,8 +122,8 @@ class ReadonlyChatGraph:
         """创建只读对话图实例。"""
         self._client = client
         self._tools = tool_service
-        self._max_tool_calls = max(1, int(max_tool_calls))
-        self._max_steps = max(1, int(max_steps))
+        self._max_tool_calls = max(0, int(max_tool_calls))
+        self._max_steps = max(0, int(max_steps))
         self._temperature = temperature
         self._max_tokens = max_tokens
         self._supports_tools = supports_tools
@@ -110,9 +155,9 @@ class ReadonlyChatGraph:
             return "end"
         if not state.get("pending_tool_calls"):
             return "end"
-        if state.get("step_count", 0) >= self._max_steps:
+        if self._max_steps > 0 and state.get("step_count", 0) >= self._max_steps:
             return "end"
-        if state.get("tool_call_count", 0) >= self._max_tool_calls:
+        if self._max_tool_calls > 0 and state.get("tool_call_count", 0) >= self._max_tool_calls:
             return "end"
         return "tools"
 
@@ -127,8 +172,9 @@ class ReadonlyChatGraph:
         ct = 0
         model_name = self._client.model
 
+        safe_messages = _sanitize_messages_for_llm(state["messages"])
         async for event in self._client.stream_chat(
-            state["messages"],
+            safe_messages,
             tools=self._openai_tools or None,
             temperature=self._temperature,
             max_tokens=self._max_tokens,
@@ -215,8 +261,22 @@ class ReadonlyChatGraph:
                     "tool_call_count": count,
                     "cancelled": True,
                 }
-            if count >= self._max_tool_calls:
-                break
+            if self._max_tool_calls > 0 and count >= self._max_tool_calls:
+                skipped_id = str(item.get("id") or "")
+                skipped_name = str(item.get("name") or "")
+                if self._supports_tools and skipped_id:
+                    tool_messages.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": skipped_id,
+                            "name": skipped_name,
+                            "content": json.dumps(
+                                {"error": "已达到本轮工具调用上限，跳过执行"},
+                                ensure_ascii=False,
+                            ),
+                        }
+                    )
+                continue
             call_id = str(item.get("id") or "")
             name = str(item.get("name") or "")
             raw_args = item.get("arguments")
@@ -291,20 +351,33 @@ class ReadonlyChatGraph:
             "tool_call_count": count,
         }
 
-    async def _summarize_after_cap(self, state: ChatGraphState) -> dict[str, Any]:
-        """达到工具/步数上限且尚无正文时，禁用工具再做一次收尾总结。"""
+    async def _summarize_after_cap(
+        self,
+        state: ChatGraphState,
+        *,
+        hit_cap: bool = True,
+    ) -> dict[str, Any]:
+        """达到工具/步数上限或推理截断导致正文为空时，禁用工具再做一次收尾总结。"""
         if self._cancel.is_set():
             return {"cancelled": True}
 
-        reminder = {
-            "role": "user",
-            "content": (
+        if hit_cap:
+            reminder_text = (
                 "已达到本轮工具调用上限，请不要再调用任何工具。"
                 "请直接基于上面已经获取的工具结果，用中文给出清晰、完整的分析与结论；"
                 "若部分工具调用失败，请简要说明原因与缺失信息。"
-            ),
+            )
+        else:
+            reminder_text = (
+                "刚才的回复在思考阶段耗尽了输出额度，尚未输出最终正文。"
+                "请不要逐根 K 线或逐条数据手算指标，也不要再调用工具；"
+                "请仅做简短思考，直接基于已有工具结果用中文给出清晰、简洁的结论与建议。"
+            )
+        reminder = {
+            "role": "user",
+            "content": reminder_text,
         }
-        summary_messages = [*state["messages"], reminder]
+        summary_messages = _sanitize_messages_for_llm([*state["messages"], reminder])
         content_parts: list[str] = []
         reasoning_parts: list[str] = []
         pt = 0
@@ -347,11 +420,19 @@ class ReadonlyChatGraph:
             records = list(state.get("tool_records") or [])
             ok_cnt = sum(1 for r in records if r.get("status") == "ok")
             err_cnt = len(records) - ok_cnt
-            summary_text = (
-                f"已达到本轮工具调用上限（共执行 {len(records)} 次，"
-                f"成功 {ok_cnt} 次，失败 {err_cnt} 次），但模型未生成文字总结。"
-                "可点击上方工具标签查看调用详情或重试提问。"
-            )
+            if hit_cap:
+                summary_text = (
+                    f"已达到本轮工具调用上限（共执行 {len(records)} 次，"
+                    f"成功 {ok_cnt} 次，失败 {err_cnt} 次），但模型未生成文字总结。"
+                    "可点击上方工具标签查看调用详情或重试提问。"
+                )
+            else:
+                summary_text = (
+                    f"本轮未达到工具调用上限（共执行 {len(records)} 次，"
+                    f"成功 {ok_cnt} 次，失败 {err_cnt} 次），但模型在思考阶段耗尽了输出额度"
+                    f"（当前 max_tokens={self._max_tokens}），未生成正文总结。"
+                    "建议在「模型配置」中调大该模型的 max_tokens（例如 16384）后重试。"
+                )
             await self._send({"type": "delta", "text": summary_text})
 
         turn_reasoning = "".join(reasoning_parts)
@@ -388,7 +469,8 @@ class ReadonlyChatGraph:
             "tool_call_count": 0,
             "cancelled": False,
         }
-        config: dict[str, Any] = {"recursion_limit": self._max_steps * 2 + 4}
+        recursion_limit = 1000 if self._max_steps <= 0 else self._max_steps * 2 + 4
+        config: dict[str, Any] = {"recursion_limit": recursion_limit}
         if thread_id:
             config["configurable"] = {"thread_id": thread_id}
         started = time.perf_counter()
@@ -398,7 +480,18 @@ class ReadonlyChatGraph:
             and not str(final_state.get("content") or "").strip()
             and final_state.get("tool_records")
         ):
-            patch = await self._summarize_after_cap(final_state)  # type: ignore[arg-type]
+            pending_left = bool(final_state.get("pending_tool_calls"))
+            hit_cap = pending_left and (
+                (
+                    self._max_tool_calls > 0
+                    and int(final_state.get("tool_call_count") or 0) >= self._max_tool_calls
+                )
+                or (
+                    self._max_steps > 0
+                    and int(final_state.get("step_count") or 0) >= self._max_steps
+                )
+            )
+            patch = await self._summarize_after_cap(final_state, hit_cap=hit_cap)  # type: ignore[arg-type]
             final_state.update(patch)
         latency_ms = int((time.perf_counter() - started) * 1000)
         return {

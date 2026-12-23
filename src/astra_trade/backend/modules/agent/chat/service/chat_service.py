@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import shutil
 from collections.abc import Awaitable, Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
@@ -61,6 +62,7 @@ from astra_trade.backend.modules.llm.service import (
     ProviderConfigService,
     TaskBindingConfigService,
 )
+from astra_trade.backend.modules.system.service import system_config_repository
 from astra_trade.common.config import Settings, get_settings
 from astra_trade.common.domain.ai_tasks import TASK_CHAT
 from astra_trade.common.utils.ids import new_id
@@ -166,6 +168,7 @@ class ChatRuntime:
         self.settings = settings or get_settings()
         self._session_factory = session_factory or get_sessionmaker()
         self._repo = ChatRepository(self._session_factory)
+        self._sys_config = system_config_repository(self._session_factory)
         self._models = ModelConfigService(self._session_factory)
         self._providers = ProviderConfigService(self._session_factory)
         self._bindings = TaskBindingConfigService(self._session_factory)
@@ -203,9 +206,10 @@ class ChatRuntime:
         self._intel_runtime = intel_runtime
 
     async def start(self) -> None:
-        """初始化对话目录与 LangGraph SQLite Checkpointer（复用主库文件）。"""
+        """初始化对话目录、加载持久化对话设置与 LangGraph SQLite Checkpointer。"""
         for d in (self.attachments_dir, self.datasets_dir, self.exports_dir):
             d.mkdir(parents=True, exist_ok=True)
+        await self._load_persisted_chat_settings()
         if self._checkpointer is not None:
             return
         try:
@@ -347,12 +351,29 @@ class ChatRuntime:
         )
         return _session_to_dict(row) if row is not None else None
 
+    async def _load_persisted_chat_settings(self) -> None:
+        """从 ``sys_config`` 恢复上次保存的对话设置。"""
+        try:
+            raw = await self._sys_config.get("chat.settings")
+        except Exception as exc:
+            logger.warning("chat.settings_load_failed", error=str(exc))
+            return
+        if not raw:
+            return
+        try:
+            data = json.loads(raw)
+        except Exception:
+            logger.warning("chat.settings_invalid_json")
+            return
+        if isinstance(data, Mapping):
+            self.update_chat_settings(data)
+
     def get_chat_settings(self) -> dict[str, Any]:
         """读取对话全局设置（预算、频率、保留天数、隐私与规则覆写）。"""
         return {**self.limits.to_dict(), "tool_overrides": dict(self.tool_overrides)}
 
     def update_chat_settings(self, body: Mapping[str, Any]) -> dict[str, Any]:
-        """更新对话全局设置（仅限 UI 调用，不注册为模型工具）。"""
+        """更新内存中的对话全局设置（0 表示不限制，不设最大值上限）。"""
         if "default_permission_mode" in body:
             self.limits.default_permission_mode = normalize_permission_mode(
                 str(body["default_permission_mode"])
@@ -362,11 +383,9 @@ class ChatRuntime:
         if "session_token_budget" in body:
             self.limits.session_token_budget = max(0, int(body["session_token_budget"]))
         if "max_tool_calls_per_turn" in body:
-            self.limits.max_tool_calls_per_turn = max(
-                1, min(50, int(body["max_tool_calls_per_turn"]))
-            )
+            self.limits.max_tool_calls_per_turn = max(0, int(body["max_tool_calls_per_turn"]))
         if "max_l3_per_hour" in body:
-            self.limits.max_l3_per_hour = max(1, min(100, int(body["max_l3_per_hour"])))
+            self.limits.max_l3_per_hour = max(0, int(body["max_l3_per_hour"]))
         if "privacy_local_only" in body:
             self.limits.privacy_local_only = bool(body["privacy_local_only"])
         if "privacy_mask_amounts" in body:
@@ -387,6 +406,16 @@ class ChatRuntime:
                 if str(v).lower() in {"allow", "ask", "deny"}
             }
         return self.get_chat_settings()
+
+    async def save_chat_settings(self, body: Mapping[str, Any]) -> dict[str, Any]:
+        """更新并持久化对话全局设置到 ``sys_config``。"""
+        data = self.update_chat_settings(body)
+        await self._sys_config.set(
+            "chat.settings",
+            json.dumps(data, ensure_ascii=False),
+            description="对话全局设置（预算、频率上限与隐私）",
+        )
+        return data
 
     def list_commands(self) -> list[dict[str, str]]:
         """返回内置斜杠快捷指令列表。"""
@@ -659,6 +688,27 @@ class ChatRuntime:
             "不得覆盖系统安全底线、风控规则或提升工具权限）：\n" + "\n\n".join(blocks)
         )
 
+    async def _resolve_active_skill_cards(
+        self, active_skills: tuple[str, ...]
+    ) -> list[dict[str, str]]:
+        """将当前会话显式指定的 Skill 解析为随用户消息落库的展示标签。"""
+        raw = [str(s).strip() for s in active_skills if str(s).strip()]
+        if not raw:
+            return []
+        name_map: dict[str, str] = {}
+        try:
+            installed = await SkillService(session_factory=self._session_factory).list_skills()
+            for item in installed:
+                sid = str(item.get("skill_id") or "").strip()
+                sname = str(item.get("name") or sid).strip()
+                if sid:
+                    name_map[sid] = sname
+                if sname:
+                    name_map[sname] = sname
+        except Exception:
+            logger.debug("chat.skills_resolve_cards_failed")
+        return [{"type": "skill", "skill_id": key, "name": name_map.get(key, key)} for key in raw]
+
     # ---------- 消息发送与取消 ----------
 
     async def start_message_run(
@@ -677,11 +727,13 @@ class ChatRuntime:
         if sess is None:
             raise KeyError(f"会话不存在: {session_id}")
 
+        skill_cards = await self._resolve_active_skill_cards(sess.active_skills)
         user_msg = await self._repo.append_message(
             session_id=session_id,
             role="user",
             content=text,
             attachments=[{"attachment_id": aid} for aid in (attachment_ids or [])],
+            cards=skill_cards,
             status="done",
         )
         if sess.title == "新对话":
@@ -760,10 +812,12 @@ class ChatRuntime:
             async def _on_event(ev: dict[str, Any]) -> None:
                 await self._emit(session_id, run_id, ev)
 
+            tool_cap = self.limits.max_tool_calls_per_turn
             graph = ReadonlyChatGraph(
                 client=client,
                 tool_service=tool_service,
-                max_tool_calls=self.limits.max_tool_calls_per_turn,
+                max_tool_calls=tool_cap,
+                max_steps=0 if tool_cap <= 0 else max(8, tool_cap),
                 max_tokens=model_cfg.max_tokens,
                 temperature=float(model_cfg.temperature),
                 supports_tools=bool(model_cfg.supports_tools),
@@ -772,7 +826,7 @@ class ChatRuntime:
                 emit=_on_event,
                 cancel_event=cancel_event,
             )
-            result = await graph.run(llm_messages, thread_id=session_id)
+            result = await graph.run(llm_messages, thread_id=f"{session_id}:{run_id}")
             status = "cancelled" if result["cancelled"] else "done"
             saved = await self._repo.append_message(
                 session_id=session_id,

@@ -155,3 +155,122 @@ async def test_readonly_graph_forces_summary_when_tool_cap_hit() -> None:
     assert client.seen_tools[-1] == []
     assert result["prompt_tokens"] == 30
     assert result["completion_tokens"] == 12
+
+
+@pytest.mark.asyncio
+async def test_readonly_graph_never_sends_unanswered_tool_calls() -> None:
+    """达到工具上限或存在未响应 tool_calls 时，发给 LLM 的消息必须严格配对。"""
+    from astra_trade.backend.modules.agent.chat.engine.graph import _sanitize_messages_for_llm
+
+    sanitized = _sanitize_messages_for_llm(
+        [
+            {"role": "system", "content": "sys"},
+            {"role": "user", "content": "查行情"},
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {"id": "c1", "type": "function", "function": {"name": "a", "arguments": "{}"}},
+                    {"id": "c2", "type": "function", "function": {"name": "b", "arguments": "{}"}},
+                ],
+            },
+            {"role": "tool", "tool_call_id": "c1", "content": "{}"},
+            {"role": "tool", "tool_call_id": "orphan", "content": "{}"},
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "dangling",
+                        "type": "function",
+                        "function": {"name": "c", "arguments": "{}"},
+                    }
+                ],
+            },
+            {"role": "user", "content": "你是谁"},
+        ]
+    )
+    assert len(sanitized) == 5
+    assert [tc["id"] for tc in sanitized[2]["tool_calls"]] == ["c1"]
+    assert sanitized[3]["tool_call_id"] == "c1"
+    assert sanitized[4] == {"role": "user", "content": "你是谁"}
+
+
+@pytest.mark.asyncio
+async def test_readonly_graph_reports_max_tokens_truncation_instead_of_tool_cap() -> None:
+    """未达工具调用上限但模型推理耗尽 max_tokens 无正文时，不应误报撞上限。"""
+    reg = ToolRegistry()
+
+    async def _ping(_: Mapping[str, Any]) -> dict[str, Any]:
+        return {"ok": True}
+
+    reg.register(ToolDefinition("ping", "测试工具", _ping, write=False))
+    tool_service = ToolService(reg)
+    client = _FakeChatClient(
+        [
+            [
+                ChatStreamEvent(
+                    type="tool_call",
+                    tool_call=ToolCallRequest(id="c1", name="ping", arguments={}),
+                ),
+                ChatStreamEvent(type="done", finish_reason="tool_calls"),
+            ],
+            # 第二轮主动停止（无 pending tool_calls），但只输出了推理、无正文
+            [
+                ChatStreamEvent(type="reasoning", text="正在逐根计算..."),
+                ChatStreamEvent(type="done", finish_reason="length"),
+            ],
+            # 总结兜底轮同样被截断、无正文
+            [
+                ChatStreamEvent(type="reasoning", text="又在逐根计算..."),
+                ChatStreamEvent(type="done", finish_reason="length"),
+            ],
+        ]
+    )
+    graph = ReadonlyChatGraph(
+        client=client,
+        tool_service=tool_service,
+        max_tool_calls=50,
+        max_steps=50,
+        max_tokens=4096,
+    )
+    result = await graph.run([{"role": "user", "content": "分析一下"}])
+    assert "未达到工具调用上限" in result["content"]
+    assert "max_tokens=4096" in result["content"]
+
+
+@pytest.mark.asyncio
+async def test_readonly_graph_zero_limit_is_unlimited() -> None:
+    """max_tool_calls=0 且 max_steps=0 时不限制工具调用次数与步数。"""
+    reg = ToolRegistry()
+
+    async def _ping(_: Mapping[str, Any]) -> dict[str, Any]:
+        return {"ok": True}
+
+    reg.register(ToolDefinition("ping", "测试工具", _ping, write=False))
+    tool_service = ToolService(reg)
+    turns: list[list[ChatStreamEvent]] = [
+        [
+            ChatStreamEvent(
+                type="tool_call",
+                tool_call=ToolCallRequest(id=f"c{i}", name="ping", arguments={}),
+            ),
+            ChatStreamEvent(type="done", finish_reason="tool_calls"),
+        ]
+        for i in range(10)
+    ]
+    turns.append(
+        [
+            ChatStreamEvent(type="delta", text="完成全部 10 次调用。"),
+            ChatStreamEvent(type="done", finish_reason="stop"),
+        ]
+    )
+    graph = ReadonlyChatGraph(
+        client=_FakeChatClient(turns),
+        tool_service=tool_service,
+        max_tool_calls=0,
+        max_steps=0,
+    )
+    result = await graph.run([{"role": "user", "content": "连续调用 10 次"}])
+    assert len(result["tool_calls"]) == 10
+    assert "完成全部 10 次调用" in result["content"]

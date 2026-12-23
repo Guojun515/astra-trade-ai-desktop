@@ -143,6 +143,17 @@ class _ResponsiveChipGrid(QWidget):
         """当前排布列数。"""
         return self._current_cols
 
+    def add_widget(self, widget: QWidget) -> None:
+        """增量追加单个工具胶囊到下一个网格槽位，绝不销毁已有按钮。"""
+        idx = len(self._widgets)
+        self._widgets.append(widget)
+        cols = self._current_cols or self._cols_for_width(self.width() or 760)
+        self._current_cols = cols
+        for col in range(4):
+            self._grid.setColumnStretch(col, 1 if col < cols else 0)
+        r, c = divmod(idx, cols)
+        self._grid.addWidget(widget, r, c)
+
     def _relayout(self, cols: int) -> None:
         if cols == self._current_cols or not self._widgets:
             return
@@ -175,29 +186,12 @@ class ToolCallChips(QWidget):
         outer.setSpacing(6)
 
         for idx, item in enumerate(self._records):
-            name = str(item.get("name") or "tool")
-            status = str(item.get("status") or "ok")
-            latency = item.get("latency_ms")
-            suffix = f" · {latency}ms" if latency not in (None, "") else ""
-            if status == "ok":
-                dot = "●"
-            elif status == "running":
-                dot = "◐"
-            else:
-                dot = "✕"
-            chip = QPushButton(f"{dot} {name}{suffix}", self)
+            chip = QPushButton(self)
             chip.setObjectName("ChatToolChip")
-            chip.setProperty("status", status if status in {"ok", "running", "error"} else "error")
             chip.setCheckable(True)
             chip.setCursor(Qt.CursorShape.PointingHandCursor)
             chip.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-            err = str(item.get("error") or "").strip()
-            if status == "error" and err:
-                chip.setToolTip(f"{name} 失败：{err}\n点击查看详情")
-            elif status == "ok":
-                chip.setToolTip(f"{name} 成功 · 点击查看参数")
-            elif status == "running":
-                chip.setToolTip(f"{name} 执行中…")
+            self._apply_chip_state(chip, item)
             chip.clicked.connect(lambda checked, i=idx: self._toggle_detail(i, checked))
             self._buttons.append(chip)
 
@@ -219,6 +213,52 @@ class ToolCallChips(QWidget):
         detail_layout.addWidget(self.detail_body)
         self.detail_frame.hide()
         outer.addWidget(self.detail_frame)
+
+    @staticmethod
+    def _apply_chip_state(chip: QPushButton, item: dict[str, Any]) -> None:
+        name = str(item.get("name") or "tool")
+        status = str(item.get("status") or "ok")
+        norm_status = status if status in {"ok", "running", "error"} else "error"
+        latency = item.get("latency_ms")
+        suffix = f" · {latency}ms" if latency not in (None, "") else ""
+        dot = "●" if norm_status == "ok" else ("◐" if norm_status == "running" else "✕")
+        text = f"{dot} {name}{suffix}"
+        if chip.text() != text:
+            chip.setText(text)
+        if chip.property("status") != norm_status:
+            chip.setProperty("status", norm_status)
+            style = chip.style()
+            if style is not None:
+                style.unpolish(chip)
+                style.polish(chip)
+        err = str(item.get("error") or "").strip()
+        if norm_status == "error" and err:
+            chip.setToolTip(f"{name} 失败：{err}\n点击查看详情")
+        elif norm_status == "ok":
+            chip.setToolTip(f"{name} 成功 · 点击查看参数")
+        else:
+            chip.setToolTip(f"{name} 执行中…")
+
+    def can_update_in_place(self, tool_calls: list[dict[str, Any]]) -> bool:
+        """新列表不少于现有按钮时均支持原地更新 + 增量追加，彻底消除销毁重建闪烁。"""
+        return len(tool_calls) >= len(self._buttons)
+
+    def update_records(self, tool_calls: list[dict[str, Any]]) -> None:
+        """原地更新已有工具胶囊，仅对新增工具增量创建按钮。"""
+        self._records = list(tool_calls)
+        existing_cnt = len(self._buttons)
+        for chip, item in zip(self._buttons, self._records[:existing_cnt], strict=False):
+            self._apply_chip_state(chip, item)
+        for idx in range(existing_cnt, len(self._records)):
+            chip = QPushButton(self)
+            chip.setObjectName("ChatToolChip")
+            chip.setCheckable(True)
+            chip.setCursor(Qt.CursorShape.PointingHandCursor)
+            chip.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            self._apply_chip_state(chip, self._records[idx])
+            chip.clicked.connect(lambda checked, i=idx: self._toggle_detail(i, checked))
+            self._buttons.append(chip)
+            self.grid_widget.add_widget(chip)
 
     def _toggle_detail(self, index: int, checked: bool) -> None:
         for i, btn in enumerate(self._buttons):

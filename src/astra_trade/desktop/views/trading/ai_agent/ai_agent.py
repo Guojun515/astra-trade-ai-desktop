@@ -1215,7 +1215,13 @@ class AiAgentPage(BasePage):
         """发送消息并进入流式生成状态。"""
         if not self._active_chat_session_id or self._chat_client is None:
             return
-        self.chat_view.append_message({"role": "user", "content": text})
+        self.chat_view.append_message(
+            {
+                "role": "user",
+                "content": text,
+                "cards": self.chat_view.active_skill_cards(),
+            }
+        )
         self.chat_view.begin_streaming()
         try:
             selected_model = self.chat_view.selected_model_id() or None

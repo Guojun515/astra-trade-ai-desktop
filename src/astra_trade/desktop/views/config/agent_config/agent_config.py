@@ -356,19 +356,25 @@ class AgentConfigPage(BasePage):
         )
         chat_grid = FieldGrid(columns=3, parent=self.chat_settings_panel)
         self.chat_max_tool_calls = QSpinBox(self.chat_settings_panel)
-        self.chat_max_tool_calls.setRange(1, 50)
+        self.chat_max_tool_calls.setRange(0, 2_147_483_647)
+        self.chat_max_tool_calls.setSpecialValueText("0（不限制）")
         self.chat_max_tool_calls.setValue(12)
         self.chat_max_tool_calls.setSuffix(" 次")
+        self.chat_max_tool_calls.setToolTip("每轮允许的最大工具调用次数，0 表示不限制")
         self.chat_max_tool_calls.setFixedHeight(36)
         self.chat_max_l3_hour = QSpinBox(self.chat_settings_panel)
-        self.chat_max_l3_hour.setRange(1, 100)
+        self.chat_max_l3_hour.setRange(0, 2_147_483_647)
+        self.chat_max_l3_hour.setSpecialValueText("0（不限制）")
         self.chat_max_l3_hour.setValue(10)
         self.chat_max_l3_hour.setSuffix(" 次/时")
+        self.chat_max_l3_hour.setToolTip("单会话每小时 L3 提案上限，0 表示不限制")
         self.chat_max_l3_hour.setFixedHeight(36)
         self.chat_daily_tokens = QSpinBox(self.chat_settings_panel)
-        self.chat_daily_tokens.setRange(0, 10_000_000)
+        self.chat_daily_tokens.setRange(0, 2_147_483_647)
+        self.chat_daily_tokens.setSpecialValueText("0（不限制）")
         self.chat_daily_tokens.setSingleStep(10_000)
         self.chat_daily_tokens.setValue(0)
+        self.chat_daily_tokens.setToolTip("每日 Token 预算上限，0 表示不限制")
         self.chat_daily_tokens.setFixedHeight(36)
         chat_grid.add(
             Field(
@@ -523,7 +529,11 @@ class AgentConfigPage(BasePage):
         self.browse_skill_btn.setObjectName("Ghost")
         self.browse_skill_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.browse_skill_btn.clicked.connect(self._browse_skill_market)
-        self.import_skill_btn = QPushButton("导入本地 Skill…", skill_view)
+        self.import_skill_btn = LoadingButton(
+            "导入本地 Skill…",
+            skill_view,
+            color=self.context.theme.tokens.on_accent,
+        )
         self.import_skill_btn.setObjectName("Primary")
         self.import_skill_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.import_skill_btn.clicked.connect(self._import_local_skill)
@@ -543,8 +553,16 @@ class AgentConfigPage(BasePage):
         layout.addWidget(outer_panel, 1)
         self.stack.addWidget(tab)
 
+    def _apply_chat_settings(self, data: dict[str, Any]) -> None:
+        """将后端返回的对话设置回填到表单控件。"""
+        self.chat_max_tool_calls.setValue(max(0, int(data.get("max_tool_calls_per_turn") or 0)))
+        self.chat_max_l3_hour.setValue(max(0, int(data.get("max_l3_per_hour") or 0)))
+        self.chat_daily_tokens.setValue(max(0, int(data.get("daily_token_budget") or 0)))
+        self.chat_local_only_toggle.setChecked(bool(data.get("privacy_local_only")))
+        self.chat_mask_amounts_toggle.setChecked(bool(data.get("privacy_mask_amounts")))
+
     def save_chat_settings(self) -> None:
-        """保存对话预算、频率与隐私设置到 ``PUT /api/chat/settings``。"""
+        """异步保存对话预算、频率与隐私设置到 ``PUT /api/chat/settings``。"""
         if not self.context.token:
             show_toast(
                 self,
@@ -556,6 +574,7 @@ class AgentConfigPage(BasePage):
         import httpx
 
         from astra_trade.common.config.settings import get_settings
+        from astra_trade.desktop.views.config.agent_config.market_dialogs import _AsyncCall
 
         payload = {
             "max_tool_calls_per_turn": int(self.chat_max_tool_calls.value()),
@@ -564,17 +583,40 @@ class AgentConfigPage(BasePage):
             "privacy_local_only": bool(self.chat_local_only_toggle.isChecked()),
             "privacy_mask_amounts": bool(self.chat_mask_amounts_toggle.isChecked()),
         }
-        try:
-            with httpx.Client(timeout=5.0, trust_env=False) as client:
-                resp = client.put(
-                    f"{get_settings().backend_url.rstrip('/')}/api/chat/settings",
-                    headers={"X-Astra-Token": self.context.token},
-                    json=payload,
-                )
+        base = get_settings().backend_url.rstrip("/")
+        hdrs = {"X-Astra-Token": self.context.token}
+        self.save_chat_settings_btn.set_loading(True, "保存中…")
+
+        def _do_save() -> dict[str, Any]:
+            with httpx.Client(timeout=8.0, trust_env=False) as client:
+                resp = client.put(f"{base}/api/chat/settings", headers=hdrs, json=payload)
                 resp.raise_for_status()
+                body = resp.json()
+                return dict(body) if isinstance(body, dict) else {}
+
+        call = _AsyncCall(self, _do_save)
+        if not hasattr(self, "_async_calls"):
+            self._async_calls = []
+        self._async_calls.append(call)
+
+        def _ok(saved: object) -> None:
+            if call in self._async_calls:
+                self._async_calls.remove(call)
+            self.save_chat_settings_btn.set_loading(False)
+            if isinstance(saved, dict) and saved:
+                self._apply_chat_settings(saved)
             show_toast(self, "对话设置已保存", self.context.theme.tokens, level="success")
-        except Exception as exc:
-            error(self, "保存失败", f"对话设置保存失败：{_http_error_detail(exc)}")
+
+        def _err(exc: object) -> None:
+            if call in self._async_calls:
+                self._async_calls.remove(call)
+            self.save_chat_settings_btn.set_loading(False)
+            msg = _http_error_detail(exc) if isinstance(exc, Exception) else str(exc)
+            error(self, "保存失败", f"对话设置保存失败：{msg}")
+
+        call.finished.connect(_ok)
+        call.failed.connect(_err)
+        call.start()
 
     def _select_prompt(self, key: str) -> None:
         """切换左侧提示词项并在右侧展示其完整内容。"""
@@ -733,7 +775,11 @@ class AgentConfigPage(BasePage):
                 else "启动命令（如 npx notion-mcp）"
             )
         )
-        self.add_mcp_btn = QPushButton("添加工具源", ext_box)
+        self.add_mcp_btn = LoadingButton(
+            "添加工具源",
+            ext_box,
+            color=self.context.theme.tokens.on_accent,
+        )
         self.add_mcp_btn.setObjectName("Primary")
         self.add_mcp_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.add_mcp_btn.clicked.connect(self._add_mcp_source)
@@ -759,7 +805,7 @@ class AgentConfigPage(BasePage):
         self.stack.addWidget(tab)
 
     def _import_local_skill(self) -> None:
-        """选择本地 Skill 目录或 zip 包并调用 ``POST /api/skills/import``。"""
+        """选择本地 Skill 目录或 zip 包，异步导入并立即刷新已安装列表。"""
         if not self.context.token:
             show_toast(
                 self, "未连接后台服务，无法导入 Skill", self.context.theme.tokens, level="warning"
@@ -769,6 +815,7 @@ class AgentConfigPage(BasePage):
         from PySide6.QtWidgets import QFileDialog
 
         from astra_trade.common.config.settings import get_settings
+        from astra_trade.desktop.views.config.agent_config.market_dialogs import _AsyncCall
 
         path, _ = QFileDialog.getOpenFileName(
             self,
@@ -778,20 +825,51 @@ class AgentConfigPage(BasePage):
         )
         if not path:
             return
-        try:
-            with httpx.Client(timeout=10.0, trust_env=False) as client:
+        base = get_settings().backend_url.rstrip("/")
+        hdrs = {"X-Astra-Token": self.context.token}
+        self.import_skill_btn.set_loading(True, "导入中…")
+
+        def _do_import() -> list[dict[str, Any]] | None:
+            with httpx.Client(timeout=15.0, trust_env=False) as client:
                 resp = client.post(
-                    f"{get_settings().backend_url.rstrip('/')}/api/skills/import",
-                    headers={"X-Astra-Token": self.context.token},
+                    f"{base}/api/skills/import",
+                    headers=hdrs,
                     json={"source_path": path},
                 )
                 resp.raise_for_status()
+                r_list = client.get(f"{base}/api/skills", headers=hdrs)
+                if r_list.is_success and isinstance(r_list.json(), list):
+                    return list(r_list.json())
+            return None
+
+        call = _AsyncCall(self, _do_import)
+        if not hasattr(self, "_async_calls"):
+            self._async_calls: list[Any] = []
+        self._async_calls.append(call)
+
+        def _ok(skills: object) -> None:
+            if call in self._async_calls:
+                self._async_calls.remove(call)
+            self.import_skill_btn.set_loading(False)
+            if isinstance(skills, list):
+                self._render_skills_list(skills)
+            else:
+                self.refresh(force=True)
             show_toast(self, "Skill 已导入（默认停用）", self.context.theme.tokens, level="success")
-        except Exception as exc:
-            error(self, "导入失败", f"Skill 导入失败：{_http_error_detail(exc)}")
+
+        def _err(exc: object) -> None:
+            if call in self._async_calls:
+                self._async_calls.remove(call)
+            self.import_skill_btn.set_loading(False)
+            msg = _http_error_detail(exc) if isinstance(exc, Exception) else str(exc)
+            error(self, "导入失败", f"Skill 导入失败：{msg}")
+
+        call.finished.connect(_ok)
+        call.failed.connect(_err)
+        call.start()
 
     def _add_mcp_source(self) -> None:
-        """提交新增外部 MCP 工具源到 ``POST /api/tool-sources``。"""
+        """异步提交新增外部 MCP 工具源并立即刷新列表。"""
         if not self.context.token:
             show_toast(
                 self, "未连接后台服务，无法添加工具源", self.context.theme.tokens, level="warning"
@@ -808,7 +886,10 @@ class AgentConfigPage(BasePage):
         import httpx
 
         from astra_trade.common.config.settings import get_settings
+        from astra_trade.desktop.views.config.agent_config.market_dialogs import _AsyncCall
 
+        base = get_settings().backend_url.rstrip("/")
+        hdrs = {"X-Astra-Token": self.context.token}
         payload: dict[str, Any] = {
             "name": name,
             "kind": "mcp",
@@ -816,22 +897,44 @@ class AgentConfigPage(BasePage):
             "endpoint": target if transport == "streamable_http" else "",
             "command": target.split() if transport == "stdio" else [],
         }
-        try:
+        self.add_mcp_btn.set_loading(True, "添加中…")
+
+        def _do_add() -> list[dict[str, Any]] | None:
             with httpx.Client(timeout=10.0, trust_env=False) as client:
-                resp = client.post(
-                    f"{get_settings().backend_url.rstrip('/')}/api/tool-sources",
-                    headers={"X-Astra-Token": self.context.token},
-                    json=payload,
-                )
+                resp = client.post(f"{base}/api/tool-sources", headers=hdrs, json=payload)
                 resp.raise_for_status()
+                r_list = client.get(f"{base}/api/tool-sources", headers=hdrs)
+                if r_list.is_success and isinstance(r_list.json(), list):
+                    return list(r_list.json())
+            return None
+
+        call = _AsyncCall(self, _do_add)
+        if not hasattr(self, "_async_calls"):
+            self._async_calls = []
+        self._async_calls.append(call)
+
+        def _ok(sources: object) -> None:
+            if call in self._async_calls:
+                self._async_calls.remove(call)
+            self.add_mcp_btn.set_loading(False)
             self.mcp_name_input.clear()
             self.mcp_endpoint_input.clear()
-            row_lbl = QLabel(f"{name} ({transport}) · {target}", self)
-            row_lbl.setObjectName("Muted")
-            self.mcp_list_layout.addWidget(row_lbl)
+            if isinstance(sources, list):
+                self._render_mcp_list(sources)
+            else:
+                self.refresh(force=True)
             show_toast(self, "已添加外部 MCP 工具源", self.context.theme.tokens, level="success")
-        except Exception as exc:
-            error(self, "添加失败", f"添加 MCP 工具源失败：{_http_error_detail(exc)}")
+
+        def _err(exc: object) -> None:
+            if call in self._async_calls:
+                self._async_calls.remove(call)
+            self.add_mcp_btn.set_loading(False)
+            msg = _http_error_detail(exc) if isinstance(exc, Exception) else str(exc)
+            error(self, "添加失败", f"添加 MCP 工具源失败：{msg}")
+
+        call.finished.connect(_ok)
+        call.failed.connect(_err)
+        call.start()
 
     def _browse_skill_market(self) -> None:
         """打开可视化 Skill 市场浏览与一键安装弹窗。"""
@@ -943,6 +1046,7 @@ class AgentConfigPage(BasePage):
             setup_cfg = {}
         skills: list[dict[str, Any]] = []
         tool_sources: list[dict[str, Any]] = []
+        chat_settings: dict[str, Any] = {}
         if self.context.token:
             import httpx
 
@@ -958,6 +1062,9 @@ class AgentConfigPage(BasePage):
                     r_ts = http.get(f"{base}/api/tool-sources", headers=hdrs)
                     if r_ts.is_success and isinstance(r_ts.json(), list):
                         tool_sources = list(r_ts.json())
+                    r_cs = http.get(f"{base}/api/chat/settings", headers=hdrs)
+                    if r_cs.is_success and isinstance(r_cs.json(), dict):
+                        chat_settings = dict(r_cs.json())
             except Exception:
                 pass
         return {
@@ -970,6 +1077,7 @@ class AgentConfigPage(BasePage):
             "prompts": prompts,
             "skills": skills,
             "tool_sources": tool_sources,
+            "chat_settings": chat_settings,
         }
 
     def apply_data(self, data: Any) -> None:
@@ -1002,6 +1110,9 @@ class AgentConfigPage(BasePage):
             self._render_skills_list(data["skills"])
         if "tool_sources" in data and isinstance(data["tool_sources"], list):
             self._render_mcp_list(data["tool_sources"])
+        chat_settings = data.get("chat_settings")
+        if isinstance(chat_settings, dict) and chat_settings:
+            self._apply_chat_settings(chat_settings)
 
     def _render_skills_list(self, items: list[dict[str, Any]]) -> None:
         self._installed_skill_names = {
@@ -1150,7 +1261,10 @@ class AgentConfigPage(BasePage):
         for item in items:
             if not isinstance(item, dict):
                 continue
-            name = str(item.get("name") or item.get("source_id") or "MCP")
+            source_id = str(item.get("source_id") or "")
+            name = str(item.get("name") or source_id or "MCP")
+            kind = str(item.get("kind") or "mcp")
+            is_builtin = source_id == "builtin" or name == "builtin" or kind == "builtin"
             transport = str(item.get("transport") or "stdio")
             transport_label = _MCP_TRANSPORT_LABELS.get(transport, transport)
             endpoint = str(item.get("endpoint") or " ".join(item.get("command") or ()))
@@ -1177,12 +1291,152 @@ class AgentConfigPage(BasePage):
                 ep_lbl.setWordWrap(True)
                 info.addWidget(ep_lbl)
             r_layout.addLayout(info, 1)
-            r_layout.addWidget(
-                StatusBadge(
-                    "已启用" if enabled else "已停用", "success" if enabled else "neutral", row
+            if is_builtin:
+                r_layout.addWidget(StatusBadge("已启用", "success", row))
+                r_layout.addWidget(StatusBadge("内置", "neutral", row))
+            else:
+                r_layout.addWidget(
+                    StatusBadge(
+                        "已启用" if enabled else "已停用", "success" if enabled else "neutral", row
+                    )
                 )
-            )
+                if source_id:
+                    snapshot = dict(item)
+                    toggle = ToggleSwitch(self.context.theme.tokens, row)
+                    toggle.setChecked(enabled)
+                    toggle.toggled.connect(
+                        lambda state, src=snapshot: self._toggle_mcp_enabled(src, state)
+                    )
+                    r_layout.addWidget(toggle)
+                    del_btn = QPushButton("删除", row)
+                    del_btn.setObjectName("Ghost")
+                    del_btn.setProperty("tone", "danger")
+                    del_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+                    del_btn.clicked.connect(
+                        lambda _c=False, k=source_id, n=name: self._delete_mcp_source(k, n)
+                    )
+                    r_layout.addWidget(del_btn)
             self.mcp_list_layout.addWidget(row)
+
+    def _toggle_mcp_enabled(self, item: dict[str, Any], enabled: bool) -> None:
+        """异步切换外部 MCP 工具源启用/停用状态并立即刷新列表。"""
+        source_id = str(item.get("source_id") or "")
+        name = str(item.get("name") or "").strip()
+        if not source_id or not name or not self.context.token:
+            return
+        import httpx
+
+        from astra_trade.common.config.settings import get_settings
+        from astra_trade.desktop.views.config.agent_config.market_dialogs import _AsyncCall
+
+        raw_cmd = item.get("command")
+        command = [str(c) for c in raw_cmd] if isinstance(raw_cmd, list) else []
+        payload: dict[str, Any] = {
+            "source_id": source_id,
+            "name": name,
+            "kind": str(item.get("kind") or "mcp"),
+            "transport": str(item.get("transport") or "stdio"),
+            "endpoint": str(item.get("endpoint") or ""),
+            "command": command,
+            "enabled": bool(enabled),
+        }
+        base = get_settings().backend_url.rstrip("/")
+        hdrs = {"X-Astra-Token": self.context.token}
+
+        def _do_toggle() -> list[dict[str, Any]] | None:
+            with httpx.Client(timeout=10.0, trust_env=False) as client:
+                resp = client.post(f"{base}/api/tool-sources", headers=hdrs, json=payload)
+                resp.raise_for_status()
+                r_list = client.get(f"{base}/api/tool-sources", headers=hdrs)
+                if r_list.is_success and isinstance(r_list.json(), list):
+                    return list(r_list.json())
+            return None
+
+        call = _AsyncCall(self, _do_toggle)
+        if not hasattr(self, "_async_calls"):
+            self._async_calls = []
+        self._async_calls.append(call)
+
+        def _ok(sources: object) -> None:
+            if call in self._async_calls:
+                self._async_calls.remove(call)
+            if isinstance(sources, list):
+                self._render_mcp_list(sources)
+            else:
+                self.refresh(force=True)
+            show_toast(
+                self,
+                f"已启用 MCP：{name}" if enabled else f"已停用 MCP：{name}",
+                self.context.theme.tokens,
+                level="success",
+            )
+
+        def _err(exc: object) -> None:
+            if call in self._async_calls:
+                self._async_calls.remove(call)
+            msg = _http_error_detail(exc) if isinstance(exc, Exception) else str(exc)
+            error(self, "操作失败", f"切换 MCP 状态失败：{msg}")
+            self.refresh(force=True)
+
+        call.finished.connect(_ok)
+        call.failed.connect(_err)
+        call.start()
+
+    def _delete_mcp_source(self, source_id: str, name: str) -> None:
+        """确认后异步删除外部 MCP 工具源并立即刷新列表。"""
+        if not source_id or not self.context.token:
+            return
+        from PySide6.QtWidgets import QMessageBox
+
+        reply = QMessageBox.question(
+            self,
+            "删除 MCP 工具源",
+            f"确认删除「{name}」？关联的工具授权记录也会一并移除。",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+        import httpx
+
+        from astra_trade.common.config.settings import get_settings
+        from astra_trade.desktop.views.config.agent_config.market_dialogs import _AsyncCall
+
+        base = get_settings().backend_url.rstrip("/")
+        hdrs = {"X-Astra-Token": self.context.token}
+
+        def _do_delete() -> list[dict[str, Any]] | None:
+            with httpx.Client(timeout=10.0, trust_env=False) as client:
+                resp = client.delete(f"{base}/api/tool-sources/{source_id}", headers=hdrs)
+                resp.raise_for_status()
+                r_list = client.get(f"{base}/api/tool-sources", headers=hdrs)
+                if r_list.is_success and isinstance(r_list.json(), list):
+                    return list(r_list.json())
+            return None
+
+        call = _AsyncCall(self, _do_delete)
+        if not hasattr(self, "_async_calls"):
+            self._async_calls = []
+        self._async_calls.append(call)
+
+        def _ok(sources: object) -> None:
+            if call in self._async_calls:
+                self._async_calls.remove(call)
+            if isinstance(sources, list):
+                self._render_mcp_list(sources)
+            else:
+                self.refresh(force=True)
+            show_toast(self, f"已删除 MCP：{name}", self.context.theme.tokens, level="success")
+
+        def _err(exc: object) -> None:
+            if call in self._async_calls:
+                self._async_calls.remove(call)
+            msg = _http_error_detail(exc) if isinstance(exc, Exception) else str(exc)
+            error(self, "删除失败", f"删除 MCP 工具源失败：{msg}")
+
+        call.finished.connect(_ok)
+        call.failed.connect(_err)
+        call.start()
 
     def _apply_prompts(self, items: list[dict[str, Any]]) -> None:
         """根据后端提示词接口数据重建或同步提示词列表。"""

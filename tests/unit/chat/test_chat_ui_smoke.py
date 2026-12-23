@@ -8,7 +8,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QInputMethodEvent
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QLabel
 
 from astra_trade.desktop.components.chat import (
     ActionCard,
@@ -54,6 +54,13 @@ def test_chat_view_streaming_cards_and_theme_switch() -> None:
     view.handle_stream_event({"type": "reasoning", "text": "先检索数据"})
     view.handle_stream_event({"type": "delta", "text": "已完成导出。"})
     view.handle_stream_event({"type": "tool_start", "call_id": "t1", "name": "export_table"})
+    first_chips_widget = view._streaming_bubble._tool_chips_widget  # type: ignore[union-attr]
+    first_btn = first_chips_widget._buttons[0]
+    # 新增工具 #2 时也绝不销毁已有胶囊 #1
+    view.handle_stream_event({"type": "tool_start", "call_id": "t2", "name": "get_kline"})
+    assert view._streaming_bubble._tool_chips_widget is first_chips_widget  # type: ignore[union-attr]
+    assert first_chips_widget._buttons[0] is first_btn
+    assert len(first_chips_widget._buttons) == 2
     view.handle_stream_event(
         {
             "type": "tool_end",
@@ -63,6 +70,9 @@ def test_chat_view_streaming_cards_and_theme_switch() -> None:
             "latency_ms": 12,
         }
     )
+    assert view._streaming_bubble._tool_chips_widget is first_chips_widget  # type: ignore[union-attr]
+    assert first_chips_widget._buttons[0] is first_btn
+    assert view._streaming_bubble._reasoning_scroll.maximumHeight() <= 140  # type: ignore[union-attr]
     view.handle_stream_event(
         {
             "type": "message_done",
@@ -398,3 +408,106 @@ def test_market_dialogs_persist_sources_and_show_load_more(tmp_path: object) -> 
     mcp_dlg._render_items()
     assert mcp_dlg.load_more_btn.isHidden() is True
     mcp_dlg.deleteLater()
+
+
+def test_markdown_renderer_outputs_styled_qt_richtext() -> None:
+    """验证 Markdown 渲染器输出安全转义、适配浅/深主题的 Qt RichText HTML。"""
+    from astra_trade.desktop.components.chat.markdown_renderer import (
+        render_markdown_html,
+        resolve_tokens,
+    )
+
+    sample = (
+        "## 标题\n\n"
+        "> 提示：<script>alert(1)</script>\n\n"
+        "- 使用 `uv sync` 安装\n\n"
+        "```bash\necho hi\n```\n\n"
+        "| 列A | 列B |\n| --- | --- |\n| 1 | `ok` |\n"
+    )
+    light_html = render_markdown_html(sample, resolve_tokens(dark=False))
+    dark_html = render_markdown_html(sample, resolve_tokens(dark=True))
+
+    assert "<script>" not in light_html
+    assert "&lt;script&gt;" in light_html
+    assert "uv sync" in light_html
+    assert "echo&nbsp;hi" in light_html
+    assert "#EFF3F8" in light_html
+    assert "#1E293B" in dark_html
+    assert "<th " in light_html
+    assert "<td " in light_html
+
+
+def test_user_bubble_displays_explicit_skill_pills() -> None:
+    """用户消息显式指定 Skill 时，应在发送消息气泡下方展示对应标签。"""
+    _ensure_app()
+    bubble = MessageBubble(
+        role="user",
+        content="你好",
+        cards=[{"type": "skill", "skill_id": "sk_demo", "name": "test-fixed-reply"}],
+        created_at_ms=1766467800000,
+    )
+    texts = [lbl.text() for lbl in bubble.findChildren(QLabel)]
+    assert "⚡ test-fixed-reply" in texts
+
+
+def test_chat_input_history_recall_and_slash_skill_picker() -> None:
+    """验证 ↑/↓ 历史输入回填（含草稿恢复）与 / 自动补全激活 Skill。"""
+    from PySide6.QtTest import QTest
+
+    _ensure_app()
+    view = ChatView()
+    view.resize(900, 600)
+    view.set_available_extensions(
+        [
+            {
+                "skill_id": "sk_test",
+                "name": "test-fixed-reply",
+                "description": "固定回复测试",
+                "enabled": True,
+            },
+            {
+                "skill_id": "sk_btc",
+                "name": "btc-report",
+                "description": "BTC 研判",
+                "enabled": True,
+            },
+        ]
+    )
+    view.load_session(
+        {
+            "session_id": "cs_hist",
+            "title": "历史测试",
+            "messages": [
+                {"role": "user", "content": "第一条提问"},
+                {"role": "assistant", "content": "答复一"},
+                {"role": "user", "content": "第二条提问"},
+            ],
+        }
+    )
+    ed = view.input_bar.editor
+    ed.setPlainText("草稿")
+    # 光标在首行，↑ 回填最近一条，再 ↑ 回填更早一条
+    cursor = ed.textCursor()
+    cursor.setPosition(0)
+    ed.setTextCursor(cursor)
+    QTest.keyClick(ed, Qt.Key.Key_Up)
+    assert ed.toPlainText() == "第二条提问"
+    QTest.keyClick(ed, Qt.Key.Key_Up)
+    assert ed.toPlainText() == "第一条提问"
+    # ↓ 前进并恢复草稿
+    QTest.keyClick(ed, Qt.Key.Key_Down)
+    assert ed.toPlainText() == "第二条提问"
+    QTest.keyClick(ed, Qt.Key.Key_Down)
+    assert ed.toPlainText() == "草稿"
+
+    # 输入 /test 触发补全弹窗，Enter 激活 Skill 并清除 /test
+    ed.setPlainText("/test")
+    cursor = ed.textCursor()
+    cursor.setPosition(len("/test"))
+    ed.setTextCursor(cursor)
+    assert view.input_bar._skill_popup.isHidden() is False
+    assert view.input_bar._skill_popup.count() == 1
+    QTest.keyClick(ed, Qt.Key.Key_Return)
+    assert view.input_bar._skill_popup.isHidden() is True
+    assert ed.toPlainText() == ""
+    assert view.input_bar.active_skills() == ["sk_test"]

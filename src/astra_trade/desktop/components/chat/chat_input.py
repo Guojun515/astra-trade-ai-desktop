@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -12,12 +14,15 @@ from PySide6.QtGui import (
     QFocusEvent,
     QInputMethodEvent,
     QKeyEvent,
+    QTextCursor,
 )
 from PySide6.QtWidgets import (
     QFileDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
+    QListWidget,
+    QListWidgetItem,
     QMenu,
     QPlainTextEdit,
     QPushButton,
@@ -29,6 +34,9 @@ from PySide6.QtWidgets import (
 from astra_trade.desktop.components.chat.cards import FlowLayout
 from astra_trade.desktop.components.common.combo import ComboBox
 
+_SLASH_SKILL_RE = re.compile(r"(?:^|\s)(/([^\s/]*))$")
+_MAX_INPUT_HISTORY = 100
+
 _MODE_HINTS: dict[str, tuple[str, str]] = {
     "read_only": ("仅允许查询与分析", "neutral"),
     "ask": ("⚠ 写操作需人工确认", "warning"),
@@ -37,17 +45,23 @@ _MODE_HINTS: dict[str, tuple[str, str]] = {
 
 
 class _PromptEdit(QPlainTextEdit):
-    """处理 Enter/Shift+Enter/Esc、中文输入法预编辑防重叠与文件拖放的多行输入框。"""
+    """处理 Enter/Shift+Enter/Esc、↑↓ 历史回填、/ Skill 补全、中文 IME 与拖放的输入框。"""
 
     submit_requested = Signal()
     cancel_requested = Signal()
     file_dropped = Signal(str)
 
-    _PLACEHOLDER = "向 AI 助手提问... (Enter 发送, Shift+Enter 换行, Esc 停止, 支持拖入文件)"
+    _PLACEHOLDER = "向 AI 助手提问... (/ 指定 Skill, ↑↓ 历史, Enter 发送, Shift+Enter 换行)"
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._has_preedit = False
+        self._history: list[str] = []
+        self._history_index: int = -1
+        self._history_draft: str = ""
+        self._navigating_history = False
+        self._popup_key_handler: Callable[[QKeyEvent], bool] | None = None
+        self._blur_handler: Callable[[], None] | None = None
         self.setObjectName("ChatComposerEdit")
         self.setFrameShape(QFrame.Shape.NoFrame)
         self.setAcceptDrops(True)
@@ -56,7 +70,47 @@ class _PromptEdit(QPlainTextEdit):
         self.setMaximumHeight(140)
         self.setFixedHeight(60)
         self.document().contentsChanged.connect(self._adjust_height)
-        self.textChanged.connect(self._sync_placeholder)
+        self.textChanged.connect(self._on_text_changed)
+
+    def _on_text_changed(self) -> None:
+        self._sync_placeholder()
+        if not self._navigating_history:
+            self._history_index = -1
+
+    def set_history(self, items: list[str]) -> None:
+        """重置当前会话的历史输入列表（最新在末尾）。"""
+        cleaned: list[str] = []
+        for raw in items:
+            text = str(raw or "").strip()
+            if not text:
+                continue
+            if not cleaned or cleaned[-1] != text:
+                cleaned.append(text)
+        self._history = cleaned[-_MAX_INPUT_HISTORY:]
+        self._history_index = -1
+        self._history_draft = ""
+
+    def record_history(self, text: str) -> None:
+        """记录一条刚发送的用户输入。"""
+        val = text.strip()
+        if not val:
+            return
+        if not self._history or self._history[-1] != val:
+            self._history.append(val)
+            if len(self._history) > _MAX_INPUT_HISTORY:
+                self._history = self._history[-_MAX_INPUT_HISTORY:]
+        self._history_index = -1
+        self._history_draft = ""
+
+    def _replace_with_history(self, text: str) -> None:
+        self._navigating_history = True
+        try:
+            self.setPlainText(text)
+            cursor = self.textCursor()
+            cursor.movePosition(QTextCursor.MoveOperation.End)
+            self.setTextCursor(cursor)
+        finally:
+            self._navigating_history = False
 
     def _sync_placeholder(self) -> None:
         wanted = "" if self._has_preedit else self._PLACEHOLDER
@@ -75,10 +129,12 @@ class _PromptEdit(QPlainTextEdit):
             vp.update()
 
     def focusOutEvent(self, event: QFocusEvent) -> None:
-        """失焦时复位预编辑标记并恢复占位文案。"""
+        """失焦时复位预编辑标记并通知外层关闭补全弹窗。"""
         if self._has_preedit:
             self._has_preedit = False
             self._sync_placeholder()
+        if self._blur_handler is not None:
+            self._blur_handler()
         super().focusOutEvent(event)
 
     def _adjust_height(self) -> None:
@@ -88,13 +144,43 @@ class _PromptEdit(QPlainTextEdit):
             self.setFixedHeight(clamped)
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
+        if self._popup_key_handler is not None and self._popup_key_handler(event):
+            return
         key = event.key()
+        mods = event.modifiers()
+        if key == Qt.Key.Key_Up and mods == Qt.KeyboardModifier.NoModifier and self._history:
+            cursor = self.textCursor()
+            if not self.toPlainText() or cursor.blockNumber() == 0:
+                if self._history_index == -1:
+                    self._history_draft = self.toPlainText()
+                    self._history_index = len(self._history) - 1
+                elif self._history_index > 0:
+                    self._history_index -= 1
+                self._replace_with_history(self._history[self._history_index])
+                event.accept()
+                return
+        if (
+            key == Qt.Key.Key_Down
+            and mods == Qt.KeyboardModifier.NoModifier
+            and self._history_index != -1
+        ):
+            cursor = self.textCursor()
+            last_block = max(0, self.document().blockCount() - 1)
+            if cursor.blockNumber() >= last_block:
+                if self._history_index < len(self._history) - 1:
+                    self._history_index += 1
+                    self._replace_with_history(self._history[self._history_index])
+                else:
+                    self._history_index = -1
+                    self._replace_with_history(self._history_draft)
+                event.accept()
+                return
         if key == Qt.Key.Key_Escape:
             self.cancel_requested.emit()
             event.accept()
             return
         if key in {Qt.Key.Key_Return, Qt.Key.Key_Enter}:
-            if event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
+            if mods & Qt.KeyboardModifier.ShiftModifier:
                 super().keyPressEvent(event)
                 return
             self.submit_requested.emit()
@@ -178,8 +264,9 @@ class ChatInput(QFrame):
         self.model_combo = ComboBox(self)
         self.model_combo.setObjectName("ComposerCombo")
         self.model_combo.setFixedHeight(26)
-        self.model_combo.setMinimumWidth(148)
-        self.model_combo.setMaximumWidth(300)
+        self.model_combo.setMinimumWidth(116)
+        self.model_combo.setMaximumWidth(280)
+        self.model_combo.setSizeAdjustPolicy(ComboBox.SizeAdjustPolicy.AdjustToContents)
         self.model_combo.setToolTip("切换当前会话使用的 AI 模型")
         self.model_combo.addItem("跟随默认模型", "")
         self.model_combo.currentIndexChanged.connect(self._on_model_changed)
@@ -215,7 +302,22 @@ class ChatInput(QFrame):
         self.editor.submit_requested.connect(self._on_submit)
         self.editor.cancel_requested.connect(self._on_escape)
         self.editor.file_dropped.connect(self.upload_requested.emit)
+        self.editor.textChanged.connect(self._update_slash_popup)
+        self.editor.cursorPositionChanged.connect(self._update_slash_popup)
+        self.editor._popup_key_handler = self._handle_slash_popup_key
+        self.editor._blur_handler = self._hide_slash_popup
         layout.addWidget(self.editor)
+
+        # / 指定 Skill 浮动自动补全列表（不抢占输入框焦点）
+        self._slash_span: tuple[int, int] | None = None
+        self._skill_popup = QListWidget(self)
+        self._skill_popup.setObjectName("ChatSkillPopup")
+        self._skill_popup.setWindowFlags(Qt.WindowType.ToolTip | Qt.WindowType.FramelessWindowHint)
+        self._skill_popup.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        self._skill_popup.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._skill_popup.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._skill_popup.itemPressed.connect(self._apply_slash_skill_item)
+        self._skill_popup.hide()
 
         # 右下角：浅黄色警告提示标签 + 蓝色主发送按钮
         bottom_bar = QHBoxLayout()
@@ -363,6 +465,21 @@ class ChatInput(QFrame):
         """返回当前会话激活的 Skill 列表副本。"""
         return list(self._active_skills)
 
+    def active_skill_cards(self) -> list[dict[str, str]]:
+        """返回当前激活 Skill 的展示标签卡片（用于随用户消息显示）。"""
+        name_map: dict[str, str] = {}
+        for s in self._available_skills:
+            sid = str(s.get("skill_id") or "").strip()
+            sname = str(s.get("name") or sid).strip()
+            if sid:
+                name_map[sid] = sname
+            if sname:
+                name_map[sname] = sname
+        return [
+            {"type": "skill", "skill_id": sid, "name": name_map.get(sid, sid)}
+            for sid in self._active_skills
+        ]
+
     def _sync_extension_buttons(self) -> None:
         active_cnt = len(self._active_skills)
         self.skill_btn.setText(f"Skill ({active_cnt}) ▾" if active_cnt else "Skill ▾")
@@ -456,12 +573,115 @@ class ChatInput(QFrame):
         self._selected_model_id = model_id
         self.model_changed.emit(model_id)
 
+    def set_history(self, items: list[str]) -> None:
+        """同步当前会话的用户历史输入列表（供 ↑/↓ 回填）。"""
+        self.editor.set_history(items)
+
+    def _hide_slash_popup(self) -> None:
+        self._slash_span = None
+        if self._skill_popup.isVisible():
+            self._skill_popup.hide()
+
+    def _update_slash_popup(self) -> None:
+        if self.editor._navigating_history or self.editor._has_preedit:
+            self._hide_slash_popup()
+            return
+        cursor = self.editor.textCursor()
+        pos = cursor.position()
+        before = self.editor.toPlainText()[:pos]
+        match = _SLASH_SKILL_RE.search(before)
+        if not match:
+            self._hide_slash_popup()
+            return
+        token_text = match.group(1)
+        query = (match.group(2) or "").strip().lower()
+        start = pos - len(token_text)
+        enabled_skills = [s for s in self._available_skills if s.get("enabled")]
+        matched: list[dict[str, Any]] = []
+        for item in enabled_skills:
+            name = str(item.get("name") or item.get("skill_id") or "")
+            desc = str(item.get("description") or "")
+            if not query or query in name.lower() or query in desc.lower():
+                matched.append(item)
+        if not matched:
+            self._hide_slash_popup()
+            return
+        self._slash_span = (start, pos)
+        self._skill_popup.clear()
+        for item in matched[:12]:
+            sid = str(item.get("skill_id") or item.get("name") or "")
+            name = str(item.get("name") or sid)
+            desc = " ".join(str(item.get("description") or "").split())
+            short_desc = desc if len(desc) <= 44 else f"{desc[:43]}…"
+            active = sid in self._active_skills or name in self._active_skills
+            mark = " ✓" if active else ""
+            label = f"⚡ {name}{mark}" + (f"  — {short_desc}" if short_desc else "")
+            lw_item = QListWidgetItem(label)
+            lw_item.setData(Qt.ItemDataRole.UserRole, (sid, name))
+            if desc:
+                lw_item.setToolTip(desc)
+            self._skill_popup.addItem(lw_item)
+        self._skill_popup.setCurrentRow(0)
+        row_h = 30
+        popup_h = min(220, len(matched[:12]) * row_h + 10)
+        popup_w = max(280, min(460, self.width() - 24))
+        self._skill_popup.setFixedSize(popup_w, popup_h)
+        anchor = self.mapToGlobal(self.rect().topLeft())
+        self._skill_popup.move(anchor.x() + 12, anchor.y() - popup_h - 6)
+        self._skill_popup.show()
+
+    def _handle_slash_popup_key(self, event: QKeyEvent) -> bool:
+        if not self._skill_popup.isVisible():
+            return False
+        key = event.key()
+        count = self._skill_popup.count()
+        if key == Qt.Key.Key_Escape:
+            self._hide_slash_popup()
+            event.accept()
+            return True
+        if key == Qt.Key.Key_Up and count > 0:
+            row = (self._skill_popup.currentRow() - 1) % count
+            self._skill_popup.setCurrentRow(row)
+            event.accept()
+            return True
+        if key == Qt.Key.Key_Down and count > 0:
+            row = (self._skill_popup.currentRow() + 1) % count
+            self._skill_popup.setCurrentRow(row)
+            event.accept()
+            return True
+        if key in {Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Tab} and count > 0:
+            cur = self._skill_popup.currentItem()
+            if cur is not None:
+                self._apply_slash_skill_item(cur)
+                event.accept()
+                return True
+        return False
+
+    def _apply_slash_skill_item(self, item: QListWidgetItem) -> None:
+        data = item.data(Qt.ItemDataRole.UserRole)
+        if not isinstance(data, tuple) or len(data) != 2:
+            return
+        sid, name = str(data[0]), str(data[1])
+        span = self._slash_span
+        self._hide_slash_popup()
+        if span is not None:
+            start, end = span
+            cursor = self.editor.textCursor()
+            cursor.setPosition(start)
+            cursor.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
+            cursor.removeSelectedText()
+            self.editor.setTextCursor(cursor)
+        self._toggle_skill(sid, name, True)
+        self.editor.setFocus()
+
     def _on_submit(self) -> None:
         if self._generating:
             return
+        self._hide_slash_popup()
         text = self.editor.toPlainText().strip()
         if not text:
             return
+        self.editor.record_history(text)
         self.editor.clear()
         self.send_requested.emit(text)
 

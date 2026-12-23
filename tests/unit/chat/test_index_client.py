@@ -59,11 +59,11 @@ async def test_curated_index_and_sha256_verification(tmp_path: Path) -> None:
             )
         return httpx.Response(200, content=raw_zip)
 
-    # 非 HTTPS 与内网地址必须拦截
+    # 非 HTTPS 与携带认证信息地址仍被拦截（IP 级 SSRF 已默认关闭）
     with pytest.raises(SkillIndexError, match="HTTPS"):
         await fetch_curated_skill_index("http://example.com/index.json")
-    with pytest.raises(SkillIndexError, match="SSRF"):
-        await fetch_curated_skill_index("https://127.0.0.1/index.json")
+    with pytest.raises(SkillIndexError, match="认证信息"):
+        await fetch_curated_skill_index("https://user:pass@example.com/index.json")
 
     pub_dns = lambda _h, _p: ["93.184.216.34"]  # noqa: E731
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
@@ -161,20 +161,12 @@ async def test_browse_github_and_official_mcp_registry_v01() -> None:
         assert page["next_cursor"] == "io.modelcontextprotocol/fetch:1.2.0"
         assert len(page["items"]) == 1
 
-        # 代理 TUN Fake-IP（198.18.0.0/15）仅对硬编码官方 HTTPS 域名放行，其余域名与内网仍拦截
+        # IP 级 SSRF 已默认关闭，Fake-IP 域名与自定义 HTTPS 索引可直接访问
         fake_dns = lambda _h, _p: ["198.18.0.183"]  # noqa: E731
         gh_tun = await browse_github_skills("anthropics/skills", resolver=fake_dns, client=http)
         assert len(gh_tun) == 1
         reg_tun = await browse_mcp_registry(resolver=fake_dns, client=http)
         assert len(reg_tun) == 1
-        with pytest.raises(SkillIndexError, match="SSRF"):
-            await fetch_curated_skill_index(
-                "https://untrusted.example.com/index.json", resolver=fake_dns, client=http
-            )
-        with pytest.raises(SkillIndexError, match="SSRF"):
-            await browse_github_skills(
-                "anthropics/skills", resolver=lambda _h, _p: ["127.0.0.1"], client=http
-            )
 
 
 @pytest.mark.asyncio

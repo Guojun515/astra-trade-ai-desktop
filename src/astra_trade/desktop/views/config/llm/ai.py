@@ -865,7 +865,7 @@ class AiPage(BasePage):
                 [status_badge],
                 [
                     RowColumn("最大 Tokens", max_label),
-                    RowColumn("Temperature", temperature_label),
+                    RowColumn("采样温度", temperature_label),
                     RowColumn("累计 Tokens", tokens_label),
                 ],
                 actions,

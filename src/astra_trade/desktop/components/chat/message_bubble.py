@@ -6,11 +6,13 @@ from datetime import datetime
 from typing import Any
 
 from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QPalette
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QScrollArea,
     QSizePolicy,
     QVBoxLayout,
     QWidget,
@@ -22,6 +24,10 @@ from astra_trade.desktop.components.chat.cards import (
     TableCard,
     ToolCallChips,
     extract_market_report_data,
+)
+from astra_trade.desktop.components.chat.markdown_renderer import (
+    render_markdown_html,
+    resolve_tokens,
 )
 
 
@@ -75,6 +81,9 @@ class MessageBubble(QWidget):
         self._created_at_ms = created_at_ms
         self._status = status
         self._trace_expanded = True
+        self._tool_chips_widget: ToolCallChips | None = None
+        self._last_trace_visible: bool | None = None
+        self._last_reasoning_visible: bool | None = None
 
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         outer = QHBoxLayout(self)
@@ -100,11 +109,34 @@ class MessageBubble(QWidget):
             user_col.addLayout(bubble_row)
 
             ts_text = _format_msg_time(created_at_ms)
+            skill_cards = [
+                c
+                for c in self._cards
+                if isinstance(c, dict) and str(c.get("type") or "") == "skill"
+            ]
             self.meta_label = QLabel(ts_text, self)
             self.meta_label.setObjectName("ChatMetaLabel")
             self.meta_label.setAlignment(Qt.AlignmentFlag.AlignRight)
-            self.meta_label.setVisible(bool(ts_text))
-            user_col.addWidget(self.meta_label)
+            if skill_cards:
+                sub_row = QHBoxLayout()
+                sub_row.setContentsMargins(0, 0, 0, 0)
+                sub_row.setSpacing(6)
+                sub_row.addStretch(1)
+                for card in skill_cards:
+                    sname = str(card.get("name") or card.get("skill_id") or "").strip()
+                    if not sname:
+                        continue
+                    pill = QLabel(f"⚡ {sname}", self)
+                    pill.setObjectName("MetaPill")
+                    sub_row.addWidget(pill, 0, Qt.AlignmentFlag.AlignVCenter)
+                if ts_text:
+                    sub_row.addWidget(self.meta_label, 0, Qt.AlignmentFlag.AlignVCenter)
+                else:
+                    self.meta_label.hide()
+                user_col.addLayout(sub_row)
+            else:
+                self.meta_label.setVisible(bool(ts_text))
+                user_col.addWidget(self.meta_label)
             outer.addLayout(user_col, 1)
 
             self.body_label = QLabel(content, self.surface)
@@ -199,13 +231,24 @@ class MessageBubble(QWidget):
         self.reasoning_block = QFrame(self._trace_body)
         self.reasoning_block.setObjectName("ChatReasoningBlock")
         rb_layout = QVBoxLayout(self.reasoning_block)
-        rb_layout.setContentsMargins(10, 6, 10, 6)
+        rb_layout.setContentsMargins(10, 6, 6, 6)
         rb_layout.setSpacing(0)
-        self.reasoning_label = QLabel(reasoning, self.reasoning_block)
-        self.reasoning_label.setObjectName("Muted")
+        self._reasoning_scroll = QScrollArea(self.reasoning_block)
+        self._reasoning_scroll.setObjectName("ChatReasoningScroll")
+        self._reasoning_scroll.setWidgetResizable(True)
+        self._reasoning_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._reasoning_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._reasoning_scroll.setMaximumHeight(136)
+        vp = self._reasoning_scroll.viewport()
+        if vp is not None:
+            vp.setAutoFillBackground(False)
+        self.reasoning_label = QLabel(reasoning, self._reasoning_scroll)
+        self.reasoning_label.setObjectName("ChatReasoningText")
         self.reasoning_label.setWordWrap(True)
+        self.reasoning_label.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
         self.reasoning_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        rb_layout.addWidget(self.reasoning_label)
+        self._reasoning_scroll.setWidget(self.reasoning_label)
+        rb_layout.addWidget(self._reasoning_scroll)
         self.reasoning_block.setVisible(bool(reasoning))
         tb_layout.addWidget(self.reasoning_block)
 
@@ -275,18 +318,35 @@ class MessageBubble(QWidget):
 
     def _sync_trace_visibility(self) -> None:
         has_trace = bool(self._reasoning_text or self._tool_calls)
-        self.trace_card.setVisible(has_trace)
-        self.reasoning_block.setVisible(bool(self._reasoning_text))
-        self.reasoning_toggle.setText(self._trace_title_text())
-        self._trace_body.setVisible(self._trace_expanded)
+        has_reasoning = bool(self._reasoning_text)
+        if self._last_trace_visible != has_trace:
+            self._last_trace_visible = has_trace
+            self.trace_card.setVisible(has_trace)
+        if self._last_reasoning_visible != has_reasoning:
+            self._last_reasoning_visible = has_reasoning
+            self.reasoning_block.setVisible(has_reasoning)
+        title = self._trace_title_text()
+        if self.reasoning_toggle.text() != title:
+            self.reasoning_toggle.setText(title)
+        if self._trace_body.isVisible() != self._trace_expanded and has_trace:
+            self._trace_body.setVisible(self._trace_expanded)
 
     def _rebuild_tools(self) -> None:
+        if (
+            self._tool_calls
+            and self._tool_chips_widget is not None
+            and self._tool_chips_widget.can_update_in_place(self._tool_calls)
+        ):
+            self._tool_chips_widget.update_records(self._tool_calls)
+            return
         while self._tools_box.count():
             item = self._tools_box.takeAt(0)
             if item and item.widget() is not None:
                 item.widget().deleteLater()
+        self._tool_chips_widget = None
         if self._tool_calls:
-            self._tools_box.addWidget(ToolCallChips(self._tool_calls, self._trace_body))
+            self._tool_chips_widget = ToolCallChips(self._tool_calls, self._trace_body)
+            self._tools_box.addWidget(self._tool_chips_widget)
 
     def _render_body_and_cards(self, *, markdown: bool = False) -> None:
         while self._cards_box.count():
@@ -309,12 +369,14 @@ class MessageBubble(QWidget):
             self.body_label.hide()
         else:
             initial_text = self._content_text or ("思考中…" if self._status == "streaming" else "")
-            self.body_label.setTextFormat(
-                Qt.TextFormat.MarkdownText
-                if (markdown and self._content_text)
-                else Qt.TextFormat.PlainText
-            )
-            self.body_label.setText(initial_text)
+            if markdown and self._content_text:
+                is_dark = self.palette().color(QPalette.ColorRole.Window).lightness() < 128
+                html_text = render_markdown_html(self._content_text, resolve_tokens(dark=is_dark))
+                self.body_label.setTextFormat(Qt.TextFormat.RichText)
+                self.body_label.setText(html_text)
+            else:
+                self.body_label.setTextFormat(Qt.TextFormat.PlainText)
+                self.body_label.setText(initial_text)
             self.body_label.setVisible(bool(initial_text))
 
         if auto_report is not None:
@@ -342,14 +404,60 @@ class MessageBubble(QWidget):
             self.body_label.setText(text)
             self.body_label.setVisible(bool(text))
             return
-        self._render_body_and_cards(markdown=markdown)
+        if not markdown:
+            self.update_streaming_text(text)
+            return
+        self._render_body_and_cards(markdown=True)
+
+    def update_streaming_text(self, text: str) -> None:
+        """流式正文高频快路径：仅更新文本，绝不销毁重建卡片或切换格式。"""
+        self._content_text = text
+        if self.body_label.textFormat() != Qt.TextFormat.PlainText:
+            self.body_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.body_label.setText(text)
+        if text and self.body_label.isHidden():
+            self.body_label.show()
 
     def set_reasoning(self, text: str) -> None:
-        """更新思考过程文本并显示折叠卡片。"""
+        """更新思考过程文本并内部滚动贴底，避免撑动主回复正文。"""
         self._reasoning_text = text
         self.reasoning_label.setText(text)
         if not self._is_user:
             self._sync_trace_visibility()
+            if self._status == "streaming":
+                rbar = self._reasoning_scroll.verticalScrollBar()
+                if rbar is not None:
+                    rbar.setValue(rbar.maximum())
+
+    def finalize_message(
+        self,
+        *,
+        content: str,
+        reasoning: str,
+        tool_calls: list[dict[str, Any]],
+        cards: list[dict[str, Any]],
+        model: str,
+        prompt_tokens: int,
+        completion_tokens: int,
+        latency_ms: int,
+        status: str,
+    ) -> None:
+        """单次合并更新完成态消息，避免连续多次重排造成页面跳动。"""
+        self._content_text = content
+        self._reasoning_text = reasoning
+        self._tool_calls = list(tool_calls)
+        self._cards = list(cards)
+        self.reasoning_label.setText(reasoning)
+        self._rebuild_tools()
+        self._sync_trace_visibility()
+        self.update_meta(
+            model=model,
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            latency_ms=latency_ms,
+            status=status,
+        )
+        self._render_body_and_cards(markdown=True)
 
     def set_tool_calls(self, tool_calls: list[dict[str, Any]]) -> None:
         """更新工具调用胶囊网格。"""

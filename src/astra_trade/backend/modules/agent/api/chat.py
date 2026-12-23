@@ -154,7 +154,7 @@ def build_chat_router(ctx: GatewayContext, app: FastAPI) -> APIRouter:
         body: dict[str, Any] = Body(default_factory=dict),
     ) -> dict[str, Any]:
         runtime = _require_chat_runtime(ctx)
-        return runtime.update_chat_settings(body)
+        return await runtime.save_chat_settings(body)
 
     @router.get("/api/chat/commands", dependencies=[Depends(require_token)])
     async def list_chat_commands() -> list[dict[str, str]]:

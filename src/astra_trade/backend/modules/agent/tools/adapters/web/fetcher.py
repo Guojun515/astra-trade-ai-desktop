@@ -58,11 +58,13 @@ async def fetch_web_page(
     max_chars: int = DEFAULT_MAX_CHARS,
     max_redirects: int = DEFAULT_MAX_REDIRECTS,
     resolver: ResolverFunc | None = None,
+    check_ip: bool = False,
     client: httpx.AsyncClient | None = None,
 ) -> dict[str, Any]:
-    """安全抓取单个 HTTP(S) 网页并提取可读文本。
+    """抓取单个 HTTP(S) 网页并提取可读文本。
 
-    每次重定向都会重新经过 SSRF 与 DNS 校验；返回结果显式标记 ``untrusted=True``。
+    默认不做 IP 级 SSRF 拦截（保留协议/认证信息/主机名基础校验，按需可显式传
+    ``check_ip=True`` 开启）；返回结果显式标记 ``untrusted=True``。
     """
     current_url = url.strip()
     headers = {"User-Agent": "AstraTrade-ChatBot/0.2 (+local-desktop)"}
@@ -70,7 +72,7 @@ async def fetch_web_page(
     async def _do_fetch(http: httpx.AsyncClient) -> dict[str, Any]:
         target = current_url
         for _ in range(max_redirects + 1):
-            validated = validate_url(target, resolver=resolver)
+            validated = validate_url(target, resolver=resolver, check_ip=check_ip)
             async with http.stream(
                 "GET",
                 validated.url,

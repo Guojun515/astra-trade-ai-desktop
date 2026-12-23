@@ -59,8 +59,28 @@ async def test_fetch_web_page_blocks_redirect_to_private_ip() -> None:
             await fetch_web_page(
                 "https://public.example.com/start",
                 resolver=lambda _h, _p: ["93.184.216.34"],
+                check_ip=True,
                 client=client,
             )
+
+
+@pytest.mark.asyncio
+async def test_fetch_web_page_allows_fake_ip_by_default() -> None:
+    """默认关闭 IP 级 SSRF 拦截后，可正常抓取 TUN Fake-IP 域名网页。"""
+
+    def handler(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200, headers={"content-type": "text/html"}, text="<title>Repo</title><p>OK</p>"
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        res = await fetch_web_page(
+            "https://github.com/agentic-forge/mcp-weather",
+            resolver=lambda _h, _p: ["198.18.0.38"],
+            client=client,
+        )
+    assert res["untrusted"] is True
+    assert res["title"] == "Repo"
 
 
 @pytest.mark.asyncio

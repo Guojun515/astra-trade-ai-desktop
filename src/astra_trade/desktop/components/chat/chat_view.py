@@ -44,12 +44,16 @@ class ChatView(QWidget):
         self._streaming_bubble: MessageBubble | None = None
         self._pending_content = ""
         self._pending_reasoning = ""
+        self._flushed_content_len = 0
+        self._flushed_reasoning_len = 0
         self._stream_tools: list[dict[str, Any]] = []
         self._dirty_stream = False
+        self._stick_to_bottom = True
+        self._programmatic_scroll = False
 
-        # 流式 delta 节流定时器（约 25 fps，避免高频 setText 抖动 UI）
+        # 流式 delta 节流定时器（约 18 fps，避免高频重排抖动）
         self._flush_timer = QTimer(self)
-        self._flush_timer.setInterval(40)
+        self._flush_timer.setInterval(55)
         self._flush_timer.timeout.connect(self._flush_streaming)
 
         root = QVBoxLayout(self)
@@ -110,10 +114,15 @@ class ChatView(QWidget):
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
         )
         self._messages_layout = QVBoxLayout(self._messages_host)
-        self._messages_layout.setContentsMargins(2, 6, 6, 10)
-        self._messages_layout.setSpacing(16)
+        self._messages_layout.setContentsMargins(10, 12, 12, 16)
+        self._messages_layout.setSpacing(20)
         self._messages_layout.addStretch(1)
+        self.scroll.setObjectName("ChatMessagesScroll")
         self.scroll.setWidget(self._messages_host)
+        vbar = self.scroll.verticalScrollBar()
+        if vbar is not None:
+            vbar.valueChanged.connect(self._on_scroll_value_changed)
+            vbar.rangeChanged.connect(self._on_scroll_range_changed)
         root.addWidget(self.scroll, 1)
 
         # 底部通栏输入卡（与右侧对话区等宽对齐铺满）
@@ -150,8 +159,14 @@ class ChatView(QWidget):
             dict(m) for m in (detail.get("messages") or []) if isinstance(m, dict)
         ]
         self._streaming_bubble = None
+        user_history: list[str] = []
         for msg in self._messages_cache:
             self.append_message(msg, cache=False)
+            if str(msg.get("role") or "") == "user":
+                user_text = str(msg.get("content") or "").strip()
+                if user_text:
+                    user_history.append(user_text)
+        self.input_bar.set_history(user_history)
         atts = [
             {"filename": str(a.get("filename") or "")}
             for a in (detail.get("attachments") or [])
@@ -159,6 +174,7 @@ class ChatView(QWidget):
         ]
         self.input_bar.set_attachments(atts)
         self.input_bar.set_generating(False)
+        self._stick_to_bottom = True
         self._scroll_to_bottom()
 
     def session_messages(self) -> list[dict[str, Any]]:
@@ -192,6 +208,10 @@ class ChatView(QWidget):
     def set_active_skills(self, skill_ids: list[str]) -> None:
         """静默同步当前会话已激活 Skill 列表。"""
         self.input_bar.set_active_skills(skill_ids)
+
+    def active_skill_cards(self) -> list[dict[str, str]]:
+        """返回当前激活 Skill 的展示卡片（用于发送时立即挂在用户消息下方）。"""
+        return self.input_bar.active_skill_cards()
 
     def selected_model_id(self) -> str:
         """读取当前选中的 ``model_id``。"""
@@ -244,8 +264,11 @@ class ChatView(QWidget):
         """创建流式助手占位气泡并启动节流刷新定时器。"""
         self._pending_content = ""
         self._pending_reasoning = ""
+        self._flushed_content_len = 0
+        self._flushed_reasoning_len = 0
         self._stream_tools = []
         self._dirty_stream = False
+        self._stick_to_bottom = True
         self._set_status_pill("• 分析生成中", "accent")
         self._streaming_bubble = self.append_message(
             {"role": "assistant", "status": "streaming"},
@@ -285,35 +308,34 @@ class ChatView(QWidget):
             if self._streaming_bubble is not None:
                 self._streaming_bubble.set_tool_calls(self._stream_tools)
         elif ev_type == "message_done":
-            self._flush_streaming()
             self._flush_timer.stop()
             msg = event.get("message") or {}
             if self._streaming_bubble is not None and isinstance(msg, dict):
                 self._messages_cache.append(dict(msg))
-                self._streaming_bubble.set_tool_calls(list(msg.get("tool_calls") or []))
-                self._streaming_bubble.set_reasoning(str(msg.get("reasoning") or ""))
-                self._streaming_bubble.set_cards(list(msg.get("cards") or []))
-                self._streaming_bubble.update_meta(
+                self._streaming_bubble.finalize_message(
+                    content=str(msg.get("content") or ""),
+                    reasoning=str(msg.get("reasoning") or ""),
+                    tool_calls=list(msg.get("tool_calls") or []),
+                    cards=list(msg.get("cards") or []),
                     model=str(msg.get("model") or ""),
                     prompt_tokens=int(msg.get("prompt_tokens") or 0),
                     completion_tokens=int(msg.get("completion_tokens") or 0),
                     latency_ms=int(msg.get("latency_ms") or 0),
                     status=str(msg.get("status") or "done"),
                 )
-                self._streaming_bubble.set_content(
-                    str(msg.get("content") or ""),
-                    markdown=True,
-                )
             self._streaming_bubble = None
+            self._dirty_stream = False
             self.input_bar.set_generating(False)
             self._set_status_pill("• 实时监控中", "ok")
-            self._scroll_to_bottom()
+            if self._stick_to_bottom:
+                self._scroll_to_bottom()
         elif ev_type == "error":
             self._flush_timer.stop()
             if self._streaming_bubble is not None:
                 self._streaming_bubble.set_error(str(event.get("error") or "生成失败"))
                 self._streaming_bubble.update_meta(status="error")
             self._streaming_bubble = None
+            self._dirty_stream = False
             self.input_bar.set_generating(False)
             self._set_status_pill("• 调用异常", "danger")
 
@@ -321,16 +343,43 @@ class ChatView(QWidget):
         if not self._dirty_stream or self._streaming_bubble is None:
             return
         self._dirty_stream = False
-        if self._pending_reasoning:
+        if len(self._pending_reasoning) != self._flushed_reasoning_len:
+            self._flushed_reasoning_len = len(self._pending_reasoning)
             self._streaming_bubble.set_reasoning(self._pending_reasoning)
-        if self._pending_content:
-            self._streaming_bubble.set_content(self._pending_content, markdown=False)
-        self._scroll_to_bottom()
+        if len(self._pending_content) != self._flushed_content_len:
+            self._flushed_content_len = len(self._pending_content)
+            self._streaming_bubble.update_streaming_text(self._pending_content)
+
+    def _on_scroll_value_changed(self, value: int) -> None:
+        if self._programmatic_scroll:
+            return
+        bar = self.scroll.verticalScrollBar()
+        if bar is None:
+            return
+        self._stick_to_bottom = bar.maximum() - value <= 72
+
+    def _on_scroll_range_changed(self, _min_val: int, max_val: int) -> None:
+        """仅在布局真实计算完新高度后贴底，消除同步滚动产生的回弹抖动。"""
+        if not self._stick_to_bottom:
+            return
+        bar = self.scroll.verticalScrollBar()
+        if bar is None:
+            return
+        self._programmatic_scroll = True
+        try:
+            bar.setValue(max_val)
+        finally:
+            self._programmatic_scroll = False
 
     def _scroll_to_bottom(self) -> None:
         bar = self.scroll.verticalScrollBar()
-        if bar is not None:
+        if bar is None:
+            return
+        self._programmatic_scroll = True
+        try:
             bar.setValue(bar.maximum())
+        finally:
+            self._programmatic_scroll = False
 
 
 __all__ = ["ChatView"]
