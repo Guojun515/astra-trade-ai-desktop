@@ -274,3 +274,82 @@ async def test_readonly_graph_zero_limit_is_unlimited() -> None:
     result = await graph.run([{"role": "user", "content": "连续调用 10 次"}])
     assert len(result["tool_calls"]) == 10
     assert "完成全部 10 次调用" in result["content"]
+
+
+@pytest.mark.asyncio
+async def test_attach_multimodal_images_respects_vision_flag(tmp_path: Any) -> None:
+    """图片附件在 supports_vision=True 时注入 image_url，关闭时返回提示文本。"""
+    from astra_trade.backend.modules.agent.chat.common.docs import (
+        SUPPORTED_EXTENSIONS,
+        is_image_ext,
+    )
+    from astra_trade.backend.modules.agent.chat.service.chat_service import ChatRuntime
+    from astra_trade.backend.modules.agent.models.dto import (
+        ChatAttachmentRecord,
+        ChatMessageRecord,
+    )
+
+    assert ".png" in SUPPORTED_EXTENSIONS
+    assert ".webp" in SUPPORTED_EXTENSIONS
+    assert is_image_ext("png") is True
+    assert is_image_ext(".pdf") is False
+
+    img_file = tmp_path / "shot.png"
+    img_file.write_bytes(b"\x89PNG\r\n\x1a\nfake")
+
+    att = ChatAttachmentRecord(
+        attachment_id="ca_img1",
+        session_id="cs_1",
+        filename="shot.png",
+        mime_type="image/png",
+        file_ext="png",
+        size_bytes=12,
+        sha256="abc",
+        storage_path=str(img_file),
+        parse_status="ready",
+        parse_error="",
+        chunk_count=0,
+        char_count=0,
+        created_at_ms=1,
+    )
+    user_msg = ChatMessageRecord(
+        message_id="cm_1",
+        session_id="cs_1",
+        role="user",
+        content="分析截图",
+        reasoning="",
+        tool_calls=[],
+        tool_call_id="",
+        attachments=[{"attachment_id": "ca_img1"}],
+        cards=[],
+        model_id="",
+        model="",
+        prompt_tokens=0,
+        completion_tokens=0,
+        latency_ms=0,
+        status="done",
+        error="",
+        created_at_ms=1,
+    )
+    rt = ChatRuntime()
+    msgs_on: list[dict[str, Any]] = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "分析截图"},
+    ]
+    note_on = await rt._attach_multimodal_images(msgs_on, [user_msg], [att], supports_vision=True)
+    assert note_on == ""
+    content_on = msgs_on[1]["content"]
+    assert isinstance(content_on, list)
+    assert content_on[0] == {"type": "text", "text": "分析截图"}
+    assert content_on[1]["type"] == "image_url"
+    assert content_on[1]["image_url"]["url"].startswith("data:image/png;base64,")
+
+    msgs_off: list[dict[str, Any]] = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "分析截图"},
+    ]
+    note_off = await rt._attach_multimodal_images(
+        msgs_off, [user_msg], [att], supports_vision=False
+    )
+    assert "未开启「图片视觉」" in note_off
+    assert isinstance(msgs_off[1]["content"], str)

@@ -26,6 +26,8 @@ def describe_http_error(status: int, body: str) -> str:
     probe = f"{detail} {body[:200]}".lower()
     if status in (401, 403) or "401" in probe or "unauthorized" in probe:
         hint = "认证失败，请检查 API Key 是否正确或已过期"
+    elif status == 402 or "insufficient balance" in probe or "insufficient_quota" in probe:
+        hint = "API 账户余额不足，请充值或切换其他模型"
     elif status == 404:
         hint = "接口或模型不存在，请检查 Base URL 与模型名称"
     elif status == 429:

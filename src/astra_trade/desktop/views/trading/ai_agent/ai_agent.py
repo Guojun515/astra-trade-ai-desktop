@@ -6,6 +6,7 @@ import contextlib
 import json
 from datetime import datetime, timedelta
 from html import escape
+from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QSize, Qt, QTimer
@@ -448,7 +449,7 @@ class AiAgentPage(BasePage):
         self._chat_items: dict[str, _ChatSessionItem] = {}
         self._active_chat_session_id: str = ""
         self._active_chat_run_id: str = ""
-        self._pending_chat_attachments: list[str] = []
+        self._pending_chat_attachments: list[dict[str, str]] = []
         self._auto_section_expanded: bool = True
         self._chat_section_expanded: bool = True
         self._chat_client: ChatApiClient | None = None
@@ -724,6 +725,8 @@ class AiAgentPage(BasePage):
         self.chat_view.send_requested.connect(self._send_chat_message)
         self.chat_view.stop_requested.connect(self._cancel_chat_run)
         self.chat_view.upload_requested.connect(self._upload_chat_attachment)
+        self.chat_view.input_bar.attachment_removed.connect(self._remove_pending_attachment)
+        self.chat_view.input_bar.attachments_changed.connect(self._sync_pending_attachments)
         self.chat_view.rename_requested.connect(self._rename_chat_session)
         self.chat_view.export_requested.connect(self._export_chat_report)
         self.chat_view.clear_history_requested.connect(self._clear_chat_history)
@@ -1186,40 +1189,71 @@ class AiAgentPage(BasePage):
         elif action_key == "alert":
             show_toast(self, f"已为 {symbol} 标记预警提醒", self.context.theme.tokens, level="info")
 
+    def _sync_pending_attachments(self, items: list[Any]) -> None:
+        """同步历史回填恢复的待发送附件队列。"""
+        self._pending_chat_attachments = [dict(a) for a in items if isinstance(a, dict)]
+
+    def _remove_pending_attachment(self, attachment_id: str) -> None:
+        """从待发送附件队列中移除指定附件。"""
+        self._pending_chat_attachments = [
+            a for a in self._pending_chat_attachments if a.get("attachment_id") != attachment_id
+        ]
+
     def _upload_chat_attachment(self, file_path: str) -> None:
-        """上传文档附件并关联到当前会话。"""
+        """上传文档或图片附件并加入待发送队列。"""
         if not self._active_chat_session_id or self._chat_client is None:
             return
+        local_path = Path(file_path)
+        is_temp_paste = local_path.name.startswith("astra_paste_") and local_path.suffix == ".png"
         try:
             att = self._chat_client.upload_attachment(self._active_chat_session_id, file_path)
             att_id = str(att.get("attachment_id") or "")
+            fname = str(att.get("filename") or local_path.name)
+            fext = str(att.get("file_ext") or local_path.suffix.lstrip(".")).lower()
             if att_id:
-                self._pending_chat_attachments.append(att_id)
-            detail = self._chat_client.get_session(self._active_chat_session_id)
-            atts = [
-                {"filename": str(a.get("filename") or "")}
-                for a in (detail.get("attachments") or [])
-                if isinstance(a, dict)
-            ]
-            self.chat_view.input_bar.set_attachments(atts)
+                self._pending_chat_attachments.append(
+                    {"attachment_id": att_id, "filename": fname, "file_ext": fext}
+                )
+            self.chat_view.input_bar.set_attachments(list(self._pending_chat_attachments))
+            is_img = fext in {"png", "jpg", "jpeg", "webp"}
+            tip = "已附加图片" if is_img else "已上传并解析"
             show_toast(
                 self,
-                f"已上传并解析：{att.get('filename')}",
+                f"{tip}：{fname}",
                 self.context.theme.tokens,
                 level="success",
             )
         except Exception as exc:
             show_toast(self, f"附件上传失败：{exc}", self.context.theme.tokens, level="error")
+        finally:
+            if is_temp_paste:
+                with contextlib.suppress(OSError):
+                    local_path.unlink()
 
     def _send_chat_message(self, text: str) -> None:
-        """发送消息并进入流式生成状态。"""
+        """发送消息并携带待发送附件与激活 Skill，随后清空输入区附件队列。"""
         if not self._active_chat_session_id or self._chat_client is None:
             return
+        pending_atts = list(self._pending_chat_attachments)
+        att_ids = [a["attachment_id"] for a in pending_atts if a.get("attachment_id")]
+        att_cards = [
+            {
+                "type": "attachment",
+                "attachment_id": a.get("attachment_id", ""),
+                "filename": a.get("filename", ""),
+                "file_ext": a.get("file_ext", ""),
+            }
+            for a in pending_atts
+        ]
+        skill_cards = self.chat_view.active_skill_cards()
+        self._pending_chat_attachments.clear()
+        self.chat_view.input_bar.set_attachments([])
+        self.chat_view.set_active_skills([])
         self.chat_view.append_message(
             {
                 "role": "user",
                 "content": text,
-                "cards": self.chat_view.active_skill_cards(),
+                "cards": [*skill_cards, *att_cards],
             }
         )
         self.chat_view.begin_streaming()
@@ -1228,11 +1262,10 @@ class AiAgentPage(BasePage):
             res = self._chat_client.send_message(
                 self._active_chat_session_id,
                 text,
-                attachment_ids=list(self._pending_chat_attachments),
+                attachment_ids=att_ids,
                 model_id=selected_model,
             )
             self._active_chat_run_id = str(res.get("run_id") or "")
-            self._pending_chat_attachments.clear()
         except Exception as exc:
             self.chat_view.handle_stream_event({"type": "error", "error": str(exc)})
 

@@ -159,20 +159,38 @@ class ChatView(QWidget):
             dict(m) for m in (detail.get("messages") or []) if isinstance(m, dict)
         ]
         self._streaming_bubble = None
-        user_history: list[str] = []
+        user_history: list[dict[str, Any]] = []
         for msg in self._messages_cache:
             self.append_message(msg, cache=False)
             if str(msg.get("role") or "") == "user":
                 user_text = str(msg.get("content") or "").strip()
-                if user_text:
-                    user_history.append(user_text)
+                cards = [c for c in (msg.get("cards") or []) if isinstance(c, dict)]
+                hist_skills = [
+                    str(c.get("skill_id") or c.get("name") or "").strip()
+                    for c in cards
+                    if str(c.get("type") or "") == "skill"
+                    and str(c.get("skill_id") or c.get("name") or "").strip()
+                ]
+                hist_atts = [
+                    {
+                        "attachment_id": str(c.get("attachment_id") or ""),
+                        "filename": str(c.get("filename") or ""),
+                        "file_ext": str(c.get("file_ext") or ""),
+                    }
+                    for c in cards
+                    if str(c.get("type") or "") == "attachment"
+                    and str(c.get("attachment_id") or "")
+                ]
+                if user_text or hist_skills or hist_atts:
+                    user_history.append(
+                        {
+                            "text": user_text,
+                            "active_skills": hist_skills,
+                            "attachments": hist_atts,
+                        }
+                    )
         self.input_bar.set_history(user_history)
-        atts = [
-            {"filename": str(a.get("filename") or "")}
-            for a in (detail.get("attachments") or [])
-            if isinstance(a, dict)
-        ]
-        self.input_bar.set_attachments(atts)
+        self.input_bar.set_attachments([])
         self.input_bar.set_generating(False)
         self._stick_to_bottom = True
         self._scroll_to_bottom()

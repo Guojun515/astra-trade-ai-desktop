@@ -7,8 +7,24 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
-SUPPORTED_EXTENSIONS = frozenset({".md", ".txt", ".csv", ".json", ".xlsx", ".docx", ".pdf"})
+IMAGE_EXTENSIONS = frozenset({".png", ".jpg", ".jpeg", ".webp"})
+IMAGE_MIME_TYPES: dict[str, str] = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+}
+DOC_EXTENSIONS = frozenset({".md", ".txt", ".csv", ".json", ".xlsx", ".docx", ".pdf"})
+SUPPORTED_EXTENSIONS = DOC_EXTENSIONS | IMAGE_EXTENSIONS
 MAX_FILE_BYTES = 20 * 1024 * 1024
+
+
+def is_image_ext(ext: str) -> bool:
+    """判断扩展名（带或不带点）是否为受支持的图片格式。"""
+    norm = ext.strip().lower()
+    if norm and not norm.startswith("."):
+        norm = f".{norm}"
+    return norm in IMAGE_EXTENSIONS
 
 
 class DocumentParseError(ValueError):

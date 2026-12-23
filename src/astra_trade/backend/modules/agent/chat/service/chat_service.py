@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import json
 import shutil
@@ -15,9 +16,12 @@ import structlog
 
 from astra_trade.backend.infra.db import get_sessionmaker
 from astra_trade.backend.modules.agent.chat.common.docs import (
+    IMAGE_EXTENSIONS,
+    IMAGE_MIME_TYPES,
     MAX_FILE_BYTES,
     SUPPORTED_EXTENSIONS,
     DocumentParseError,
+    is_image_ext,
     parse_document,
 )
 from astra_trade.backend.modules.agent.chat.common.skills import (
@@ -496,6 +500,23 @@ class ChatRuntime:
         await self.run_in_pool(storage_path.write_bytes, content)
         sha256 = hashlib.sha256(content).hexdigest()
 
+        if ext in IMAGE_EXTENSIONS:
+            resolved_mime = mime_type or IMAGE_MIME_TYPES.get(ext, "image/png")
+            saved = await self._repo.save_attachment(
+                attachment_id=att_id,
+                session_id=session_id,
+                filename=safe_name,
+                mime_type=resolved_mime,
+                file_ext=ext.lstrip("."),
+                size_bytes=len(content),
+                sha256=sha256,
+                storage_path=str(storage_path),
+                parse_status="ready",
+                chunk_count=0,
+                char_count=0,
+            )
+            return _attachment_to_dict(saved)
+
         await self._repo.save_attachment(
             attachment_id=att_id,
             session_id=session_id,
@@ -709,6 +730,84 @@ class ChatRuntime:
             logger.debug("chat.skills_resolve_cards_failed")
         return [{"type": "skill", "skill_id": key, "name": name_map.get(key, key)} for key in raw]
 
+    async def _attach_multimodal_images(
+        self,
+        llm_messages: list[dict[str, Any]],
+        history: list[ChatMessageRecord],
+        attachments: list[ChatAttachmentRecord],
+        *,
+        supports_vision: bool,
+    ) -> str:
+        """为本轮用户消息内引用的图片附件附加 OpenAI ``image_url`` 多模态内容。"""
+        if not history or not attachments or not llm_messages:
+            return ""
+        last_user = next((m for m in reversed(history) if m.role == "user"), None)
+        if last_user is None or not last_user.attachments:
+            return ""
+        att_by_id = {att.attachment_id: att for att in attachments}
+        image_atts: list[ChatAttachmentRecord] = []
+        for ref in last_user.attachments:
+            aid = str(ref.get("attachment_id") or "") if isinstance(ref, Mapping) else ""
+            att = att_by_id.get(aid)
+            if att is not None and is_image_ext(att.file_ext):
+                image_atts.append(att)
+        if not image_atts:
+            return ""
+        if not supports_vision:
+            names = "、".join(att.filename for att in image_atts)
+            return (
+                f"注意：用户本轮附加了图片（{names}），但当前模型未开启「图片视觉」能力。"
+                "请如实告知用户无法直接查看图片内容，并建议在「模型配置」中开启图片视觉或切换支持视觉的模型。"
+            )
+        parts: list[dict[str, Any]] = []
+        for att in image_atts:
+            path = Path(att.storage_path)
+            if not path.is_file():
+                continue
+            try:
+                raw = await self.run_in_pool(path.read_bytes)
+            except OSError:
+                continue
+            mime = att.mime_type or IMAGE_MIME_TYPES.get(f".{att.file_ext.lower()}", "image/png")
+            b64 = base64.b64encode(raw).decode("ascii")
+            parts.append({"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}})
+        if not parts:
+            return ""
+        target = next((m for m in reversed(llm_messages) if m.get("role") == "user"), None)
+        if target is None:
+            return ""
+        base_text = str(target.get("content") or "")
+        target["content"] = [{"type": "text", "text": base_text}, *parts]
+        return ""
+
+    async def _resolve_attachment_cards(
+        self, session_id: str, attachment_ids: list[str] | None
+    ) -> list[dict[str, str]]:
+        """将本次发送附带的附件解析为随用户消息落库的展示标签。"""
+        ids = [str(aid).strip() for aid in (attachment_ids or []) if str(aid).strip()]
+        if not ids:
+            return []
+        try:
+            all_atts = await self._repo.list_attachments(session_id)
+        except Exception:
+            logger.debug("chat.attachments_resolve_cards_failed")
+            return []
+        by_id = {att.attachment_id: att for att in all_atts}
+        cards: list[dict[str, str]] = []
+        for aid in ids:
+            att = by_id.get(aid)
+            if att is None:
+                continue
+            cards.append(
+                {
+                    "type": "attachment",
+                    "attachment_id": att.attachment_id,
+                    "filename": att.filename,
+                    "file_ext": att.file_ext,
+                }
+            )
+        return cards
+
     # ---------- 消息发送与取消 ----------
 
     async def start_message_run(
@@ -727,18 +826,24 @@ class ChatRuntime:
         if sess is None:
             raise KeyError(f"会话不存在: {session_id}")
 
-        skill_cards = await self._resolve_active_skill_cards(sess.active_skills)
+        turn_active_skills = tuple(sess.active_skills)
+        skill_cards = await self._resolve_active_skill_cards(turn_active_skills)
+        att_cards = await self._resolve_attachment_cards(session_id, attachment_ids)
         user_msg = await self._repo.append_message(
             session_id=session_id,
             role="user",
             content=text,
             attachments=[{"attachment_id": aid} for aid in (attachment_ids or [])],
-            cards=skill_cards,
+            cards=[*skill_cards, *att_cards],
             status="done",
         )
-        if sess.title == "新对话":
-            auto_title = text.replace("\n", " ")[:28]
-            await self._repo.update_session(session_id, title=auto_title)
+        new_title = text.replace("\n", " ")[:28] if sess.title == "新对话" else None
+        if new_title is not None or turn_active_skills:
+            await self._repo.update_session(
+                session_id,
+                title=new_title,
+                active_skills=[] if turn_active_skills else None,
+            )
 
         run_id = new_id("run")
         cancel_event = asyncio.Event()
@@ -748,6 +853,7 @@ class ChatRuntime:
                 session_id=session_id,
                 run_id=run_id,
                 preferred_model_id=model_id or sess.model_id,
+                active_skills=turn_active_skills,
                 cancel_event=cancel_event,
             ),
             name=f"astra-chat-{run_id}",
@@ -779,6 +885,7 @@ class ChatRuntime:
         session_id: str,
         run_id: str,
         preferred_model_id: str,
+        active_skills: tuple[str, ...] = (),
         cancel_event: asyncio.Event,
     ) -> None:
         started_ms = utc_now_ms()
@@ -793,7 +900,7 @@ class ChatRuntime:
                 summary = compact_history_locally(summary, history)
                 await self._repo.update_session(session_id, summary=summary)
             attachments = await self._repo.list_attachments(session_id)
-            skills_prompt = await self._compose_active_skills_prompt(sess.active_skills)
+            skills_prompt = await self._compose_active_skills_prompt(active_skills)
             system_prompt = build_system_prompt(
                 self._compose_base_prompt() + skills_prompt,
                 account_label=sess.account_label,
@@ -807,6 +914,14 @@ class ChatRuntime:
                 history,
                 max_history_tokens=max_hist,
             )
+            vision_note = await self._attach_multimodal_images(
+                llm_messages,
+                history,
+                attachments,
+                supports_vision=bool(model_cfg.supports_vision),
+            )
+            if vision_note:
+                llm_messages[0]["content"] = f"{llm_messages[0]['content']}\n\n{vision_note}"
             tool_service = self._build_tool_service(session_id)
 
             async def _on_event(ev: dict[str, Any]) -> None:

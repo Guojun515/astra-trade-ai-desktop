@@ -114,14 +114,28 @@ class MessageBubble(QWidget):
                 for c in self._cards
                 if isinstance(c, dict) and str(c.get("type") or "") == "skill"
             ]
+            att_cards = [
+                c
+                for c in self._cards
+                if isinstance(c, dict) and str(c.get("type") or "") == "attachment"
+            ]
             self.meta_label = QLabel(ts_text, self)
             self.meta_label.setObjectName("ChatMetaLabel")
             self.meta_label.setAlignment(Qt.AlignmentFlag.AlignRight)
-            if skill_cards:
+            if skill_cards or att_cards:
                 sub_row = QHBoxLayout()
                 sub_row.setContentsMargins(0, 0, 0, 0)
                 sub_row.setSpacing(6)
                 sub_row.addStretch(1)
+                for card in att_cards:
+                    fname = str(card.get("filename") or "").strip()
+                    if not fname:
+                        continue
+                    ext = str(card.get("file_ext") or "").strip().lower().lstrip(".")
+                    icon = "🖼️" if ext in {"png", "jpg", "jpeg", "webp"} else "📎"
+                    pill = QLabel(f"{icon} {fname}", self)
+                    pill.setObjectName("MetaPill")
+                    sub_row.addWidget(pill, 0, Qt.AlignmentFlag.AlignVCenter)
                 for card in skill_cards:
                     sname = str(card.get("name") or card.get("skill_id") or "").strip()
                     if not sname:
@@ -473,9 +487,11 @@ class MessageBubble(QWidget):
             self._render_body_and_cards(markdown=(self._status != "streaming"))
 
     def set_error(self, error: str) -> None:
-        """显示错误文本。"""
+        """显示错误文本，并在无正文时隐藏「思考中…」占位文案。"""
         self.error_label.setText(error)
         self.error_label.setVisible(bool(error))
+        if error and not self._is_user and not self._content_text:
+            self.body_label.hide()
 
     def update_meta(
         self,

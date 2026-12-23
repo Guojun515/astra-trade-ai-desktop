@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import re
+import tempfile
+import uuid
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QMimeData, Qt, Signal
 from PySide6.QtGui import (
     QDragEnterEvent,
     QDropEvent,
     QFocusEvent,
+    QImage,
     QInputMethodEvent,
     QKeyEvent,
     QTextCursor,
@@ -36,6 +39,16 @@ from astra_trade.desktop.components.common.combo import ComboBox
 
 _SLASH_SKILL_RE = re.compile(r"(?:^|\s)(/([^\s/]*))$")
 _MAX_INPUT_HISTORY = 100
+_IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp"})
+_ALLOWED_DROP_EXTS = _IMAGE_EXTS | {
+    ".md",
+    ".txt",
+    ".csv",
+    ".json",
+    ".xlsx",
+    ".docx",
+    ".pdf",
+}
 
 _MODE_HINTS: dict[str, tuple[str, str]] = {
     "read_only": ("仅允许查询与分析", "neutral"),
@@ -50,16 +63,22 @@ class _PromptEdit(QPlainTextEdit):
     submit_requested = Signal()
     cancel_requested = Signal()
     file_dropped = Signal(str)
+    history_applied = Signal(object)
 
-    _PLACEHOLDER = "向 AI 助手提问... (/ 指定 Skill, ↑↓ 历史, Enter 发送, Shift+Enter 换行)"
+    _PLACEHOLDER = "向 AI 助手提问... (/ 指定 Skill, ↑↓ 历史, Ctrl+V 粘贴图片, Enter 发送)"
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._has_preedit = False
-        self._history: list[str] = []
+        self._history: list[dict[str, Any]] = []
         self._history_index: int = -1
-        self._history_draft: str = ""
+        self._history_draft: dict[str, Any] = {
+            "text": "",
+            "active_skills": [],
+            "attachments": [],
+        }
         self._navigating_history = False
+        self._draft_provider: Callable[[], dict[str, Any]] | None = None
         self._popup_key_handler: Callable[[QKeyEvent], bool] | None = None
         self._blur_handler: Callable[[], None] | None = None
         self.setObjectName("ChatComposerEdit")
@@ -77,38 +96,73 @@ class _PromptEdit(QPlainTextEdit):
         if not self._navigating_history:
             self._history_index = -1
 
-    def set_history(self, items: list[str]) -> None:
-        """重置当前会话的历史输入列表（最新在末尾）。"""
-        cleaned: list[str] = []
-        for raw in items:
-            text = str(raw or "").strip()
+    @staticmethod
+    def _normalize_entry(raw: str | dict[str, Any]) -> dict[str, Any] | None:
+        if isinstance(raw, str):
+            text = raw.strip()
             if not text:
+                return None
+            return {"text": text, "active_skills": [], "attachments": []}
+        text = str(raw.get("text") or "").strip()
+        skills = [str(s).strip() for s in (raw.get("active_skills") or []) if str(s).strip()]
+        atts = [dict(a) for a in (raw.get("attachments") or []) if isinstance(a, dict)]
+        if not text and not skills and not atts:
+            return None
+        return {"text": text, "active_skills": skills, "attachments": atts}
+
+    @staticmethod
+    def _entry_key(entry: dict[str, Any]) -> tuple[str, tuple[str, ...], tuple[str, ...]]:
+        return (
+            str(entry.get("text") or ""),
+            tuple(str(s) for s in (entry.get("active_skills") or [])),
+            tuple(str(a.get("attachment_id") or "") for a in (entry.get("attachments") or [])),
+        )
+
+    def set_history(self, items: list[Any]) -> None:
+        """重置当前会话的历史输入列表（含 text、Skill 与附件快照，最新在末尾）。"""
+        cleaned: list[dict[str, Any]] = []
+        for raw in items:
+            entry = self._normalize_entry(raw)
+            if entry is None:
                 continue
-            if not cleaned or cleaned[-1] != text:
-                cleaned.append(text)
+            if not cleaned or self._entry_key(cleaned[-1]) != self._entry_key(entry):
+                cleaned.append(entry)
         self._history = cleaned[-_MAX_INPUT_HISTORY:]
         self._history_index = -1
-        self._history_draft = ""
+        self._history_draft = {"text": "", "active_skills": [], "attachments": []}
 
-    def record_history(self, text: str) -> None:
-        """记录一条刚发送的用户输入。"""
-        val = text.strip()
-        if not val:
+    def record_history(
+        self,
+        text: str,
+        *,
+        active_skills: list[str] | None = None,
+        attachments: list[dict[str, str]] | None = None,
+    ) -> None:
+        """记录一条刚发送的用户输入（含当时的 Skill 与附件快照）。"""
+        entry = self._normalize_entry(
+            {
+                "text": text,
+                "active_skills": list(active_skills or []),
+                "attachments": [dict(a) for a in (attachments or [])],
+            }
+        )
+        if entry is None:
             return
-        if not self._history or self._history[-1] != val:
-            self._history.append(val)
+        if not self._history or self._entry_key(self._history[-1]) != self._entry_key(entry):
+            self._history.append(entry)
             if len(self._history) > _MAX_INPUT_HISTORY:
                 self._history = self._history[-_MAX_INPUT_HISTORY:]
         self._history_index = -1
-        self._history_draft = ""
+        self._history_draft = {"text": "", "active_skills": [], "attachments": []}
 
-    def _replace_with_history(self, text: str) -> None:
+    def _replace_with_history(self, entry: dict[str, Any]) -> None:
         self._navigating_history = True
         try:
-            self.setPlainText(text)
+            self.setPlainText(str(entry.get("text") or ""))
             cursor = self.textCursor()
             cursor.movePosition(QTextCursor.MoveOperation.End)
             self.setTextCursor(cursor)
+            self.history_applied.emit(entry)
         finally:
             self._navigating_history = False
 
@@ -152,7 +206,15 @@ class _PromptEdit(QPlainTextEdit):
             cursor = self.textCursor()
             if not self.toPlainText() or cursor.blockNumber() == 0:
                 if self._history_index == -1:
-                    self._history_draft = self.toPlainText()
+                    self._history_draft = (
+                        self._draft_provider()
+                        if self._draft_provider is not None
+                        else {
+                            "text": self.toPlainText(),
+                            "active_skills": [],
+                            "attachments": [],
+                        }
+                    )
                     self._history_index = len(self._history) - 1
                 elif self._history_index > 0:
                     self._history_index -= 1
@@ -188,6 +250,36 @@ class _PromptEdit(QPlainTextEdit):
             return
         super().keyPressEvent(event)
 
+    def canInsertFromMimeData(self, source: QMimeData) -> bool:
+        if source.hasImage():
+            return True
+        if source.hasUrls():
+            for url in source.urls():
+                local = url.toLocalFile()
+                if local and Path(local).suffix.lower() in _ALLOWED_DROP_EXTS:
+                    return True
+        return super().canInsertFromMimeData(source)
+
+    def insertFromMimeData(self, source: QMimeData) -> None:
+        """支持 Ctrl+V 粘贴剪贴板图片或本地文件，保存为临时 PNG 后触发附件上传。"""
+        if source.hasImage():
+            img = source.imageData()
+            if isinstance(img, QImage) and not img.isNull():
+                tmp_path = Path(tempfile.gettempdir()) / f"astra_paste_{uuid.uuid4().hex[:10]}.png"
+                if img.save(str(tmp_path), "PNG"):
+                    self.file_dropped.emit(str(tmp_path))
+                    return
+        if source.hasUrls():
+            handled = False
+            for url in source.urls():
+                local = url.toLocalFile()
+                if local and Path(local).suffix.lower() in _ALLOWED_DROP_EXTS:
+                    self.file_dropped.emit(local)
+                    handled = True
+            if handled:
+                return
+        super().insertFromMimeData(source)
+
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:
         mime = event.mimeData()
         if mime is not None and mime.hasUrls():
@@ -213,6 +305,8 @@ class ChatInput(QFrame):
     send_requested = Signal(str)
     stop_requested = Signal()
     upload_requested = Signal(str)
+    attachment_removed = Signal(str)
+    attachments_changed = Signal(list)
     permission_mode_changed = Signal(str)
     model_changed = Signal(str)
     active_skills_changed = Signal(list)
@@ -306,6 +400,8 @@ class ChatInput(QFrame):
         self.editor.cursorPositionChanged.connect(self._update_slash_popup)
         self.editor._popup_key_handler = self._handle_slash_popup_key
         self.editor._blur_handler = self._hide_slash_popup
+        self.editor._draft_provider = self._snapshot_composer_state
+        self.editor.history_applied.connect(self._restore_composer_state)
         layout.addWidget(self.editor)
 
         # / 指定 Skill 浮动自动补全列表（不抢占输入框焦点）
@@ -490,7 +586,9 @@ class ChatInput(QFrame):
         while self._att_flow.count():
             item = self._att_flow.takeAt(0)
             if item and item.widget() is not None:
-                item.widget().deleteLater()
+                w = item.widget()
+                w.setParent(None)
+                w.deleteLater()
         name_map: dict[str, str] = {}
         for s in self._available_skills:
             sid = str(s.get("skill_id") or "")
@@ -500,14 +598,55 @@ class ChatInput(QFrame):
             if sname:
                 name_map[sname] = sname
         for sid in self._active_skills:
-            lbl = QLabel(f"⚡ {name_map.get(sid, sid)}", self._att_host)
-            lbl.setObjectName("MetaPill")
-            self._att_flow.addWidget(lbl)
-        for att in self._attachments:
-            lbl = QLabel(f"📎 {att.get('filename') or '附件'}", self._att_host)
-            lbl.setObjectName("MetaPill")
-            self._att_flow.addWidget(lbl)
+            sname = name_map.get(sid, sid)
+            pill = QFrame(self._att_host)
+            pill.setObjectName("ComposerSkillPill")
+            p_layout = QHBoxLayout(pill)
+            p_layout.setContentsMargins(8, 2, 4, 2)
+            p_layout.setSpacing(4)
+            lbl = QLabel(f"⚡ {sname}", pill)
+            lbl.setObjectName("ComposerSkillPillText")
+            rm_btn = QPushButton("×", pill)
+            rm_btn.setObjectName("ComposerPillClose")
+            rm_btn.setFixedSize(16, 16)
+            rm_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            rm_btn.setToolTip(f"移除 Skill：{sname}")
+            rm_btn.clicked.connect(
+                lambda _c=False, target=sid, alt=sname: self._toggle_skill(target, alt, False)
+            )
+            p_layout.addWidget(lbl)
+            p_layout.addWidget(rm_btn)
+            self._att_flow.addWidget(pill)
+        for idx, att in enumerate(self._attachments):
+            fname = str(att.get("filename") or "附件")
+            att_id = str(att.get("attachment_id") or "")
+            icon = "🖼️" if Path(fname).suffix.lower() in _IMAGE_EXTS else "📎"
+            pill = QFrame(self._att_host)
+            pill.setObjectName("ComposerSkillPill")
+            p_layout = QHBoxLayout(pill)
+            p_layout.setContentsMargins(8, 2, 4, 2)
+            p_layout.setSpacing(4)
+            lbl = QLabel(f"{icon} {fname}", pill)
+            lbl.setObjectName("ComposerSkillPillText")
+            rm_btn = QPushButton("×", pill)
+            rm_btn.setObjectName("ComposerPillClose")
+            rm_btn.setFixedSize(16, 16)
+            rm_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            rm_btn.setToolTip(f"移除附件：{fname}")
+            rm_btn.clicked.connect(
+                lambda _c=False, i=idx, aid=att_id: self._remove_attachment(i, aid)
+            )
+            p_layout.addWidget(lbl)
+            p_layout.addWidget(rm_btn)
+            self._att_flow.addWidget(pill)
         self._att_host.setVisible(bool(self._attachments or self._active_skills))
+
+    def _remove_attachment(self, index: int, attachment_id: str) -> None:
+        if 0 <= index < len(self._attachments):
+            self._attachments.pop(index)
+        self._rebuild_pill_bar()
+        if attachment_id:
+            self.attachment_removed.emit(attachment_id)
 
     def _open_skill_menu(self) -> None:
         menu = QMenu(self)
@@ -573,9 +712,32 @@ class ChatInput(QFrame):
         self._selected_model_id = model_id
         self.model_changed.emit(model_id)
 
-    def set_history(self, items: list[str]) -> None:
-        """同步当前会话的用户历史输入列表（供 ↑/↓ 回填）。"""
+    def set_history(self, items: list[Any]) -> None:
+        """同步当前会话的用户历史输入列表（供 ↑/↓ 连同 Skill 与附件一并回填）。"""
         self.editor.set_history(items)
+
+    def _snapshot_composer_state(self) -> dict[str, Any]:
+        return {
+            "text": self.editor.toPlainText(),
+            "active_skills": list(self._active_skills),
+            "attachments": [dict(a) for a in self._attachments],
+        }
+
+    def _restore_composer_state(self, entry: object) -> None:
+        if not isinstance(entry, dict):
+            return
+        raw_skills = entry.get("active_skills") or []
+        skills = [str(s).strip() for s in raw_skills if str(s).strip()]
+        raw_atts = entry.get("attachments") or []
+        atts = [dict(a) for a in raw_atts if isinstance(a, dict)]
+        skills_changed = skills != self._active_skills
+        self._active_skills = skills
+        self._attachments = atts
+        self._sync_extension_buttons()
+        self._rebuild_pill_bar()
+        self.attachments_changed.emit([dict(a) for a in self._attachments])
+        if skills_changed:
+            self.active_skills_changed.emit(list(self._active_skills))
 
     def _hide_slash_popup(self) -> None:
         self._slash_span = None
@@ -681,7 +843,11 @@ class ChatInput(QFrame):
         text = self.editor.toPlainText().strip()
         if not text:
             return
-        self.editor.record_history(text)
+        self.editor.record_history(
+            text,
+            active_skills=self._active_skills,
+            attachments=self._attachments,
+        )
         self.editor.clear()
         self.send_requested.emit(text)
 
@@ -692,9 +858,12 @@ class ChatInput(QFrame):
     def _pick_file(self) -> None:
         file_path, _ = QFileDialog.getOpenFileName(
             self,
-            "选择要上传的文档",
+            "选择文档或图片附件",
             "",
-            "文档 (*.md *.txt *.csv *.json *.xlsx *.docx *.pdf)",
+            "支持的文件 (*.md *.txt *.csv *.json *.xlsx *.docx *.pdf *.png *.jpg *.jpeg *.webp);;"
+            "图片 (*.png *.jpg *.jpeg *.webp);;"
+            "文档 (*.md *.txt *.csv *.json *.xlsx *.docx *.pdf);;"
+            "所有文件 (*.*)",
         )
         if file_path and Path(file_path).exists():
             self.upload_requested.emit(file_path)

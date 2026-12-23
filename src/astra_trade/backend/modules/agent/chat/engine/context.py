@@ -38,13 +38,28 @@ def build_system_prompt(
     if summary.strip():
         parts.append(f"此前对话摘要：\n{summary.strip()}")
     if attachments:
-        lines = ["当前会话已上传附件（如需查阅请调用 read_document / search_document）："]
+        doc_lines: list[str] = []
+        img_lines: list[str] = []
         for att in attachments:
-            lines.append(
-                f"- {att.filename}（attachment_id={att.attachment_id}，类型={att.file_ext}，"
-                f"状态={att.parse_status}，分块={att.chunk_count}）"
+            if att.file_ext.lower() in {"png", "jpg", "jpeg", "webp"}:
+                img_lines.append(
+                    f"- {att.filename}（attachment_id={att.attachment_id}，图片={att.file_ext}）"
+                )
+            else:
+                doc_lines.append(
+                    f"- {att.filename}（attachment_id={att.attachment_id}，类型={att.file_ext}，"
+                    f"状态={att.parse_status}，分块={att.chunk_count}）"
+                )
+        if doc_lines:
+            parts.append(
+                "当前会话已上传文档（如需查阅请调用 read_document / search_document）：\n"
+                + "\n".join(doc_lines)
             )
-        parts.append("\n".join(lines))
+        if img_lines:
+            parts.append(
+                "当前会话已上传图片附件（支持视觉的模型将直接收到图片内容）：\n"
+                + "\n".join(img_lines)
+            )
     return "\n\n".join(p for p in parts if p)
 
 

@@ -8,7 +8,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QInputMethodEvent
-from PySide6.QtWidgets import QApplication, QLabel
+from PySide6.QtWidgets import QApplication, QLabel, QPushButton
 
 from astra_trade.desktop.components.chat import (
     ActionCard,
@@ -438,16 +438,25 @@ def test_markdown_renderer_outputs_styled_qt_richtext() -> None:
 
 
 def test_user_bubble_displays_explicit_skill_pills() -> None:
-    """用户消息显式指定 Skill 时，应在发送消息气泡下方展示对应标签。"""
+    """用户消息显式指定 Skill 或附带附件时，应在发送消息气泡下方展示对应标签。"""
     _ensure_app()
     bubble = MessageBubble(
         role="user",
-        content="你好",
-        cards=[{"type": "skill", "skill_id": "sk_demo", "name": "test-fixed-reply"}],
+        content="提取文字",
+        cards=[
+            {"type": "skill", "skill_id": "sk_demo", "name": "test-fixed-reply"},
+            {
+                "type": "attachment",
+                "attachment_id": "ca_1",
+                "filename": "shot.png",
+                "file_ext": "png",
+            },
+        ],
         created_at_ms=1766467800000,
     )
     texts = [lbl.text() for lbl in bubble.findChildren(QLabel)]
     assert "⚡ test-fixed-reply" in texts
+    assert "🖼️ shot.png" in texts
 
 
 def test_chat_input_history_recall_and_slash_skill_picker() -> None:
@@ -480,25 +489,45 @@ def test_chat_input_history_recall_and_slash_skill_picker() -> None:
             "messages": [
                 {"role": "user", "content": "第一条提问"},
                 {"role": "assistant", "content": "答复一"},
-                {"role": "user", "content": "第二条提问"},
+                {
+                    "role": "user",
+                    "content": "第二条提问",
+                    "cards": [
+                        {"type": "skill", "skill_id": "sk_btc", "name": "btc-report"},
+                        {
+                            "type": "attachment",
+                            "attachment_id": "ca_9",
+                            "filename": "data.xlsx",
+                            "file_ext": "xlsx",
+                        },
+                    ],
+                },
             ],
         }
     )
     ed = view.input_bar.editor
     ed.setPlainText("草稿")
-    # 光标在首行，↑ 回填最近一条，再 ↑ 回填更早一条
+    # 光标在首行，↑ 回填最近一条（连同当时的 Skill 和附件），再 ↑ 回填更早一条
     cursor = ed.textCursor()
     cursor.setPosition(0)
     ed.setTextCursor(cursor)
     QTest.keyClick(ed, Qt.Key.Key_Up)
     assert ed.toPlainText() == "第二条提问"
+    assert view.input_bar.active_skills() == ["sk_btc"]
+    assert [a["attachment_id"] for a in view.input_bar._attachments] == ["ca_9"]
     QTest.keyClick(ed, Qt.Key.Key_Up)
     assert ed.toPlainText() == "第一条提问"
-    # ↓ 前进并恢复草稿
+    assert view.input_bar.active_skills() == []
+    assert view.input_bar._attachments == []
+    # ↓ 前进并恢复草稿（草稿本身无 Skill/附件）
     QTest.keyClick(ed, Qt.Key.Key_Down)
     assert ed.toPlainText() == "第二条提问"
+    assert view.input_bar.active_skills() == ["sk_btc"]
+    assert [a["attachment_id"] for a in view.input_bar._attachments] == ["ca_9"]
     QTest.keyClick(ed, Qt.Key.Key_Down)
     assert ed.toPlainText() == "草稿"
+    assert view.input_bar.active_skills() == []
+    assert view.input_bar._attachments == []
 
     # 输入 /test 触发补全弹窗，Enter 激活 Skill 并清除 /test
     ed.setPlainText("/test")
@@ -511,3 +540,42 @@ def test_chat_input_history_recall_and_slash_skill_picker() -> None:
     assert view.input_bar._skill_popup.isHidden() is True
     assert ed.toPlainText() == ""
     assert view.input_bar.active_skills() == ["sk_test"]
+    # 点击 pill 上的 × 按钮可直接移除引用的 Skill
+    close_btns = [
+        b
+        for b in view.input_bar._att_host.findChildren(QPushButton)
+        if b.objectName() == "ComposerPillClose"
+    ]
+    assert len(close_btns) == 1
+    close_btns[0].click()
+    assert view.input_bar.active_skills() == []
+
+
+def test_chat_input_paste_image_emits_temp_png() -> None:
+    """Ctrl+V 粘贴剪贴板图片时应保存为临时 PNG 并触发附件上传信号。"""
+    from pathlib import Path
+
+    from PySide6.QtCore import QMimeData
+    from PySide6.QtGui import QColor, QImage
+
+    _ensure_app()
+    view = ChatView()
+    uploaded: list[str] = []
+    view.upload_requested.connect(uploaded.append)
+
+    img = QImage(16, 16, QImage.Format.Format_ARGB32)
+    img.fill(QColor("#2563EB"))
+    mime = QMimeData()
+    mime.setImageData(img)
+
+    assert view.input_bar.editor.canInsertFromMimeData(mime) is True
+    view.input_bar.editor.insertFromMimeData(mime)
+    assert len(uploaded) == 1
+    p = Path(uploaded[0])
+    try:
+        assert p.exists()
+        assert p.suffix == ".png"
+        assert p.name.startswith("astra_paste_")
+    finally:
+        if p.exists():
+            p.unlink()

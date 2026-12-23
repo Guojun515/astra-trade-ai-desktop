@@ -1644,6 +1644,30 @@ QListWidget#ChatSkillPopup::item:hover {{
     background-color: {tokens.accent_soft};
     color: {tokens.accent};
 }}
+QFrame#ComposerSkillPill {{
+    background-color: {tokens.surface_alt};
+    border: 1px solid {tokens.border};
+    border-radius: 10px;
+}}
+QLabel#ComposerSkillPillText {{
+    color: {tokens.text};
+    font-size: 11.5px;
+    background: transparent;
+}}
+QPushButton#ComposerPillClose {{
+    background: transparent;
+    border: none;
+    border-radius: 8px;
+    color: {tokens.muted};
+    font-size: 13px;
+    font-weight: 600;
+    padding: 0px;
+    min-height: 0px;
+}}
+QPushButton#ComposerPillClose:hover {{
+    background-color: {tokens.danger_soft};
+    color: {tokens.danger};
+}}
 QPushButton#ComposerToolBtn {{
     background-color: {tokens.surface_alt};
     color: {tokens.text};
