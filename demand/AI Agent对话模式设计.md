@@ -735,7 +735,7 @@ LangGraph checkpointer 复用主库文件，但 checkpoint 表由 `langgraph-che
 | GET/PUT | `/api/chat/settings` | 对话设置（默认权限档位、每会话工具调用与 L3 频率上限、每日 Token 预算、附件/导出保留天数、隐私/金额脱敏开关） |
 | GET/POST/PUT/DELETE | `/api/agent/prompts*` | 提示词与快捷指令管理（查看 / 编辑 / 恢复默认） |
 | GET | `/api/settings/registry` | 参数注册表（UI 也可以复用，实现「参数说明」悬浮提示） |
-| GET/POST | `/api/config-changes`、`/api/config-changes/{id}/revert` | 变更日志与回滚 |
+| GET/POST | `/api/config-changes`、`/api/config-changes/{change_id}/rollback` | 变更日志与回滚 |
 
 ### 13.2 进程内协作（取代跨进程透传）
 
