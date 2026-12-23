@@ -107,3 +107,51 @@ async def test_readonly_graph_filters_write_tools_and_blocks_write_calls(tmp_pat
     assert result["completion_tokens"] == 15
     assert any(e["type"] == "reasoning" for e in emitted)
     assert any(e["type"] == "tool_end" for e in emitted)
+
+
+@pytest.mark.asyncio
+async def test_readonly_graph_forces_summary_when_tool_cap_hit() -> None:
+    """达到工具调用上限且尚无正文时，强制触发无工具收尾总结，避免空白气泡。"""
+    reg = ToolRegistry()
+
+    async def _ticker(_: Mapping[str, Any]) -> dict[str, Any]:
+        return {"symbol": "BTC-USDT", "last": "68000"}
+
+    reg.register(ToolDefinition("get_ticker", "查询行情", _ticker, write=False))
+    tool_service = ToolService(reg)
+
+    client = _FakeChatClient(
+        [
+            [
+                ChatStreamEvent(
+                    type="tool_call",
+                    tool_call=ToolCallRequest(
+                        id="c1", name="get_ticker", arguments={"symbol": "BTC-USDT"}
+                    ),
+                ),
+                ChatStreamEvent(type="done", finish_reason="tool_calls"),
+            ],
+            [
+                ChatStreamEvent(
+                    type="tool_call",
+                    tool_call=ToolCallRequest(
+                        id="c2", name="get_ticker", arguments={"symbol": "ETH-USDT"}
+                    ),
+                ),
+                ChatStreamEvent(type="done", finish_reason="tool_calls"),
+            ],
+            [
+                ChatStreamEvent(type="delta", text="基于已获取行情，BTC 当前价格 68000。"),
+                ChatStreamEvent(type="usage", prompt_tokens=30, completion_tokens=12),
+                ChatStreamEvent(type="done", finish_reason="stop"),
+            ],
+        ]
+    )
+    graph = ReadonlyChatGraph(client=client, tool_service=tool_service, max_tool_calls=1)
+    result = await graph.run([{"role": "user", "content": "分析 BTC"}])
+
+    assert len(result["tool_calls"]) == 1
+    assert "68000" in result["content"]
+    assert client.seen_tools[-1] == []
+    assert result["prompt_tokens"] == 30
+    assert result["completion_tokens"] == 12

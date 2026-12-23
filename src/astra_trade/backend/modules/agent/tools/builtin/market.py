@@ -85,7 +85,10 @@ def build_market_tools(service: TradingAccountService) -> ToolRegistry:
             schema={
                 "type": "object",
                 "properties": {
-                    "symbol": {"type": "string"},
+                    "symbol": {
+                        "type": "string",
+                        "description": "交易对代码，如 BTC-USDT、ETH-USDT（请勿只传 BTC 或带 -SWAP 后缀）",
+                    },
                     "timeframe": {"type": "string", "enum": ["15m", "1h", "4h", "1d", "1w"]},
                     "limit": {"type": "integer", "minimum": 20, "maximum": 500},
                 },
@@ -100,7 +103,10 @@ def build_market_tools(service: TradingAccountService) -> ToolRegistry:
             schema={
                 "type": "object",
                 "properties": {
-                    "symbol": {"type": "string"},
+                    "symbol": {
+                        "type": "string",
+                        "description": "交易对代码，如 BTC-USDT、ETH-USDT（请勿只传 BTC 或带 -SWAP 后缀）",
+                    },
                     "timeframe": {"type": "string", "enum": ["15m", "1h", "4h", "1d", "1w"]},
                     "period": {"type": "integer", "minimum": 2, "maximum": 200},
                 },
@@ -133,7 +139,12 @@ def _symbol_schema(*, required: bool = True) -> dict[str, Any]:
     """生成 symbol 参数 schema。"""
     schema: dict[str, Any] = {
         "type": "object",
-        "properties": {"symbol": {"type": "string"}},
+        "properties": {
+            "symbol": {
+                "type": "string",
+                "description": "交易对代码，如 BTC-USDT、ETH-USDT（请勿只传 BTC 或带 -SWAP 后缀）",
+            }
+        },
     }
     if required:
         schema["required"] = ["symbol"]

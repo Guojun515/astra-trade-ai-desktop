@@ -239,6 +239,58 @@ def build_chat_router(ctx: GatewayContext, app: FastAPI) -> APIRouter:
         except SkillIndexError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    @router.post("/api/skills/github/install", dependencies=[Depends(require_token)])
+    async def install_skill_from_github(
+        body: dict[str, Any] = Body(default_factory=dict),
+    ) -> dict[str, Any]:
+        from astra_trade.backend.modules.agent.chat.service import (
+            SkillIndexError,
+            SkillManifestError,
+            SkillService,
+        )
+
+        raw_skill_md = str(body.get("raw_skill_md") or "").strip()
+        if not raw_skill_md:
+            raise HTTPException(status_code=400, detail="缺少 raw_skill_md 参数")
+        try:
+            return await SkillService().import_from_github(raw_skill_md)
+        except (SkillIndexError, SkillManifestError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.get("/api/skills/market", dependencies=[Depends(require_token)])
+    async def search_skills_market(
+        q: str = Query(default="trading"),
+        limit: int = Query(default=30, ge=1, le=100),
+    ) -> list[dict[str, Any]]:
+        from astra_trade.backend.modules.agent.chat.service import (
+            SkillIndexError,
+            SkillService,
+        )
+
+        try:
+            return await SkillService().search_market(q, limit=limit)
+        except SkillIndexError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.post("/api/skills/market/install", dependencies=[Depends(require_token)])
+    async def install_skill_from_market(
+        body: dict[str, Any] = Body(default_factory=dict),
+    ) -> dict[str, Any]:
+        from astra_trade.backend.modules.agent.chat.service import (
+            SkillIndexError,
+            SkillManifestError,
+            SkillService,
+        )
+
+        repo = str(body.get("repo") or "").strip()
+        skill_id = str(body.get("skill_id") or "").strip()
+        if not repo or not skill_id:
+            raise HTTPException(status_code=400, detail="缺少 repo 或 skill_id 参数")
+        try:
+            return await SkillService().import_from_market(repo, skill_id)
+        except (SkillIndexError, SkillManifestError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     @router.post("/api/skills/import", dependencies=[Depends(require_token)])
     async def import_skill(
         body: dict[str, Any] = Body(default_factory=dict),

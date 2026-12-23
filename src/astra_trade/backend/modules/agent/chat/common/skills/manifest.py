@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import hashlib
 from dataclasses import dataclass, field
+from typing import Any
+
+import yaml  # type: ignore[import-untyped]
 
 _RISK_ORDER = {"L0": 0, "L1": 1, "L2": 2, "L3": 3, "L4": 4}
 _MODE_MAX_RISK = {"read_only": "L0", "ask": "L3", "auto": "L3"}
@@ -39,8 +42,16 @@ class SkillManifest:
         }
 
 
+def _to_str_tuple(raw: Any) -> tuple[str, ...]:
+    if isinstance(raw, list):
+        return tuple(str(t).strip() for t in raw if str(t).strip())
+    if isinstance(raw, str):
+        return tuple(t.strip() for t in raw.split(",") if t.strip())
+    return ()
+
+
 def parse_skill_markdown(raw_text: str) -> SkillManifest:
-    """解析 ``SKILL.md`` front-matter 与正文。"""
+    """解析 ``SKILL.md`` YAML front-matter（支持多行折叠/嵌套 metadata）与正文。"""
     text = (raw_text or "").lstrip("\ufeff")
     if not text.startswith("---"):
         raise SkillManifestError("SKILL.md 缺少 front-matter（---）")
@@ -48,36 +59,40 @@ def parse_skill_markdown(raw_text: str) -> SkillManifest:
     if len(parts) < 3:
         raise SkillManifestError("SKILL.md front-matter 未闭合")
 
-    meta: dict[str, str] = {}
-    for line in parts[1].splitlines():
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        if ":" not in stripped:
-            raise SkillManifestError(f"SKILL.md 元数据行非法: {stripped}")
-        k, v = stripped.split(":", 1)
-        meta[k.strip()] = v.strip().strip('"').strip("'")
+    try:
+        loaded = yaml.safe_load(parts[1])
+    except yaml.YAMLError as exc:
+        raise SkillManifestError(f"SKILL.md YAML front-matter 解析失败: {exc}") from exc
+    if not isinstance(loaded, dict):
+        raise SkillManifestError("SKILL.md front-matter 必须是 YAML 映射对象")
 
-    name = meta.get("name", "").strip()
+    raw_meta = loaded.get("metadata")
+    nested_meta: dict[str, Any] = raw_meta if isinstance(raw_meta, dict) else {}
+
+    name = str(loaded.get("name") or "").strip()
     if not name:
         raise SkillManifestError("SKILL.md 缺少 name 字段")
-    max_risk = meta.get("max_risk_level", "L1").strip().upper()
+    max_risk = (
+        str(loaded.get("max_risk_level") or nested_meta.get("max_risk_level") or "L1")
+        .strip()
+        .upper()
+    )
     if max_risk not in _RISK_ORDER:
         raise SkillManifestError(f"非法 max_risk_level: {max_risk}")
     # Skill 永远不能声明 L4 权限
     if max_risk == "L4":
         raise SkillManifestError("Skill 禁止声明 L4 权限")
 
-    tools_raw = meta.get("allowed_tools", "")
-    allowed_tools = tuple(t.strip() for t in tools_raw.split(",") if t.strip())
-    tags_raw = meta.get("tags", "")
-    tags = tuple(t.strip() for t in tags_raw.split(",") if t.strip())
+    version = str(loaded.get("version") or nested_meta.get("version") or "1.0.0").strip() or "1.0.0"
+    allowed_tools = _to_str_tuple(loaded.get("allowed_tools"))
+    tags = _to_str_tuple(loaded.get("tags"))
+    description = str(loaded.get("description") or "").strip()
     body = parts[2].strip()
     digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
     return SkillManifest(
         name=name,
-        description=meta.get("description", "").strip(),
-        version=meta.get("version", "1.0.0").strip() or "1.0.0",
+        description=description,
+        version=version,
         max_risk_level=max_risk,
         allowed_tools=allowed_tools,
         body=body,

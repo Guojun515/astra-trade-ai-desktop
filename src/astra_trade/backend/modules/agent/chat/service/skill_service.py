@@ -9,12 +9,17 @@ from typing import Any
 from astra_trade.backend.infra.db import get_sessionmaker
 from astra_trade.backend.modules.agent.chat.common.skills import (
     DEFAULT_GITHUB_SKILLS_REPO,
+    DEFAULT_SKILLS_SH_QUERY,
     SkillIndexError,
     SkillManifestError,
     browse_github_skills,
     download_and_verify_skill_zip,
+    download_github_skill_md,
     fetch_curated_skill_index,
     install_skill_from_path,
+    parse_skill_markdown,
+    resolve_and_download_github_skill_md,
+    search_skills_sh,
 )
 from astra_trade.backend.modules.agent.repository import SkillPackageRepository
 from astra_trade.common.config import get_settings
@@ -77,6 +82,44 @@ class SkillService:
     ) -> list[dict[str, Any]]:
         """只读浏览公开 GitHub Skill 仓库目录。"""
         return await browse_github_skills(repo, path=path)
+
+    async def search_market(
+        self,
+        query: str = DEFAULT_SKILLS_SH_QUERY,
+        *,
+        limit: int = 30,
+    ) -> list[dict[str, Any]]:
+        """通过 ``skills.sh`` 搜索公开 Skill 市场。"""
+        return await search_skills_sh(query=query, limit=limit)
+
+    async def import_from_market(self, repo: str, skill_id: str) -> dict[str, Any]:
+        """按 ``skills.sh`` 返回的 ``(repo, skill_id)`` 自动定位并安装 ``SKILL.md``。"""
+        raw_md, _resolved_url = await resolve_and_download_github_skill_md(repo, skill_id)
+        return await self._save_raw_skill_md(raw_md)
+
+    async def import_from_github(self, raw_skill_md_url: str) -> dict[str, Any]:
+        """从 GitHub 下载单个 ``SKILL.md``、解析校验并以默认停用状态落盘安装。"""
+        raw_md = await download_github_skill_md(raw_skill_md_url)
+        return await self._save_raw_skill_md(raw_md)
+
+    async def _save_raw_skill_md(self, raw_md: str) -> dict[str, Any]:
+        manifest = parse_skill_markdown(raw_md)
+        dest = (self._skills_dir / manifest.name).resolve()
+        root = self._skills_dir.resolve()
+        if root not in dest.parents:
+            raise SkillManifestError(f"非法 Skill 名称路径: {manifest.name}")
+        dest.mkdir(parents=True, exist_ok=True)
+        (dest / "SKILL.md").write_text(raw_md, encoding="utf-8")
+        return await self._repo.save_skill(
+            name=manifest.name,
+            version=manifest.version,
+            description=manifest.description,
+            source_path=str(dest),
+            sha256=manifest.sha256,
+            max_risk_level=manifest.max_risk_level,
+            allowed_tools=manifest.allowed_tools,
+            enabled=False,
+        )
 
     async def set_enabled(self, skill_id: str, enabled: bool) -> dict[str, Any] | None:
         """启用或停用指定 Skill。"""

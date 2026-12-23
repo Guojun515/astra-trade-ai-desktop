@@ -15,8 +15,11 @@ from astra_trade.backend.modules.agent.chat.common.skills import (
     SkillIndexError,
     browse_github_skills,
     browse_mcp_registry,
+    browse_mcp_registry_page,
     download_and_verify_skill_zip,
     fetch_curated_skill_index,
+    resolve_and_download_github_skill_md,
+    search_skills_sh,
 )
 
 
@@ -128,7 +131,8 @@ async def test_browse_github_and_official_mcp_registry_v01() -> None:
                             "packages": [{"identifier": "mcp-server-fetch"}],
                         }
                     }
-                ]
+                ],
+                "metadata": {"nextCursor": "io.modelcontextprotocol/fetch:1.2.0"},
             },
         )
 
@@ -148,3 +152,79 @@ async def test_browse_github_and_official_mcp_registry_v01() -> None:
 
         _ = await browse_mcp_registry(search="fetch", resolver=pub_dns, client=http)
         assert seen_params["search"] == "fetch"
+
+        page = await browse_mcp_registry_page(
+            search="fetch", cursor="cur_1", limit=30, resolver=pub_dns, client=http
+        )
+        assert seen_params["cursor"] == "cur_1"
+        assert seen_params["limit"] == "30"
+        assert page["next_cursor"] == "io.modelcontextprotocol/fetch:1.2.0"
+        assert len(page["items"]) == 1
+
+        # 代理 TUN Fake-IP（198.18.0.0/15）仅对硬编码官方 HTTPS 域名放行，其余域名与内网仍拦截
+        fake_dns = lambda _h, _p: ["198.18.0.183"]  # noqa: E731
+        gh_tun = await browse_github_skills("anthropics/skills", resolver=fake_dns, client=http)
+        assert len(gh_tun) == 1
+        reg_tun = await browse_mcp_registry(resolver=fake_dns, client=http)
+        assert len(reg_tun) == 1
+        with pytest.raises(SkillIndexError, match="SSRF"):
+            await fetch_curated_skill_index(
+                "https://untrusted.example.com/index.json", resolver=fake_dns, client=http
+            )
+        with pytest.raises(SkillIndexError, match="SSRF"):
+            await browse_github_skills(
+                "anthropics/skills", resolver=lambda _h, _p: ["127.0.0.1"], client=http
+            )
+
+
+@pytest.mark.asyncio
+async def test_skills_sh_search_and_nested_github_resolve() -> None:
+    """验证 skills.sh 搜索归一化与嵌套目录 SKILL.md 自动定位下载。"""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "skills.sh":
+            return httpx.Response(
+                200,
+                json={
+                    "skills": [
+                        {
+                            "id": "binance/binance-skills-hub/trading-signal",
+                            "source": "binance/binance-skills-hub",
+                            "skillId": "trading-signal",
+                            "name": "trading-signal",
+                            "installs": 12982,
+                        }
+                    ]
+                },
+            )
+        if request.url.host == "api.github.com":
+            return httpx.Response(
+                200,
+                json={
+                    "tree": [
+                        {
+                            "type": "blob",
+                            "path": "skills/binance-web3/trading-signal/SKILL.md",
+                        }
+                    ]
+                },
+            )
+        if request.url.path.endswith("binance-web3/trading-signal/SKILL.md"):
+            return httpx.Response(
+                200, text="---\nname: trading-signal\ndescription: signal\n---\nbody"
+            )
+        return httpx.Response(404)
+
+    pub_dns = lambda _h, _p: ["93.184.216.34"]  # noqa: E731
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        items = await search_skills_sh("trading", resolver=pub_dns, client=http)
+        assert len(items) == 1
+        assert items[0]["repo"] == "binance/binance-skills-hub"
+        assert items[0]["installs"] == 12982
+        assert items[0]["source_type"] == "skills_sh"
+
+        md, resolved_url = await resolve_and_download_github_skill_md(
+            "binance/binance-skills-hub", "trading-signal", resolver=pub_dns, client=http
+        )
+        assert "name: trading-signal" in md
+        assert "binance-web3/trading-signal/SKILL.md" in resolved_url

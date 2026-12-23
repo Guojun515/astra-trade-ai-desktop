@@ -1,18 +1,24 @@
-"""对话消息中的结构化卡片组件：表格预览卡与导出文件卡。"""
+"""对话消息结构化卡片组件：响应式工具网格、研判报告卡、表格预览卡与导出文件卡。"""
 
 from __future__ import annotations
 
+import json
+import re
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import Qt, QUrl
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtCore import QPoint, QRect, QSize, Qt, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QResizeEvent
 from PySide6.QtWidgets import (
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QLayout,
+    QLayoutItem,
     QPushButton,
+    QSizePolicy,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -20,27 +26,493 @@ from PySide6.QtWidgets import (
 )
 
 
+class FlowLayout(QLayout):
+    """轻量自适应换行布局，避免多枚附件/标签横向溢出产生滚动条。"""
+
+    def __init__(
+        self,
+        parent: QWidget | None = None,
+        *,
+        h_spacing: int = 6,
+        v_spacing: int = 6,
+    ) -> None:
+        """创建流式换行布局。"""
+        super().__init__(parent)
+        self._items: list[QLayoutItem] = []
+        self._h_space = h_spacing
+        self._v_space = v_spacing
+        self.setContentsMargins(0, 0, 0, 0)
+
+    def addItem(self, item: QLayoutItem) -> None:
+        """添加布局项。"""
+        self._items.append(item)
+
+    def count(self) -> int:
+        """返回布局项数量。"""
+        return len(self._items)
+
+    def itemAt(self, index: int) -> QLayoutItem | None:
+        """按索引返回布局项。"""
+        if 0 <= index < len(self._items):
+            return self._items[index]
+        return None
+
+    def takeAt(self, index: int) -> QLayoutItem | None:
+        """移除并返回指定索引布局项。"""
+        if 0 <= index < len(self._items):
+            return self._items.pop(index)
+        return None
+
+    def expandingDirections(self) -> Qt.Orientation:
+        """不主动在任意方向拉伸。"""
+        return Qt.Orientation(0)
+
+    def hasHeightForWidth(self) -> bool:
+        """高度依赖可用宽度换行计算。"""
+        return True
+
+    def heightForWidth(self, width: int) -> int:
+        """计算给定宽度下的布局总高度。"""
+        return self._do_layout(QRect(0, 0, max(1, width), 0), test_only=True)
+
+    def setGeometry(self, rect: QRect) -> None:
+        """应用换行几何排布。"""
+        super().setGeometry(rect)
+        self._do_layout(rect, test_only=False)
+
+    def sizeHint(self) -> QSize:
+        """返回建议尺寸。"""
+        return self.minimumSize()
+
+    def minimumSize(self) -> QSize:
+        """返回最小包络尺寸。"""
+        size = QSize()
+        for item in self._items:
+            size = size.expandedTo(item.minimumSize())
+        margins = self.contentsMargins()
+        size += QSize(margins.left() + margins.right(), margins.top() + margins.bottom())
+        return size
+
+    def _do_layout(self, rect: QRect, *, test_only: bool) -> int:
+        margins = self.contentsMargins()
+        effective = rect.adjusted(
+            margins.left(), margins.top(), -margins.right(), -margins.bottom()
+        )
+        x = effective.x()
+        y = effective.y()
+        line_height = 0
+        for item in self._items:
+            hint = item.sizeHint()
+            next_x = x + hint.width()
+            if next_x > effective.right() + 1 and line_height > 0:
+                x = effective.x()
+                y += line_height + self._v_space
+                next_x = x + hint.width()
+                line_height = 0
+            if not test_only:
+                item.setGeometry(QRect(QPoint(x, y), hint))
+            x = next_x + self._h_space
+            line_height = max(line_height, hint.height())
+        return y + line_height - rect.y() + margins.bottom()
+
+
+class _ResponsiveChipGrid(QWidget):
+    """宽屏 4 列、中屏 3 列、窄屏 2 列（极窄 1 列）的等宽自适应工具网格。"""
+
+    def __init__(self, widgets: list[QWidget], parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._widgets = list(widgets)
+        self._current_cols = 0
+        self._grid = QGridLayout(self)
+        self._grid.setContentsMargins(0, 0, 0, 0)
+        self._grid.setHorizontalSpacing(8)
+        self._grid.setVerticalSpacing(6)
+        self._relayout(self._cols_for_width(self.width() or 760))
+
+    @staticmethod
+    def _cols_for_width(width: int) -> int:
+        if width >= 720:
+            return 4
+        if width >= 520:
+            return 3
+        if width >= 340:
+            return 2
+        return 1
+
+    def column_count(self) -> int:
+        """当前排布列数。"""
+        return self._current_cols
+
+    def _relayout(self, cols: int) -> None:
+        if cols == self._current_cols or not self._widgets:
+            return
+        self._current_cols = cols
+        while self._grid.count():
+            self._grid.takeAt(0)
+        for col in range(4):
+            self._grid.setColumnStretch(col, 1 if col < cols else 0)
+        for idx, widget in enumerate(self._widgets):
+            r, c = divmod(idx, cols)
+            self._grid.addWidget(widget, r, c)
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        """窗口缩放时动态重排列数。"""
+        super().resizeEvent(event)
+        self._relayout(self._cols_for_width(event.size().width()))
+
+
 class ToolCallChips(QWidget):
-    """以紧凑胶囊展示单条助手消息内的工具调用状态与耗时。"""
+    """以响应式 4/3/2 列胶囊网格展示工具调用状态与耗时，点击胶囊可展开详情。"""
 
     def __init__(self, tool_calls: list[dict[str, Any]], parent: QWidget | None = None) -> None:
         """创建工具调用标签组。"""
         super().__init__(parent)
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(0, 2, 0, 2)
-        layout.setSpacing(6)
-        for item in tool_calls:
+        self._records = list(tool_calls)
+        self._buttons: list[QPushButton] = []
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(6)
+
+        for idx, item in enumerate(self._records):
             name = str(item.get("name") or "tool")
             status = str(item.get("status") or "ok")
             latency = item.get("latency_ms")
             suffix = f" · {latency}ms" if latency not in (None, "") else ""
-            dot = "●" if status == "ok" else "✕"
-            chip = QLabel(f"{dot} {name}{suffix}", self)
-            chip.setObjectName("MetaPillMono")
-            if status != "ok":
-                chip.setToolTip(str(item.get("error") or "调用失败"))
-            layout.addWidget(chip)
-        layout.addStretch(1)
+            if status == "ok":
+                dot = "●"
+            elif status == "running":
+                dot = "◐"
+            else:
+                dot = "✕"
+            chip = QPushButton(f"{dot} {name}{suffix}", self)
+            chip.setObjectName("ChatToolChip")
+            chip.setProperty("status", status if status in {"ok", "running", "error"} else "error")
+            chip.setCheckable(True)
+            chip.setCursor(Qt.CursorShape.PointingHandCursor)
+            chip.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            err = str(item.get("error") or "").strip()
+            if status == "error" and err:
+                chip.setToolTip(f"{name} 失败：{err}\n点击查看详情")
+            elif status == "ok":
+                chip.setToolTip(f"{name} 成功 · 点击查看参数")
+            elif status == "running":
+                chip.setToolTip(f"{name} 执行中…")
+            chip.clicked.connect(lambda checked, i=idx: self._toggle_detail(i, checked))
+            self._buttons.append(chip)
+
+        self.grid_widget = _ResponsiveChipGrid(self._buttons, self)
+        outer.addWidget(self.grid_widget)
+
+        self.detail_frame = QFrame(self)
+        self.detail_frame.setObjectName("ChatToolDetail")
+        detail_layout = QVBoxLayout(self.detail_frame)
+        detail_layout.setContentsMargins(10, 8, 10, 8)
+        detail_layout.setSpacing(4)
+        self.detail_title = QLabel("", self.detail_frame)
+        self.detail_title.setObjectName("ChatToolDetailTitle")
+        self.detail_body = QLabel("", self.detail_frame)
+        self.detail_body.setObjectName("Muted")
+        self.detail_body.setWordWrap(True)
+        self.detail_body.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        detail_layout.addWidget(self.detail_title)
+        detail_layout.addWidget(self.detail_body)
+        self.detail_frame.hide()
+        outer.addWidget(self.detail_frame)
+
+    def _toggle_detail(self, index: int, checked: bool) -> None:
+        for i, btn in enumerate(self._buttons):
+            if i != index:
+                btn.setChecked(False)
+        if not checked or index >= len(self._records):
+            self.detail_frame.hide()
+            return
+        rec = self._records[index]
+        name = str(rec.get("name") or "tool")
+        status = str(rec.get("status") or "ok")
+        latency = rec.get("latency_ms")
+        status_text = {"ok": "成功", "running": "执行中", "error": "失败"}.get(status, status)
+        lat_text = f" · {latency}ms" if latency not in (None, "") else ""
+        self.detail_title.setText(f"{name} · {status_text}{lat_text}")
+        lines: list[str] = []
+        args = rec.get("arguments")
+        if args:
+            try:
+                args_str = json.dumps(args, ensure_ascii=False)
+            except TypeError:
+                args_str = str(args)
+            lines.append(f"参数：{args_str}")
+        err = str(rec.get("error") or "").strip()
+        if err:
+            lines.append(f"错误：{err}")
+        self.detail_body.setText("\n".join(lines) if lines else "无更多明细")
+        self.detail_frame.show()
+
+
+class _ResponsiveMetricGrid(QWidget):
+    """研判核心指标宫格：宽屏 5 列平铺，窄屏自动折成 3/2 列。"""
+
+    def __init__(self, cards: list[QWidget], parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._cards = list(cards)
+        self._current_cols = 0
+        self._grid = QGridLayout(self)
+        self._grid.setContentsMargins(0, 0, 0, 0)
+        self._grid.setHorizontalSpacing(10)
+        self._grid.setVerticalSpacing(10)
+        self._relayout(self._cols_for_width(self.width() or 860))
+
+    @staticmethod
+    def _cols_for_width(width: int) -> int:
+        if width >= 760:
+            return 5
+        if width >= 500:
+            return 3
+        if width >= 300:
+            return 2
+        return 1
+
+    def column_count(self) -> int:
+        """当前指标宫格列数。"""
+        return self._current_cols
+
+    def _relayout(self, cols: int) -> None:
+        if cols == self._current_cols or not self._cards:
+            return
+        self._current_cols = cols
+        while self._grid.count():
+            self._grid.takeAt(0)
+        for col in range(5):
+            self._grid.setColumnStretch(col, 1 if col < cols else 0)
+        for idx, card in enumerate(self._cards):
+            r, c = divmod(idx, cols)
+            self._grid.addWidget(card, r, c)
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        """随容器宽度自适应折行。"""
+        super().resizeEvent(event)
+        self._relayout(self._cols_for_width(event.size().width()))
+
+
+_SYMBOL_RE = re.compile(r"\b([A-Z]{2,8})[-/](USDT|USDC|USD)\b")
+
+
+def extract_market_report_data(
+    content: str,
+    tool_calls: list[dict[str, Any]] | None = None,
+    *,
+    updated_at: str = "",
+) -> dict[str, Any] | None:
+    """从行情研判类回复文本中轻量提取结构化报告字段（无匹配时返回 ``None``）。"""
+    text = (content or "").strip()
+    if len(text) < 40:
+        return None
+    market_cues = ("ATR", "资金费率", "支撑", "阻力", "衍生品", "情绪", "趋势研判", "风控建议")
+    cue_hits = sum(1 for kw in market_cues if kw.lower() in text.lower())
+    if cue_hits < 2:
+        return None
+
+    symbol = ""
+    sym_match = _SYMBOL_RE.search(text.upper())
+    if sym_match:
+        symbol = f"{sym_match.group(1)}/{sym_match.group(2)}"
+    if not symbol and tool_calls:
+        for tc in tool_calls:
+            args = tc.get("arguments")
+            if isinstance(args, dict) and args.get("symbol"):
+                raw = str(args["symbol"]).upper().replace("-SWAP", "")
+                symbol = raw.replace("-", "/") if "-" in raw else f"{raw}/USDT"
+                break
+    if not symbol:
+        return None
+
+    # 简单情绪识别
+    sentiment_label = "中性震荡"
+    sentiment_tone = "neutral"
+    if any(k in text for k in ("偏多", "看多", "突破上行", "多头占优")):
+        sentiment_label = "偏多"
+        sentiment_tone = "danger"  # A股/项目规范红涨绿跌
+    elif any(k in text for k in ("偏空", "看空", "跌破支撑", "空头占优")):
+        sentiment_label = "偏空"
+        sentiment_tone = "success"
+
+    def _find_value(pattern: str, default: str = "—") -> str:
+        m = re.search(pattern, text, flags=re.IGNORECASE)
+        return m.group(1).strip() if m else default
+
+    price = _find_value(r"(?:当前价格|现价|最新价|价格)[：:\s]*(\$?\d[\d,]*(?:\.\d+)?)")
+    chg = _find_value(r"([+-]\d+(?:\.\d+)?%)")
+    atr = _find_value(r"ATR[^0-9]{0,8}(\$?\d[\d,]*(?:\.\d+)?)")
+    funding = _find_value(r"资金费率[：:\s]*([+-]?\d+(?:\.\d+)?%)")
+    support = _find_value(r"支撑[位]?[：:\s]*(\$?\d[\d,]*(?:\.\d+)?)")
+    resist = _find_value(r"阻力[位]?[：:\s]*(\$?\d[\d,]*(?:\.\d+)?)")
+    sr_text = f"{support} / {resist}" if (support != "—" or resist != "—") else "—"
+
+    metrics = [
+        {
+            "label": "当前价格与涨跌",
+            "value": price,
+            "sub": chg if chg != "—" else "实时行情",
+            "tone": "danger"
+            if chg.startswith("+")
+            else ("success" if chg.startswith("-") else "neutral"),
+        },
+        {"label": "1H ATR", "value": atr, "sub": "波动率指标", "tone": "neutral"},
+        {"label": "资金费率", "value": funding, "sub": "永续合约", "tone": "neutral"},
+        {"label": "支撑 / 阻力位", "value": sr_text, "sub": "关键价位", "tone": "neutral"},
+        {
+            "label": "衍生品情绪",
+            "value": sentiment_label,
+            "sub": "综合研判",
+            "tone": sentiment_tone,
+        },
+    ]
+
+    # 按 Markdown 标题或关键段切分正文
+    sections: list[dict[str, str]] = []
+    heading_blocks = re.split(r"\n(?=#{1,3}\s+)", "\n" + text)
+    for block in heading_blocks:
+        cleaned = block.strip()
+        if not cleaned:
+            continue
+        lines = cleaned.splitlines()
+        head = lines[0].lstrip("#").strip() if lines[0].startswith("#") else ""
+        body = "\n".join(lines[1:]).strip() if head else cleaned
+        if not head:
+            if any(k in body for k in ("趋势", "均线", "K线")):
+                head = "趋势研判"
+            elif any(k in body for k in ("资金费率", "持仓量", "情绪", "多空比")):
+                head = "衍生品与情绪"
+            elif any(k in body for k in ("建议", "风控", "止损", "网格")):
+                head = "交易与风控建议"
+            else:
+                head = "分析摘要"
+        icon = "📌"
+        if any(k in head for k in ("趋势", "技术", "走势")):
+            icon = "📈"
+        elif any(k in head for k in ("衍生品", "情绪", "资金")):
+            icon = "📊"
+        elif any(k in head for k in ("风控", "建议", "策略", "操作")):
+            icon = "🛡"
+        sections.append({"icon": icon, "title": head, "body": body})
+
+    return {
+        "type": "report",
+        "symbol": symbol,
+        "title": f"{symbol} 实时研判分析报告",
+        "updated_at": updated_at,
+        "sentiment": sentiment_label,
+        "sentiment_tone": sentiment_tone,
+        "metrics": metrics,
+        "sections": sections[:6],
+        "raw_markdown": text,
+    }
+
+
+class MarketReportCard(QFrame):
+    """全宽白色结构化行情研判报告卡片。"""
+
+    action_requested = Signal(str, dict)
+
+    def __init__(self, data: dict[str, Any], parent: QWidget | None = None) -> None:
+        """创建研判报告卡片。"""
+        super().__init__(parent)
+        self._data = dict(data)
+        self.setObjectName("ChatReportCard")
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(18, 16, 18, 14)
+        root.setSpacing(14)
+
+        # 头部：标题 + 更新时间 + 情绪徽章
+        header = QHBoxLayout()
+        header.setContentsMargins(0, 0, 0, 0)
+        header.setSpacing(10)
+        title_lbl = QLabel(str(data.get("title") or "实时研判分析报告"), self)
+        title_lbl.setObjectName("ReportTitle")
+        header.addWidget(title_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
+        updated = str(data.get("updated_at") or "").strip()
+        if updated:
+            time_lbl = QLabel(f"更新于 {updated}", self)
+            time_lbl.setObjectName("Muted")
+            header.addWidget(time_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
+        header.addStretch(1)
+        sentiment = str(data.get("sentiment") or "").strip()
+        if sentiment:
+            sent_lbl = QLabel(sentiment, self)
+            sent_lbl.setObjectName("ReportSentimentPill")
+            sent_lbl.setProperty("tone", str(data.get("sentiment_tone") or "neutral"))
+            header.addWidget(sent_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
+        root.addLayout(header)
+
+        # 核心指标宫格（宽屏 5 列，窄屏 3/2 列）
+        raw_metrics = list(data.get("metrics") or [])
+        if raw_metrics:
+            metric_widgets: list[QWidget] = []
+            for m in raw_metrics[:5]:
+                tile = QFrame(self)
+                tile.setObjectName("ReportMetricTile")
+                t_layout = QVBoxLayout(tile)
+                t_layout.setContentsMargins(12, 10, 12, 10)
+                t_layout.setSpacing(3)
+                k_lbl = QLabel(str(m.get("label") or ""), tile)
+                k_lbl.setObjectName("ReportMetricLabel")
+                v_lbl = QLabel(str(m.get("value") or "—"), tile)
+                v_lbl.setObjectName("ReportMetricValue")
+                v_lbl.setProperty("tone", str(m.get("tone") or "neutral"))
+                v_lbl.setWordWrap(True)
+                s_lbl = QLabel(str(m.get("sub") or ""), tile)
+                s_lbl.setObjectName("ReportMetricSub")
+                t_layout.addWidget(k_lbl)
+                t_layout.addWidget(v_lbl)
+                t_layout.addWidget(s_lbl)
+                metric_widgets.append(tile)
+            self.metric_grid = _ResponsiveMetricGrid(metric_widgets, self)
+            root.addWidget(self.metric_grid)
+
+        # 分点研判正文
+        sections = list(data.get("sections") or [])
+        for sec in sections:
+            sec_box = QFrame(self)
+            sec_box.setObjectName("ReportSectionBox")
+            sb_layout = QVBoxLayout(sec_box)
+            sb_layout.setContentsMargins(12, 8, 12, 8)
+            sb_layout.setSpacing(4)
+            icon = str(sec.get("icon") or "•")
+            stitle = str(sec.get("title") or "")
+            h_lbl = QLabel(f"{icon}  {stitle}", sec_box)
+            h_lbl.setObjectName("ReportSectionTitle")
+            b_lbl = QLabel(sec_box)
+            b_lbl.setObjectName("ChatBody")
+            b_lbl.setWordWrap(True)
+            b_lbl.setTextFormat(Qt.TextFormat.MarkdownText)
+            b_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            b_lbl.setText(str(sec.get("body") or ""))
+            sb_layout.addWidget(h_lbl)
+            sb_layout.addWidget(b_lbl)
+            root.addWidget(sec_box)
+
+        # 底部快捷操作栏
+        footer = QHBoxLayout()
+        footer.setContentsMargins(0, 4, 0, 0)
+        footer.setSpacing(8)
+        actions = (
+            ("create_grid", "生成网格策略", "Primary"),
+            ("watch", "加入观察", "ReportActionBtn"),
+            ("alert", "触发预警", "ReportActionBtn"),
+            ("export_report", "导出完整报告", "ReportActionBtn"),
+        )
+        for key, label, obj_name in actions:
+            btn = QPushButton(label, self)
+            btn.setObjectName(obj_name)
+            btn.setProperty("compact", "true")
+            btn.setFixedHeight(30)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.clicked.connect(lambda _c=False, k=key: self.action_requested.emit(k, self._data))
+            footer.addWidget(btn)
+        footer.addStretch(1)
+        root.addLayout(footer)
 
 
 class TableCard(QFrame):
@@ -136,4 +608,11 @@ class FileCard(QFrame):
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(parent)))
 
 
-__all__ = ["FileCard", "TableCard", "ToolCallChips"]
+__all__ = [
+    "FileCard",
+    "FlowLayout",
+    "MarketReportCard",
+    "TableCard",
+    "ToolCallChips",
+    "extract_market_report_data",
+]

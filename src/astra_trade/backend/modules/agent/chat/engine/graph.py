@@ -291,6 +291,82 @@ class ReadonlyChatGraph:
             "tool_call_count": count,
         }
 
+    async def _summarize_after_cap(self, state: ChatGraphState) -> dict[str, Any]:
+        """达到工具/步数上限且尚无正文时，禁用工具再做一次收尾总结。"""
+        if self._cancel.is_set():
+            return {"cancelled": True}
+
+        reminder = {
+            "role": "user",
+            "content": (
+                "已达到本轮工具调用上限，请不要再调用任何工具。"
+                "请直接基于上面已经获取的工具结果，用中文给出清晰、完整的分析与结论；"
+                "若部分工具调用失败，请简要说明原因与缺失信息。"
+            ),
+        }
+        summary_messages = [*state["messages"], reminder]
+        content_parts: list[str] = []
+        reasoning_parts: list[str] = []
+        pt = 0
+        ct = 0
+        model_name = state.get("model") or self._client.model
+
+        async for event in self._client.stream_chat(
+            summary_messages,
+            tools=None,
+            temperature=self._temperature,
+            max_tokens=self._max_tokens,
+            supports_tools=False,
+            supports_stream=self._supports_stream,
+        ):
+            if self._cancel.is_set():
+                return {
+                    "content": state.get("content", "") + "".join(content_parts),
+                    "reasoning": state.get("reasoning", "") + "".join(reasoning_parts),
+                    "prompt_tokens": state.get("prompt_tokens", 0) + pt,
+                    "completion_tokens": state.get("completion_tokens", 0) + ct,
+                    "model": model_name,
+                    "cancelled": True,
+                }
+            if event.model:
+                model_name = event.model
+            if event.type == "reasoning" and event.text:
+                reasoning_parts.append(event.text)
+                await self._send({"type": "reasoning", "text": event.text})
+            elif event.type == "delta" and event.text:
+                content_parts.append(event.text)
+                await self._send({"type": "delta", "text": event.text})
+            elif event.type in {"usage", "done"}:
+                if event.prompt_tokens:
+                    pt = event.prompt_tokens
+                if event.completion_tokens:
+                    ct = event.completion_tokens
+
+        summary_text = "".join(content_parts).strip()
+        if not summary_text:
+            records = list(state.get("tool_records") or [])
+            ok_cnt = sum(1 for r in records if r.get("status") == "ok")
+            err_cnt = len(records) - ok_cnt
+            summary_text = (
+                f"已达到本轮工具调用上限（共执行 {len(records)} 次，"
+                f"成功 {ok_cnt} 次，失败 {err_cnt} 次），但模型未生成文字总结。"
+                "可点击上方工具标签查看调用详情或重试提问。"
+            )
+            await self._send({"type": "delta", "text": summary_text})
+
+        turn_reasoning = "".join(reasoning_parts)
+        return {
+            "content": summary_text,
+            "reasoning": (
+                (state.get("reasoning", "") + "\n" + turn_reasoning).strip()
+                if state.get("reasoning") and turn_reasoning
+                else (state.get("reasoning", "") or turn_reasoning)
+            ),
+            "prompt_tokens": state.get("prompt_tokens", 0) + pt,
+            "completion_tokens": state.get("completion_tokens", 0) + ct,
+            "model": model_name,
+        }
+
     async def run(
         self,
         messages: Sequence[Mapping[str, Any]],
@@ -316,7 +392,14 @@ class ReadonlyChatGraph:
         if thread_id:
             config["configurable"] = {"thread_id": thread_id}
         started = time.perf_counter()
-        final_state = await self._compiled.ainvoke(initial, config=config)
+        final_state = dict(await self._compiled.ainvoke(initial, config=config))
+        if (
+            not final_state.get("cancelled")
+            and not str(final_state.get("content") or "").strip()
+            and final_state.get("tool_records")
+        ):
+            patch = await self._summarize_after_cap(final_state)  # type: ignore[arg-type]
+            final_state.update(patch)
         latency_ms = int((time.perf_counter() - started) * 1000)
         return {
             "content": str(final_state.get("content") or ""),

@@ -9,6 +9,7 @@ from astra_trade.backend.infra.db import get_sessionmaker
 from astra_trade.backend.modules.agent.chat.common.skills import (
     DEFAULT_MCP_REGISTRY_URL,
     browse_mcp_registry,
+    browse_mcp_registry_page,
 )
 from astra_trade.backend.modules.agent.repository import ToolSourceRepository
 from astra_trade.backend.modules.agent.tools.adapters.mcp import McpSourceConfig, McpToolAdapter
@@ -81,6 +82,22 @@ class ExternalToolSourceService:
             description_hash=str(body.get("description_hash") or ""),
             policy=policy,
             enabled_for=("chat",),
+        )
+
+    async def browse_registry_page(
+        self,
+        *,
+        registry_url: str = DEFAULT_MCP_REGISTRY_URL,
+        search: str = "",
+        cursor: str = "",
+        limit: int = 30,
+    ) -> dict[str, Any]:
+        """分页浏览官方 MCP Registry ``v0.1/servers``。"""
+        return await browse_mcp_registry_page(
+            registry_url=registry_url,
+            search=search,
+            cursor=cursor,
+            limit=limit,
         )
 
     async def browse_registry(

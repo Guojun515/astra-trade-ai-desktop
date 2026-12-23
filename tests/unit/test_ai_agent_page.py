@@ -296,6 +296,8 @@ def test_agent_config_prompt_tab_displays_real_prompts(monkeypatch: pytest.Monke
     )
     page.select_tab("提示词与 Skill")
     app.processEvents()
+    assert page.prompt_panel.y() <= 20
+    assert page._scroll.verticalScrollBar().value() == 0
 
     assert list(page._prompt_items) == list(sections.keys())
     assert page.prompt_editor.isReadOnly()

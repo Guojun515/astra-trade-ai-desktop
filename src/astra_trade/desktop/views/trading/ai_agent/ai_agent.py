@@ -11,13 +11,16 @@ from typing import Any
 from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
+    QFileDialog,
     QFrame,
     QHBoxLayout,
     QInputDialog,
     QLabel,
     QLineEdit,
+    QMessageBox,
     QPushButton,
     QScrollArea,
+    QSplitter,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
@@ -329,6 +332,80 @@ class _ToolToggleButton(QPushButton):
         return f"{self._summary_text}  {suffix}"
 
 
+def _format_session_time(ts_ms: Any) -> str:
+    """将对话更新时间格式化为紧凑时间标签。"""
+    if ts_ms in (None, "", 0):
+        return ""
+    try:
+        dt = datetime.fromtimestamp(float(ts_ms) / 1000.0)
+    except (TypeError, ValueError, OverflowError, OSError):
+        return ""
+    if dt.date() == datetime.now().date():
+        return dt.strftime("%H:%M")
+    return dt.strftime("%m-%d %H:%M")
+
+
+class _ChatSessionItem(QFrame):
+    """左侧精简对话列表项：标题 + 右侧模式标签 + 下方小号时间戳，选中带左侧蓝条。"""
+
+    def __init__(self, key: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._key = key
+        self._callback: Any = None
+        self.setObjectName("ChatSessionRow")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(10, 7, 10, 7)
+        layout.setSpacing(3)
+
+        top = QHBoxLayout()
+        top.setContentsMargins(0, 0, 0, 0)
+        top.setSpacing(6)
+        self.title_label = QLabel("", self)
+        self.title_label.setObjectName("ChatSessionTitle")
+        self.title_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.mode_badge = QLabel("询问", self)
+        self.mode_badge.setObjectName("ChatSessionModePill")
+        self.mode_badge.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        top.addWidget(self.title_label, 1)
+        top.addWidget(self.mode_badge, 0, Qt.AlignmentFlag.AlignVCenter)
+        layout.addLayout(top)
+
+        self.time_label = QLabel("", self)
+        self.time_label.setObjectName("ChatSessionTime")
+        self.time_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        layout.addWidget(self.time_label)
+
+    def bind(self, title: str, mode_text: str, mode_tone: str, ts_text: str, on_click: Any) -> None:
+        """填充对话标题、权限模式标签、时间戳与点击回调。"""
+        self.title_label.setText(title)
+        self.title_label.setToolTip(title)
+        self.mode_badge.setText(mode_text)
+        self.mode_badge.setProperty("tone", mode_tone)
+        style = self.mode_badge.style()
+        if style is not None:
+            style.unpolish(self.mode_badge)
+            style.polish(self.mode_badge)
+        self.time_label.setText(ts_text)
+        self.time_label.setVisible(bool(ts_text))
+        self._callback = on_click
+
+    def set_selected(self, selected: bool) -> None:
+        """切换选中态（浅蓝底 + 左侧 3px 蓝色高亮条）。"""
+        self.setProperty("selected", "true" if selected else "false")
+        style = self.style()
+        if style is not None:
+            style.unpolish(self)
+            style.polish(self)
+
+    def mousePressEvent(self, event: Any) -> None:
+        if event.button() == Qt.MouseButton.LeftButton and callable(self._callback):
+            self._callback(self._key)
+        super().mousePressEvent(event)
+
+
 class AiAgentPage(BasePage):
     """AI Agent 自动研判工作台。
 
@@ -368,10 +445,12 @@ class AiAgentPage(BasePage):
         self._render_signature: str | None = None
         self._banner_route = "llm"
         self._chat_sessions: list[dict[str, Any]] = []
-        self._chat_items: dict[str, MasterListItem] = {}
+        self._chat_items: dict[str, _ChatSessionItem] = {}
         self._active_chat_session_id: str = ""
         self._active_chat_run_id: str = ""
         self._pending_chat_attachments: list[str] = []
+        self._auto_section_expanded: bool = True
+        self._chat_section_expanded: bool = True
         self._chat_client: ChatApiClient | None = None
         self._chat_ws: ChatWebSocketThread | None = None
         if context.token:
@@ -406,24 +485,29 @@ class AiAgentPage(BasePage):
         self.add_header_action(self.logs_button)
         self.add_header_action(self.config_button)
 
-        body = QHBoxLayout()
-        body.setContentsMargins(0, 0, 0, 0)
-        body.setSpacing(14)
+        # 主工作区：可拖拽 QSplitter 左右分栏（左 220~250px，右全宽自适应）
+        self.workspace_splitter = QSplitter(Qt.Orientation.Horizontal, self)
+        self.workspace_splitter.setObjectName("AgentSplitter")
+        self.workspace_splitter.setHandleWidth(6)
+        self.workspace_splitter.setChildrenCollapsible(False)
 
-        # 左侧：搜索 + 可折叠独立滚动「自动化」分区（252px）-----------------------
-        self.history_panel = Panel("工作流", "自动化研判任务", self)
-        self.history_panel.setFixedWidth(252)
+        # 左侧：极简会话与工作流列表（220~280px，默认 236px）
+        self.history_panel = Panel("", "", self, spacing=8, header_gap=0)
+        self.history_panel.setMinimumWidth(220)
+        self.history_panel.setMaximumWidth(280)
+        self.history_panel.layout().setContentsMargins(12, 12, 12, 12)  # type: ignore[union-attr]
 
         self.sidebar_search = QLineEdit(self.history_panel)
-        self.sidebar_search.setPlaceholderText("搜索任务或对话…")
+        self.sidebar_search.setObjectName("SidebarSearch")
+        self.sidebar_search.setPlaceholderText("搜索...")
         self.sidebar_search.setClearButtonEnabled(True)
-        self.sidebar_search.setFixedHeight(30)
+        self.sidebar_search.setFixedHeight(28)
         self.sidebar_search.textChanged.connect(self._filter_sidebar)
         self.history_panel.add_widget(self.sidebar_search)
 
-        self.auto_section_toggle = QPushButton("▾ 自动化 (1)", self.history_panel)
+        self.auto_section_toggle = QPushButton("▾ 工作流 (1)", self.history_panel)
         self.auto_section_toggle.setObjectName("SidebarSectionToggle")
-        self.auto_section_toggle.setFixedHeight(26)
+        self.auto_section_toggle.setFixedHeight(24)
         self.auto_section_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
         self.auto_section_toggle.clicked.connect(self._toggle_auto_section)
         self.history_panel.add_widget(self.auto_section_toggle)
@@ -432,16 +516,16 @@ class AiAgentPage(BasePage):
         self.auto_scroll.setWidgetResizable(True)
         self.auto_scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.auto_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.auto_scroll.setMinimumHeight(104)
+        self.auto_scroll.setFixedHeight(68)
         auto_container = QWidget(self.auto_scroll)
         self._automation_list_layout = QVBoxLayout(auto_container)
         self._automation_list_layout.setContentsMargins(0, 2, 0, 2)
-        self._automation_list_layout.setSpacing(6)
+        self._automation_list_layout.setSpacing(4)
         self.stream_item = MasterListItem(
             "auto-stream", "自动研判分析流", auto_container, compact_chips=True
         )
         self.stream_item.set_selected(True)
-        self.stream_item.set_status("等待同步", "neutral")
+        self.stream_item.set_status("• 等待同步", "neutral")
         self.stream_item.set_chips([("等待首次研判", "neutral")])
         self.stream_item.clicked.connect(lambda _key: self._select_auto_stream())
         self._automation_list_layout.addWidget(self.stream_item)
@@ -449,18 +533,18 @@ class AiAgentPage(BasePage):
         self.auto_scroll.setWidget(auto_container)
         self.history_panel.add_widget(self.auto_scroll, 0)
 
-        # 对话会话分区（P0 只读助手）
+        # 对话会话分区（可折叠，右侧保留 + 新对话）
         chat_header = QHBoxLayout()
-        chat_header.setContentsMargins(0, 6, 0, 0)
+        chat_header.setContentsMargins(0, 4, 0, 0)
         chat_header.setSpacing(4)
         self.chat_section_toggle = QPushButton("▾ 对话 (0)", self.history_panel)
         self.chat_section_toggle.setObjectName("SidebarSectionToggle")
-        self.chat_section_toggle.setFixedHeight(26)
+        self.chat_section_toggle.setFixedHeight(24)
         self.chat_section_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
         self.chat_section_toggle.clicked.connect(self._toggle_chat_section)
         self.new_chat_button = QPushButton("+ 新对话", self.history_panel)
-        self.new_chat_button.setObjectName("Ghost")
-        self.new_chat_button.setFixedHeight(26)
+        self.new_chat_button.setObjectName("SidebarNewChatBtn")
+        self.new_chat_button.setFixedHeight(24)
         self.new_chat_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.new_chat_button.clicked.connect(self._create_chat_session)
         chat_header.addWidget(self.chat_section_toggle, 1)
@@ -474,17 +558,21 @@ class AiAgentPage(BasePage):
         self._chat_container = QWidget(self.chat_scroll)
         self._chat_list_layout = QVBoxLayout(self._chat_container)
         self._chat_list_layout.setContentsMargins(0, 2, 0, 2)
-        self._chat_list_layout.setSpacing(6)
+        self._chat_list_layout.setSpacing(4)
         self._chat_list_layout.addStretch(1)
         self.chat_scroll.setWidget(self._chat_container)
         self.history_panel.add_widget(self.chat_scroll, 1)
-        body.addWidget(self.history_panel)
+        self._sidebar_bottom_spacer = QWidget(self.history_panel)
+        self._sidebar_bottom_spacer.hide()
+        self.history_panel.add_widget(self._sidebar_bottom_spacer, 1)
+        self.workspace_splitter.addWidget(self.history_panel)
 
-        # 右侧：自动研判流工作台卡片 ------------------------------------
+        # 右侧：全宽自适应工作台卡片（左右 18px 内边距）
         self.workspace_card = QFrame(self)
         self.workspace_card.setObjectName("Card")
+        self.workspace_card.setMinimumWidth(480)
         card_layout = QVBoxLayout(self.workspace_card)
-        card_layout.setContentsMargins(16, 12, 16, 12)
+        card_layout.setContentsMargins(18, 12, 18, 12)
         card_layout.setSpacing(0)
 
         # 自动化研判流（紧凑头部 + 筛选栏 + 消息流）
@@ -637,12 +725,23 @@ class AiAgentPage(BasePage):
         self.chat_view.stop_requested.connect(self._cancel_chat_run)
         self.chat_view.upload_requested.connect(self._upload_chat_attachment)
         self.chat_view.rename_requested.connect(self._rename_chat_session)
+        self.chat_view.export_requested.connect(self._export_chat_report)
+        self.chat_view.clear_history_requested.connect(self._clear_chat_history)
         self.chat_view.permission_mode_changed.connect(self._on_chat_permission_mode_changed)
+        self.chat_view.model_changed.connect(self._on_chat_model_changed)
+        self.chat_view.active_skills_changed.connect(self._on_chat_skills_changed)
+        self.chat_view.manage_extensions_requested.connect(
+            lambda: self.navigation_requested.emit("agent_config")
+        )
+        self.chat_view.report_action_requested.connect(self._on_report_action_requested)
         self.workspace_stack.addWidget(self.chat_view)
         card_layout.addWidget(self.workspace_stack, 1)
 
-        body.addWidget(self.workspace_card, 1)
-        self.content.addLayout(body, 1)
+        self.workspace_splitter.addWidget(self.workspace_card)
+        self.workspace_splitter.setStretchFactor(0, 0)
+        self.workspace_splitter.setStretchFactor(1, 1)
+        self.workspace_splitter.setSizes([236, 980])
+        self.content.addWidget(self.workspace_splitter, 1)
 
         self._render_messages(force=True, scroll_to_bottom=True)
 
@@ -710,6 +809,7 @@ class AiAgentPage(BasePage):
         self._sync_auto_status()
         self._sync_model_display()
         self._sync_status_banner()
+        self.chat_view.set_models(self._models)
 
         bar = self.message_scroll.verticalScrollBar()
         is_browsing_history = (
@@ -754,17 +854,18 @@ class AiAgentPage(BasePage):
         self._render_messages(scroll_to_bottom=True)
 
     def _toggle_auto_section(self) -> None:
-        """折叠或展开左侧「自动化」分组。"""
-        expanded = not self.auto_scroll.isVisible()
-        self.auto_scroll.setVisible(expanded)
-        prefix = "▾" if expanded else "▸"
-        self.auto_section_toggle.setText(f"{prefix} 自动化 (1)")
+        """折叠或展开左侧「工作流」分组。"""
+        self._auto_section_expanded = not self._auto_section_expanded
+        self.auto_scroll.setVisible(self._auto_section_expanded)
+        prefix = "▾" if self._auto_section_expanded else "▸"
+        self.auto_section_toggle.setText(f"{prefix} 工作流 (1)")
 
     def _toggle_chat_section(self) -> None:
         """折叠或展开左侧「对话」分组。"""
-        expanded = not self.chat_scroll.isVisible()
-        self.chat_scroll.setVisible(expanded)
-        prefix = "▾" if expanded else "▸"
+        self._chat_section_expanded = not self._chat_section_expanded
+        self.chat_scroll.setVisible(self._chat_section_expanded)
+        self._sidebar_bottom_spacer.setVisible(not self._chat_section_expanded)
+        prefix = "▾" if self._chat_section_expanded else "▸"
         self.chat_section_toggle.setText(f"{prefix} 对话 ({len(self._chat_sessions)})")
 
     def _select_auto_stream(self) -> None:
@@ -777,6 +878,18 @@ class AiAgentPage(BasePage):
             self._chat_ws.stop()
         self.workspace_stack.setCurrentWidget(self.automation_view)
 
+    def _refresh_chat_extensions(self) -> None:
+        """拉取已安装的 Skill 与 MCP 插件列表供输入框选择。"""
+        if self._chat_client is None:
+            return
+        skills: list[dict[str, Any]] = []
+        plugins: list[dict[str, Any]] = []
+        with contextlib.suppress(Exception):
+            skills = self._chat_client.list_skills()
+        with contextlib.suppress(Exception):
+            plugins = self._chat_client.list_tool_sources()
+        self.chat_view.set_available_extensions(skills, plugins)
+
     def _refresh_chat_sessions(self) -> None:
         """从后台拉取会话列表并刷新左侧分组。"""
         if self._chat_client is None:
@@ -784,6 +897,7 @@ class AiAgentPage(BasePage):
         with contextlib.suppress(Exception):
             self._chat_sessions = self._chat_client.list_sessions()
         self._rebuild_chat_list()
+        self._refresh_chat_extensions()
 
     def _rebuild_chat_list(self) -> None:
         for item in self._chat_items.values():
@@ -800,8 +914,6 @@ class AiAgentPage(BasePage):
             title = str(sess.get("title") or "新对话")
             if sess.get("pinned"):
                 title = f"📌 {title}"
-            item = MasterListItem(sid, title, self._chat_container, compact_chips=True)
-            item.set_selected(sid == self._active_chat_session_id)
             perm = str(sess.get("permission_mode") or "ask")
             perm_label = {"read_only": "只读", "ask": "询问", "auto": "自动"}.get(perm, "询问")
             perm_tone = (
@@ -809,18 +921,22 @@ class AiAgentPage(BasePage):
                 if (perm == "auto" and str(sess.get("trade_env") or "demo") == "live")
                 else "neutral"
             )
-            item.set_status(perm_label, perm_tone)
-            item.clicked.connect(self._select_chat_session)
+            ts_text = _format_session_time(sess.get("updated_at_ms") or sess.get("created_at_ms"))
+            item = _ChatSessionItem(sid, self._chat_container)
+            item.bind(title, perm_label, perm_tone, ts_text, self._select_chat_session)
+            item.set_selected(sid == self._active_chat_session_id)
             idx = max(0, self._chat_list_layout.count() - 1)
             self._chat_list_layout.insertWidget(idx, item)
             self._chat_items[sid] = item
-        prefix = "▾" if self.chat_scroll.isVisible() else "▸"
+        prefix = "▾" if self._chat_section_expanded else "▸"
         self.chat_section_toggle.setText(f"{prefix} 对话 ({len(self._chat_sessions)})")
 
     def _create_chat_session(self) -> None:
-        """新建只读对话会话并切换到对话工作台。"""
+        """新建对话会话并切换到对话工作台。"""
         if self._chat_client is None:
-            show_toast(self, "未连接后台服务，无法创建对话", kind="warning")
+            show_toast(
+                self, "未连接后台服务，无法创建对话", self.context.theme.tokens, level="warning"
+            )
             return
         try:
             created = self._chat_client.create_session(
@@ -828,9 +944,10 @@ class AiAgentPage(BasePage):
                 account_id=self.context.account_id,
                 account_label=self.context.account_scope(),
                 trade_env="demo" if self.context.account_demo else "live",
+                model_id=self.chat_view.selected_model_id(),
             )
         except Exception as exc:
-            show_toast(self, f"创建对话失败：{exc}", kind="error")
+            show_toast(self, f"创建对话失败：{exc}", self.context.theme.tokens, level="error")
             return
         sid = str(created.get("session_id") or "")
         self._chat_sessions.insert(0, created)
@@ -849,11 +966,62 @@ class AiAgentPage(BasePage):
         if self._chat_client is not None:
             try:
                 detail = self._chat_client.get_session(session_id)
+                self._refresh_chat_extensions()
+                self.chat_view.set_models(
+                    self._models, selected_id=str(detail.get("model_id") or "")
+                )
                 self.chat_view.load_session(detail)
             except Exception as exc:
-                show_toast(self, f"读取会话失败：{exc}", kind="error")
+                show_toast(self, f"读取会话失败：{exc}", self.context.theme.tokens, level="error")
         if self._chat_ws is not None:
             self._chat_ws.set_session(session_id)
+
+    def _on_chat_model_changed(self, model_id: str) -> None:
+        """持久化当前会话选中的 AI 模型。"""
+        if not self._active_chat_session_id or self._chat_client is None:
+            return
+        sess = next(
+            (s for s in self._chat_sessions if s.get("session_id") == self._active_chat_session_id),
+            {},
+        )
+        prev_model_id = str(sess.get("model_id") or "")
+        if model_id == prev_model_id:
+            return
+        try:
+            updated = self._chat_client.update_session(
+                self._active_chat_session_id,
+                model_id=model_id,
+            )
+            for idx, s in enumerate(self._chat_sessions):
+                if s.get("session_id") == self._active_chat_session_id:
+                    self._chat_sessions[idx] = updated
+                    break
+            show_toast(self, "已切换当前会话模型", self.context.theme.tokens, level="success")
+        except Exception as exc:
+            self.chat_view.set_selected_model(prev_model_id)
+            show_toast(self, f"切换模型失败：{exc}", self.context.theme.tokens, level="error")
+
+    def _on_chat_skills_changed(self, skill_ids: list[str]) -> None:
+        """持久化当前会话显式激活的 Skill 列表。"""
+        if not self._active_chat_session_id or self._chat_client is None:
+            return
+        sess = next(
+            (s for s in self._chat_sessions if s.get("session_id") == self._active_chat_session_id),
+            {},
+        )
+        prev_skills = list(sess.get("active_skills") or [])
+        try:
+            updated = self._chat_client.update_session(
+                self._active_chat_session_id,
+                active_skills=list(skill_ids),
+            )
+            for idx, s in enumerate(self._chat_sessions):
+                if s.get("session_id") == self._active_chat_session_id:
+                    self._chat_sessions[idx] = updated
+                    break
+        except Exception as exc:
+            self.chat_view.set_active_skills(prev_skills)
+            show_toast(self, f"更新 Skill 失败：{exc}", self.context.theme.tokens, level="error")
 
     def _on_chat_permission_mode_changed(self, mode: str) -> None:
         """处理聊天窗口三档权限切换（实盘切 ``auto`` 当场弹出强二次确认）。"""
@@ -875,7 +1043,9 @@ class AiAgentPage(BasePage):
             )
             if not ok or typed.strip() != expected:
                 self.chat_view.set_permission_mode(prev_mode, trade_env=trade_env)
-                show_toast(self, "已取消切换实盘自动模式", kind="warning")
+                show_toast(
+                    self, "已取消切换实盘自动模式", self.context.theme.tokens, level="warning"
+                )
                 return
         try:
             updated = self._chat_client.update_session(
@@ -890,7 +1060,7 @@ class AiAgentPage(BasePage):
             self._rebuild_chat_list()
         except Exception as exc:
             self.chat_view.set_permission_mode(prev_mode, trade_env=trade_env)
-            show_toast(self, f"切换权限档位失败：{exc}", kind="error")
+            show_toast(self, f"切换权限档位失败：{exc}", self.context.theme.tokens, level="error")
 
     def _rename_chat_session(self, session_id: str) -> None:
         """重命名当前对话会话。"""
@@ -916,7 +1086,105 @@ class AiAgentPage(BasePage):
             self._rebuild_chat_list()
             self.chat_view.title_label.setText(new_title.strip())
         except Exception as exc:
-            show_toast(self, f"重命名失败：{exc}", kind="error")
+            show_toast(self, f"重命名失败：{exc}", self.context.theme.tokens, level="error")
+
+    def _export_chat_report(self, session_id: str) -> None:
+        """将当前会话记录导出为本地 Markdown 报告文件。"""
+        messages = self.chat_view.session_messages()
+        if not messages:
+            show_toast(self, "当前对话暂无可导出内容", self.context.theme.tokens, level="info")
+            return
+        title = self.chat_view.title_label.text().strip() or "AI对话报告"
+        default_name = f"{title.replace('/', '_').replace(' ', '_')}.md"
+        file_path, _ = QFileDialog.getSaveFileName(
+            self,
+            "导出报告",
+            default_name,
+            "Markdown 文档 (*.md);;文本文件 (*.txt)",
+        )
+        if not file_path:
+            return
+        lines: list[str] = [f"# {title}", ""]
+        for m in messages:
+            role_name = "用户" if str(m.get("role") or "") == "user" else "AI 助手"
+            ts_str = _format_session_time(m.get("created_at_ms"))
+            header = f"## {role_name}" + (f" · {ts_str}" if ts_str else "")
+            lines.append(header)
+            lines.append("")
+            lines.append(str(m.get("content") or "").strip())
+            lines.append("")
+        try:
+            with open(file_path, "w", encoding="utf-8") as fh:
+                fh.write("\n".join(lines))
+            show_toast(self, f"报告已导出：{file_path}", self.context.theme.tokens, level="success")
+        except OSError as exc:
+            show_toast(self, f"导出失败：{exc}", self.context.theme.tokens, level="error")
+
+    def _clear_chat_history(self, session_id: str) -> None:
+        """确认后删除当前会话并切换至干净视图或新会话。"""
+        if not session_id or self._chat_client is None:
+            return
+        reply = QMessageBox.question(
+            self,
+            "清除历史",
+            "确认删除当前对话及其全部消息记录？此操作不可撤销。",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            self._chat_client.delete_session(session_id)
+            self._chat_sessions = [
+                s for s in self._chat_sessions if str(s.get("session_id") or "") != session_id
+            ]
+            self._active_chat_session_id = ""
+            self._rebuild_chat_list()
+            if self._chat_sessions:
+                next_sid = str(self._chat_sessions[0].get("session_id") or "")
+                if next_sid:
+                    self._select_chat_session(next_sid)
+            else:
+                self._select_auto_stream()
+            show_toast(self, "已清除当前对话历史", self.context.theme.tokens, level="success")
+        except Exception as exc:
+            show_toast(self, f"清除失败：{exc}", self.context.theme.tokens, level="error")
+
+    def _on_report_action_requested(self, action_key: str, data: dict[str, Any]) -> None:
+        """响应研判报告卡片底部快捷操作按钮。"""
+        symbol = str(data.get("symbol") or "当前标的")
+        if action_key == "export_report":
+            raw_md = str(data.get("raw_markdown") or "").strip()
+            if raw_md:
+                title = str(data.get("title") or "研判报告")
+                default_name = f"{title.replace('/', '_').replace(' ', '_')}.md"
+                file_path, _ = QFileDialog.getSaveFileName(
+                    self, "导出完整报告", default_name, "Markdown 文档 (*.md)"
+                )
+                if file_path:
+                    try:
+                        with open(file_path, "w", encoding="utf-8") as fh:
+                            fh.write(raw_md)
+                        show_toast(
+                            self, f"已导出：{file_path}", self.context.theme.tokens, level="success"
+                        )
+                    except OSError as exc:
+                        show_toast(
+                            self, f"导出失败：{exc}", self.context.theme.tokens, level="error"
+                        )
+            else:
+                self._export_chat_report(self._active_chat_session_id)
+        elif action_key == "create_grid":
+            self.navigation_requested.emit("strategy")
+            show_toast(
+                self, f"已跳转策略管理，可基于 {symbol} 研判参数创建网格", self.context.theme.tokens
+            )
+        elif action_key == "watch":
+            show_toast(
+                self, f"已将 {symbol} 加入关注提示", self.context.theme.tokens, level="success"
+            )
+        elif action_key == "alert":
+            show_toast(self, f"已为 {symbol} 标记预警提醒", self.context.theme.tokens, level="info")
 
     def _upload_chat_attachment(self, file_path: str) -> None:
         """上传文档附件并关联到当前会话。"""
@@ -934,9 +1202,14 @@ class AiAgentPage(BasePage):
                 if isinstance(a, dict)
             ]
             self.chat_view.input_bar.set_attachments(atts)
-            show_toast(self, f"已上传并解析：{att.get('filename')}", kind="success")
+            show_toast(
+                self,
+                f"已上传并解析：{att.get('filename')}",
+                self.context.theme.tokens,
+                level="success",
+            )
         except Exception as exc:
-            show_toast(self, f"附件上传失败：{exc}", kind="error")
+            show_toast(self, f"附件上传失败：{exc}", self.context.theme.tokens, level="error")
 
     def _send_chat_message(self, text: str) -> None:
         """发送消息并进入流式生成状态。"""
@@ -945,10 +1218,12 @@ class AiAgentPage(BasePage):
         self.chat_view.append_message({"role": "user", "content": text})
         self.chat_view.begin_streaming()
         try:
+            selected_model = self.chat_view.selected_model_id() or None
             res = self._chat_client.send_message(
                 self._active_chat_session_id,
                 text,
                 attachment_ids=list(self._pending_chat_attachments),
+                model_id=selected_model,
             )
             self._active_chat_run_id = str(res.get("run_id") or "")
             self._pending_chat_attachments.clear()
@@ -1359,27 +1634,25 @@ class AiAgentPage(BasePage):
         config_error = str(self._agent_status.get("configuration_error") or "").strip()
         enabled = bool(self._agent_config.get("enabled"))
         if config_error:
-            self.stream_item.set_status("待配置", "warning")
+            self.stream_item.set_status("• 待配置", "warning")
         elif enabled:
-            self.stream_item.set_status("运行中", "success")
+            self.stream_item.set_status("• 运行中", "success")
         else:
-            self.stream_item.set_status("已暂停", "neutral")
+            self.stream_item.set_status("• 已暂停", "neutral")
 
         count = len(self._decisions)
         if count == 0:
             self.stream_item.set_chips([("等待首次研判", "neutral")])
             return
-        chips = [(f"共 {count} 条", "neutral")]
-        countdown = _countdown_text(self._agent_status.get("next_run_ms"))
+        countdown = _countdown_text(self._agent_status.get("next_run_ms")).replace("下次 ", "")
         if countdown:
-            chips.append((countdown, "neutral"))
+            summary = f"{count}条 · {countdown}"
         elif self._agent_status.get("running"):
-            chips.append(("研判中", "accent"))
+            summary = f"{count}条 · 研判中"
         else:
             latest_ts = _short_time_text(self._decisions[0].get("created_at_ms"))
-            if latest_ts:
-                chips.append((latest_ts, "neutral"))
-        self.stream_item.set_chips(chips)
+            summary = f"{count}条 · {latest_ts}" if latest_ts else f"{count}条"
+        self.stream_item.set_chips([(summary, "neutral")])
 
     def _grouped_tool_calls(self) -> dict[str, list[dict[str, Any]]]:
         """按 execution_id 聚合真实工具调用记录，并保持正序展示。"""

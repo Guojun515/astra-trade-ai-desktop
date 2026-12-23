@@ -1,24 +1,47 @@
-"""对话消息气泡组件：流式文本更新、思考折叠、工具标签、结构化卡片与 Token 尾注。"""
+"""对话消息气泡组件：右对齐浅蓝用户气泡 + 左对齐全宽 AI 回复与折叠式思考/工具面板。"""
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
 
-from astra_trade.desktop.components.chat.cards import FileCard, TableCard, ToolCallChips
+from astra_trade.desktop.components.chat.cards import (
+    FileCard,
+    MarketReportCard,
+    TableCard,
+    ToolCallChips,
+    extract_market_report_data,
+)
 
 
-class MessageBubble(QFrame):
-    """单条用户或助手消息气泡。"""
+def _format_msg_time(ts_ms: Any) -> str:
+    """将毫秒时间戳格式化为简洁时间文本。"""
+    if ts_ms in (None, "", 0):
+        return ""
+    try:
+        dt = datetime.fromtimestamp(float(ts_ms) / 1000.0)
+    except (TypeError, ValueError, OverflowError, OSError):
+        return ""
+    if dt.date() == datetime.now().date():
+        return dt.strftime("%H:%M")
+    return dt.strftime("%m-%d %H:%M")
+
+
+class MessageBubble(QWidget):
+    """单条用户或助手消息单元。"""
+
+    report_action_requested = Signal(str, dict)
 
     def __init__(
         self,
@@ -32,6 +55,7 @@ class MessageBubble(QFrame):
         prompt_tokens: int = 0,
         completion_tokens: int = 0,
         latency_ms: int = 0,
+        created_at_ms: Any = None,
         status: str = "done",
         error: str = "",
         parent: QWidget | None = None,
@@ -39,84 +63,222 @@ class MessageBubble(QFrame):
         """创建消息气泡。"""
         super().__init__(parent)
         self.role = role
+        self._is_user = role == "user"
+        self._content_text = content
         self._reasoning_text = reasoning
         self._tool_calls: list[dict[str, Any]] = list(tool_calls or [])
         self._cards: list[dict[str, Any]] = list(cards or [])
-        self.setObjectName("ChatUserBubble" if role == "user" else "ChatAssistantBubble")
+        self._model = model
+        self._prompt_tokens = int(prompt_tokens or 0)
+        self._completion_tokens = int(completion_tokens or 0)
+        self._latency_ms = int(latency_ms or 0)
+        self._created_at_ms = created_at_ms
+        self._status = status
+        self._trace_expanded = True
 
-        root = QVBoxLayout(self)
-        root.setContentsMargins(12, 10, 12, 8)
-        root.setSpacing(6)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        outer = QHBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
 
-        role_lbl = QLabel("我" if role == "user" else "AI 助手", self)
-        role_lbl.setObjectName("Muted")
-        root.addWidget(role_lbl)
+        if self._is_user:
+            user_col = QVBoxLayout()
+            user_col.setContentsMargins(0, 0, 0, 0)
+            user_col.setSpacing(4)
 
-        # 思考过程折叠区（仅助手消息）
-        self.reasoning_toggle = QPushButton("▸ 思考过程", self)
-        self.reasoning_toggle.setObjectName("Ghost")
+            bubble_row = QHBoxLayout()
+            bubble_row.setContentsMargins(0, 0, 0, 0)
+            bubble_row.addStretch(1)
+            self.surface = QFrame(self)
+            self.surface.setObjectName("ChatUserBubble")
+            self.surface.setMaximumWidth(680)
+            self.surface.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
+            root = QVBoxLayout(self.surface)
+            root.setContentsMargins(14, 10, 14, 10)
+            root.setSpacing(4)
+            bubble_row.addWidget(self.surface, 0, Qt.AlignmentFlag.AlignRight)
+            user_col.addLayout(bubble_row)
+
+            ts_text = _format_msg_time(created_at_ms)
+            self.meta_label = QLabel(ts_text, self)
+            self.meta_label.setObjectName("ChatMetaLabel")
+            self.meta_label.setAlignment(Qt.AlignmentFlag.AlignRight)
+            self.meta_label.setVisible(bool(ts_text))
+            user_col.addWidget(self.meta_label)
+            outer.addLayout(user_col, 1)
+
+            self.body_label = QLabel(content, self.surface)
+            self.body_label.setObjectName("ChatUserBody")
+            self.body_label.setWordWrap(True)
+            self.body_label.setTextFormat(Qt.TextFormat.PlainText)
+            self.body_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            root.addWidget(self.body_label)
+
+            # 占位引用，保持外部接口统一
+            self.trace_card = QFrame(self.surface)
+            self.trace_card.hide()
+            self.reasoning_toggle = QPushButton(self.surface)
+            self.reasoning_toggle.hide()
+            self.trace_meta_label = QLabel(self.surface)
+            self.trace_meta_label.hide()
+            self.reasoning_block = QFrame(self.surface)
+            self.reasoning_block.hide()
+            self.reasoning_label = QLabel(self.surface)
+            self.reasoning_label.hide()
+            self.model_badge = QLabel(self.surface)
+            self.model_badge.hide()
+            self.error_label = QLabel(self.surface)
+            self.error_label.hide()
+            self._tools_box = QVBoxLayout()
+            self._cards_box = QVBoxLayout()
+            return
+
+        # ---------------- AI 回复：左对齐全宽布局 ----------------
+        self.surface = QFrame(self)
+        self.surface.setObjectName("ChatAssistantBubble")
+        self.surface.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        outer.addWidget(self.surface, 1)
+
+        root = QVBoxLayout(self.surface)
+        root.setContentsMargins(0, 2, 0, 4)
+        root.setSpacing(10)
+
+        # 头部：Agent 头像 + 名称 + 当前模型标识 + 时间戳
+        id_row = QHBoxLayout()
+        id_row.setContentsMargins(0, 0, 0, 0)
+        id_row.setSpacing(8)
+        avatar = QLabel("AI", self.surface)
+        avatar.setObjectName("ChatAgentAvatar")
+        avatar.setFixedSize(26, 26)
+        avatar.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        name_lbl = QLabel("AI 助手", self.surface)
+        name_lbl.setObjectName("ChatAgentName")
+        self.model_badge = QLabel(model, self.surface)
+        self.model_badge.setObjectName("ChatModelBadge")
+        self.model_badge.setVisible(bool(model))
+        id_row.addWidget(avatar, 0, Qt.AlignmentFlag.AlignVCenter)
+        id_row.addWidget(name_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
+        id_row.addWidget(self.model_badge, 0, Qt.AlignmentFlag.AlignVCenter)
+        id_row.addStretch(1)
+        ts_lbl = QLabel(_format_msg_time(created_at_ms), self.surface)
+        ts_lbl.setObjectName("ChatMetaLabel")
+        ts_lbl.setVisible(bool(ts_lbl.text()))
+        id_row.addWidget(ts_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
+        root.addLayout(id_row)
+
+        # 折叠式「思考与工具调用」独立面板
+        self.trace_card = QFrame(self.surface)
+        self.trace_card.setObjectName("ChatTraceCard")
+        trace_layout = QVBoxLayout(self.trace_card)
+        trace_layout.setContentsMargins(12, 8, 12, 10)
+        trace_layout.setSpacing(8)
+
+        trace_hdr = QHBoxLayout()
+        trace_hdr.setContentsMargins(0, 0, 0, 0)
+        trace_hdr.setSpacing(8)
+        self.reasoning_toggle = QPushButton(self._trace_title_text(), self.trace_card)
+        self.reasoning_toggle.setObjectName("ChatReasoningToggle")
         self.reasoning_toggle.setCheckable(True)
+        self.reasoning_toggle.setChecked(self._trace_expanded)
         self.reasoning_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.reasoning_toggle.toggled.connect(self._toggle_reasoning)
-        self.reasoning_label = QLabel(reasoning, self)
+        self.reasoning_toggle.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
+        self.reasoning_toggle.toggled.connect(self._toggle_trace)
+
+        self.trace_meta_label = QLabel("", self.trace_card)
+        self.trace_meta_label.setObjectName("ChatMetaLabel")
+        trace_hdr.addWidget(self.reasoning_toggle, 0, Qt.AlignmentFlag.AlignLeft)
+        trace_hdr.addStretch(1)
+        trace_hdr.addWidget(self.trace_meta_label, 0, Qt.AlignmentFlag.AlignRight)
+        trace_layout.addLayout(trace_hdr)
+
+        self._trace_body = QWidget(self.trace_card)
+        tb_layout = QVBoxLayout(self._trace_body)
+        tb_layout.setContentsMargins(0, 0, 0, 0)
+        tb_layout.setSpacing(8)
+
+        self.reasoning_block = QFrame(self._trace_body)
+        self.reasoning_block.setObjectName("ChatReasoningBlock")
+        rb_layout = QVBoxLayout(self.reasoning_block)
+        rb_layout.setContentsMargins(10, 6, 10, 6)
+        rb_layout.setSpacing(0)
+        self.reasoning_label = QLabel(reasoning, self.reasoning_block)
         self.reasoning_label.setObjectName("Muted")
         self.reasoning_label.setWordWrap(True)
         self.reasoning_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.reasoning_label.hide()
-        if not reasoning:
-            self.reasoning_toggle.hide()
-        root.addWidget(self.reasoning_toggle)
-        root.addWidget(self.reasoning_label)
+        rb_layout.addWidget(self.reasoning_label)
+        self.reasoning_block.setVisible(bool(reasoning))
+        tb_layout.addWidget(self.reasoning_block)
 
-        # 工具调用标签容器
         self._tools_box = QVBoxLayout()
         self._tools_box.setContentsMargins(0, 0, 0, 0)
-        self._tools_box.setSpacing(4)
-        root.addLayout(self._tools_box)
+        self._tools_box.setSpacing(6)
+        tb_layout.addLayout(self._tools_box)
+        trace_layout.addWidget(self._trace_body)
+
+        root.addWidget(self.trace_card)
         if self._tool_calls:
             self._rebuild_tools()
+        self._sync_trace_visibility()
 
-        # 正文
-        self.body_label = QLabel(content or ("…" if status == "streaming" else ""), self)
+        # 正文与结构化报告/卡片容器
+        self.body_label = QLabel(self.surface)
+        self.body_label.setObjectName("ChatBody")
         self.body_label.setWordWrap(True)
-        self.body_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.body_label.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+            | Qt.TextInteractionFlag.LinksAccessibleByMouse
+        )
+        self.body_label.setOpenExternalLinks(True)
         root.addWidget(self.body_label)
 
-        # 结构化卡片容器（Table / File）
         self._cards_box = QVBoxLayout()
         self._cards_box.setContentsMargins(0, 0, 0, 0)
-        self._cards_box.setSpacing(6)
+        self._cards_box.setSpacing(8)
         root.addLayout(self._cards_box)
-        if self._cards:
-            self._rebuild_cards()
 
         # 错误提示
-        self.error_label = QLabel(error, self)
+        self.error_label = QLabel(error, self.surface)
         self.error_label.setWordWrap(True)
         self.error_label.setObjectName("DangerText")
-        if not error:
-            self.error_label.hide()
+        self.error_label.setVisible(bool(error))
         root.addWidget(self.error_label)
 
-        # 尾注（模型、Token、耗时）
+        # 底部状态/元信息行（仅在无 TraceCard 时补充显示）
         self.footer_row = QHBoxLayout()
-        self.footer_row.setContentsMargins(0, 2, 0, 0)
-        self.meta_label = QLabel(self)
-        self.meta_label.setObjectName("Muted")
+        self.footer_row.setContentsMargins(0, 0, 0, 0)
+        self.meta_label = QLabel(self.surface)
+        self.meta_label.setObjectName("ChatMetaLabel")
         self.footer_row.addWidget(self.meta_label)
         self.footer_row.addStretch(1)
         root.addLayout(self.footer_row)
+
+        self._render_body_and_cards(markdown=(status != "streaming"))
         self.update_meta(
             model=model,
-            prompt_tokens=prompt_tokens,
-            completion_tokens=completion_tokens,
-            latency_ms=latency_ms,
+            prompt_tokens=self._prompt_tokens,
+            completion_tokens=self._completion_tokens,
+            latency_ms=self._latency_ms,
             status=status,
         )
 
-    def _toggle_reasoning(self, checked: bool) -> None:
-        self.reasoning_toggle.setText("▾ 思考过程" if checked else "▸ 思考过程")
-        self.reasoning_label.setVisible(checked)
+    def _trace_title_text(self) -> str:
+        arrow = "▾" if self._trace_expanded else "▸"
+        n = len(self._tool_calls)
+        if n > 0:
+            return f"{arrow} 思考与工具调用 ({n})"
+        return f"{arrow} 思考过程"
+
+    def _toggle_trace(self, checked: bool) -> None:
+        self._trace_expanded = bool(checked)
+        self._trace_body.setVisible(self._trace_expanded)
+        self.reasoning_toggle.setText(self._trace_title_text())
+
+    def _sync_trace_visibility(self) -> None:
+        has_trace = bool(self._reasoning_text or self._tool_calls)
+        self.trace_card.setVisible(has_trace)
+        self.reasoning_block.setVisible(bool(self._reasoning_text))
+        self.reasoning_toggle.setText(self._trace_title_text())
+        self._trace_body.setVisible(self._trace_expanded)
 
     def _rebuild_tools(self) -> None:
         while self._tools_box.count():
@@ -124,41 +286,83 @@ class MessageBubble(QFrame):
             if item and item.widget() is not None:
                 item.widget().deleteLater()
         if self._tool_calls:
-            self._tools_box.addWidget(ToolCallChips(self._tool_calls, self))
+            self._tools_box.addWidget(ToolCallChips(self._tool_calls, self._trace_body))
 
-    def _rebuild_cards(self) -> None:
+    def _render_body_and_cards(self, *, markdown: bool = False) -> None:
         while self._cards_box.count():
             item = self._cards_box.takeAt(0)
             if item and item.widget() is not None:
                 item.widget().deleteLater()
+
+        has_explicit_report = any(str(c.get("type") or "") == "report" for c in self._cards)
+        auto_report = (
+            extract_market_report_data(
+                self._content_text,
+                self._tool_calls,
+                updated_at=_format_msg_time(self._created_at_ms),
+            )
+            if (markdown and not has_explicit_report and self._content_text)
+            else None
+        )
+
+        if auto_report is not None or has_explicit_report:
+            self.body_label.hide()
+        else:
+            initial_text = self._content_text or ("思考中…" if self._status == "streaming" else "")
+            self.body_label.setTextFormat(
+                Qt.TextFormat.MarkdownText
+                if (markdown and self._content_text)
+                else Qt.TextFormat.PlainText
+            )
+            self.body_label.setText(initial_text)
+            self.body_label.setVisible(bool(initial_text))
+
+        if auto_report is not None:
+            rc = MarketReportCard(auto_report, self.surface)
+            rc.action_requested.connect(self.report_action_requested.emit)
+            self._cards_box.addWidget(rc)
+
         for card in self._cards:
             ctype = str(card.get("type") or "")
-            if ctype == "file":
-                self._cards_box.addWidget(FileCard(card, self))
+            if ctype == "report":
+                rc = MarketReportCard(card, self.surface)
+                rc.action_requested.connect(self.report_action_requested.emit)
+                self._cards_box.addWidget(rc)
+            elif ctype == "file":
+                self._cards_box.addWidget(FileCard(card, self.surface))
             elif ctype == "table" and isinstance(card.get("rows"), list):
                 self._cards_box.addWidget(
-                    TableCard(str(card.get("title") or "数据表格"), card["rows"], self)
+                    TableCard(str(card.get("title") or "数据表格"), card["rows"], self.surface)
                 )
 
-    def set_content(self, text: str) -> None:
-        """更新气泡正文（用于流式节流刷新）。"""
-        self.body_label.setText(text)
+    def set_content(self, text: str, *, markdown: bool = False) -> None:
+        """更新气泡正文（流式阶段使用纯文本避免抖动，完成态切换 Markdown 或研判卡）。"""
+        self._content_text = text
+        if self._is_user:
+            self.body_label.setText(text)
+            self.body_label.setVisible(bool(text))
+            return
+        self._render_body_and_cards(markdown=markdown)
 
     def set_reasoning(self, text: str) -> None:
-        """更新思考过程文本并显示折叠按钮。"""
+        """更新思考过程文本并显示折叠卡片。"""
         self._reasoning_text = text
         self.reasoning_label.setText(text)
-        self.reasoning_toggle.setVisible(bool(text))
+        if not self._is_user:
+            self._sync_trace_visibility()
 
     def set_tool_calls(self, tool_calls: list[dict[str, Any]]) -> None:
-        """更新工具调用标签。"""
+        """更新工具调用胶囊网格。"""
         self._tool_calls = list(tool_calls)
-        self._rebuild_tools()
+        if not self._is_user:
+            self._rebuild_tools()
+            self._sync_trace_visibility()
 
     def set_cards(self, cards: list[dict[str, Any]]) -> None:
         """更新结构化卡片。"""
         self._cards = list(cards)
-        self._rebuild_cards()
+        if not self._is_user:
+            self._render_body_and_cards(markdown=(self._status != "streaming"))
 
     def set_error(self, error: str) -> None:
         """显示错误文本。"""
@@ -174,18 +378,26 @@ class MessageBubble(QFrame):
         latency_ms: int = 0,
         status: str = "done",
     ) -> None:
-        """刷新底部 Token/模型/耗时摘要。"""
-        if self.role != "assistant":
-            self.meta_label.hide()
+        """刷新思考卡片右上角与底部元信息。"""
+        self._status = status
+        if self._is_user:
             return
+        self._model = model or self._model
+        self._prompt_tokens = int(prompt_tokens or self._prompt_tokens)
+        self._completion_tokens = int(completion_tokens or self._completion_tokens)
+        self._latency_ms = int(latency_ms or self._latency_ms)
+
+        self.model_badge.setText(self._model)
+        self.model_badge.setVisible(bool(self._model))
+
         parts: list[str] = []
-        if model:
-            parts.append(model)
-        total = int(prompt_tokens or 0) + int(completion_tokens or 0)
+        if self._latency_ms:
+            parts.append(f"{self._latency_ms / 1000.0:.2f}s")
+        total = self._prompt_tokens + self._completion_tokens
         if total:
             parts.append(f"{total} tokens")
-        if latency_ms:
-            parts.append(f"{latency_ms / 1000.0:.2f}s")
+        if self._model:
+            parts.append(self._model)
         if status == "streaming":
             parts.append("生成中…")
         elif status == "cancelled":
@@ -193,8 +405,11 @@ class MessageBubble(QFrame):
         elif status == "error":
             parts.append("失败")
         text = " · ".join(parts)
+
+        self.trace_meta_label.setText(text)
+        has_trace = bool(self._reasoning_text or self._tool_calls)
         self.meta_label.setText(text)
-        self.meta_label.setVisible(bool(text))
+        self.meta_label.setVisible(bool(text) and not has_trace)
 
 
 __all__ = ["MessageBubble"]

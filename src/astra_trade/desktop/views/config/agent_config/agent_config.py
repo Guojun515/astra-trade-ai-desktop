@@ -50,6 +50,11 @@ _TRADE_MODES = (
     (AgentTradeMode.DIRECT.value, "直接交易"),
     (AgentTradeMode.GRID.value, "网格交易"),
 )
+_MCP_TRANSPORT_LABELS = {
+    "stdio": "本地命令（stdio）",
+    "streamable_http": "远程 HTTP（Streamable）",
+}
+
 _BUILTIN_TOOLS = (
     ("get_market_data", "读取实时行情快照", "只读"),
     ("get_kline", "读取 K 线历史", "只读"),
@@ -60,6 +65,19 @@ _BUILTIN_TOOLS = (
     ("update_strategy", "调整运行中策略参数", "写操作"),
     ("close_position", "请求平仓或提前止损", "写操作"),
 )
+
+
+def _http_error_detail(exc: Exception) -> str:
+    """尽量从 ``httpx.HTTPStatusError`` 响应体提取后端 JSON ``detail`` 信息。"""
+    response = getattr(exc, "response", None)
+    if response is not None:
+        try:
+            body = response.json()
+            if isinstance(body, dict) and body.get("detail"):
+                return str(body["detail"])
+        except Exception:
+            pass
+    return str(exc)
 
 
 class AgentConfigPage(BasePage):
@@ -404,15 +422,36 @@ class AgentConfigPage(BasePage):
         self.stack.addWidget(tab)
 
     def _build_skill_tab(self) -> None:
-        """构建页签 2：展示当前 Agent 实际使用的系统提示词。"""
+        """构建页签 2：提示词与 Skill（与「工具与 MCP」保持统一的顶部切换布局）。"""
         tab = QWidget(self.stack)
-        row = QHBoxLayout(tab)
-        row.setContentsMargins(0, 8, 0, 0)
+        layout = QVBoxLayout(tab)
+        layout.setContentsMargins(0, 8, 0, 0)
+        layout.setSpacing(12)
+
+        outer_panel = Panel(
+            "提示词与 Skill",
+            "管理当前 Agent 生效的系统提示词与已安装的声明式 Skill 包",
+            tab,
+        )
+        seg = SegmentedControl(["系统提示词", "已安装 Skill"], outer_panel)
+        outer_panel.add_header_action(seg)
+
+        sub_stack = QStackedWidget(outer_panel)
+        seg.changed.connect(lambda val: sub_stack.setCurrentIndex(0 if val == "系统提示词" else 1))
+
+        # 子视图 0：系统提示词（左列表 + 右编辑器，全高自适应）
+        prompt_view = QWidget(sub_stack)
+        row = QHBoxLayout(prompt_view)
+        row.setContentsMargins(0, 6, 0, 0)
         row.setSpacing(14)
 
-        left = Panel("系统提示词", "当前 Agent 实际生效的内置提示词", tab)
-        left.setFixedWidth(330)
-        left.setMaximumHeight(640)
+        left = QFrame(prompt_view)
+        left.setObjectName("SubCard")
+        left.setFixedWidth(300)
+        left.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Expanding)
+        left_layout = QVBoxLayout(left)
+        left_layout.setContentsMargins(10, 10, 10, 10)
+        left_layout.setSpacing(8)
         prompt_scroll = QScrollArea(left)
         prompt_scroll.setWidgetResizable(True)
         prompt_scroll.setFrameShape(QFrame.Shape.NoFrame)
@@ -425,11 +464,11 @@ class AgentConfigPage(BasePage):
         prompt_list_layout.setSpacing(6)
         prompt_list_layout.addStretch(1)
         prompt_scroll.setWidget(prompt_list_box)
-        left.add_widget(prompt_scroll, 1)
+        left_layout.addWidget(prompt_scroll, 1)
         row.addWidget(left)
 
-        self.prompt_panel = Panel("提示词内容", "", tab)
-        self.prompt_panel.setMaximumHeight(640)
+        self.prompt_panel = Panel("提示词内容", "", prompt_view)
+        self.prompt_panel.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.prompt_panel.subtitle_label.setWordWrap(True)
         self._prompt_records: dict[str, dict[str, Any]] = {}
         self._current_prompt_key = ""
@@ -461,31 +500,58 @@ class AgentConfigPage(BasePage):
         self.prompt_editor.setReadOnly(True)
         self.prompt_panel.add_widget(self.prompt_editor, 1)
         row.addWidget(self.prompt_panel, 1)
+        sub_stack.addWidget(prompt_view)
 
-        # 底部轻量 Skill 导入与启停区
+        # 子视图 1：已安装 Skill（与「外部 MCP 服务」完全对称的全宽管理布局）
+        skill_view = QWidget(sub_stack)
+        s_layout = QVBoxLayout(skill_view)
+        s_layout.setContentsMargins(0, 6, 0, 0)
+        s_layout.setSpacing(10)
+        s_layout.addWidget(
+            AlertBanner(
+                "新导入的 Skill 默认处于停用状态；启用后可在「AI Agent」对话输入框按会话勾选激活。",
+                "info",
+                skill_view,
+            )
+        )
         skill_bar = QHBoxLayout()
-        skill_bar.setContentsMargins(0, 6, 0, 0)
+        skill_bar.setContentsMargins(0, 0, 0, 0)
         skill_bar.setSpacing(8)
-        self.skill_summary_label = QLabel("已安装 Skill：0 个", left)
+        self.skill_summary_label = QLabel("已安装 Skill：0 个", skill_view)
         self.skill_summary_label.setObjectName("Muted")
-        self.import_skill_btn = QPushButton("导入本地 Skill…", left)
-        self.import_skill_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.import_skill_btn.clicked.connect(self._import_local_skill)
-        self.browse_skill_btn = QPushButton("市场索引", left)
+        self.browse_skill_btn = QPushButton("市场索引", skill_view)
         self.browse_skill_btn.setObjectName("Ghost")
         self.browse_skill_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.browse_skill_btn.clicked.connect(self._browse_skill_market)
+        self.import_skill_btn = QPushButton("导入本地 Skill…", skill_view)
+        self.import_skill_btn.setObjectName("Primary")
+        self.import_skill_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.import_skill_btn.clicked.connect(self._import_local_skill)
         skill_bar.addWidget(self.skill_summary_label, 1)
         skill_bar.addWidget(self.browse_skill_btn)
         skill_bar.addWidget(self.import_skill_btn)
-        left.add_layout(skill_bar)
+        s_layout.addLayout(skill_bar)
 
+        self.skill_list_layout = QVBoxLayout()
+        self.skill_list_layout.setContentsMargins(0, 4, 0, 0)
+        self.skill_list_layout.setSpacing(6)
+        s_layout.addLayout(self.skill_list_layout)
+        s_layout.addStretch(1)
+        sub_stack.addWidget(skill_view)
+
+        outer_panel.add_widget(sub_stack, 1)
+        layout.addWidget(outer_panel, 1)
         self.stack.addWidget(tab)
 
     def save_chat_settings(self) -> None:
         """保存对话预算、频率与隐私设置到 ``PUT /api/chat/settings``。"""
         if not self.context.token:
-            show_toast(self, "未连接后台服务，无法保存对话设置", kind="warning")
+            show_toast(
+                self,
+                "未连接后台服务，无法保存对话设置",
+                self.context.theme.tokens,
+                level="warning",
+            )
             return
         import httpx
 
@@ -506,9 +572,9 @@ class AgentConfigPage(BasePage):
                     json=payload,
                 )
                 resp.raise_for_status()
-            show_toast(self, "对话设置已保存", kind="success")
+            show_toast(self, "对话设置已保存", self.context.theme.tokens, level="success")
         except Exception as exc:
-            error(self, "保存失败", f"对话设置保存失败：{exc}")
+            error(self, "保存失败", f"对话设置保存失败：{_http_error_detail(exc)}")
 
     def _select_prompt(self, key: str) -> None:
         """切换左侧提示词项并在右侧展示其完整内容。"""
@@ -654,10 +720,19 @@ class AgentConfigPage(BasePage):
         self.mcp_name_input = QLineEdit(ext_box)
         self.mcp_name_input.setPlaceholderText("MCP 名称（如 Notion）")
         self.mcp_transport_combo = ComboBox(ext_box)
-        self.mcp_transport_combo.addItem("stdio", "stdio")
-        self.mcp_transport_combo.addItem("Streamable HTTP", "streamable_http")
+        self.mcp_transport_combo.addItem(_MCP_TRANSPORT_LABELS["stdio"], "stdio")
+        self.mcp_transport_combo.addItem(
+            _MCP_TRANSPORT_LABELS["streamable_http"], "streamable_http"
+        )
         self.mcp_endpoint_input = QLineEdit(ext_box)
-        self.mcp_endpoint_input.setPlaceholderText("命令或 HTTP URL（如 npx notion-mcp）")
+        self.mcp_endpoint_input.setPlaceholderText("启动命令（如 npx notion-mcp）")
+        self.mcp_transport_combo.currentIndexChanged.connect(
+            lambda _i: self.mcp_endpoint_input.setPlaceholderText(
+                "HTTP 服务地址（如 https://mcp.example.com）"
+                if self.mcp_transport_combo.currentData() == "streamable_http"
+                else "启动命令（如 npx notion-mcp）"
+            )
+        )
         self.add_mcp_btn = QPushButton("添加工具源", ext_box)
         self.add_mcp_btn.setObjectName("Primary")
         self.add_mcp_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -713,7 +788,7 @@ class AgentConfigPage(BasePage):
                 resp.raise_for_status()
             show_toast(self, "Skill 已导入（默认停用）", self.context.theme.tokens, level="success")
         except Exception as exc:
-            error(self, "导入失败", f"Skill 导入失败：{exc}")
+            error(self, "导入失败", f"Skill 导入失败：{_http_error_detail(exc)}")
 
     def _add_mcp_source(self) -> None:
         """提交新增外部 MCP 工具源到 ``POST /api/tool-sources``。"""
@@ -756,59 +831,31 @@ class AgentConfigPage(BasePage):
             self.mcp_list_layout.addWidget(row_lbl)
             show_toast(self, "已添加外部 MCP 工具源", self.context.theme.tokens, level="success")
         except Exception as exc:
-            error(self, "添加失败", f"添加 MCP 工具源失败：{exc}")
+            error(self, "添加失败", f"添加 MCP 工具源失败：{_http_error_detail(exc)}")
 
     def _browse_skill_market(self) -> None:
-        """浏览精选 ``index.json`` 或公开 GitHub Skill 仓库（安装后默认停用）。"""
+        """打开可视化 Skill 市场浏览与一键安装弹窗。"""
         if not self.context.token:
             show_toast(
                 self, "未连接后台服务，无法浏览市场", self.context.theme.tokens, level="warning"
             )
             return
-        import httpx
-        from PySide6.QtWidgets import QInputDialog
-
-        from astra_trade.common.config.settings import get_settings
-
-        repo, ok = QInputDialog.getText(
-            self,
-            "浏览 Skill 市场",
-            "输入 GitHub 仓库（owner/repo）或精选 index.json HTTPS 地址：",
-            text="anthropics/skills",
+        from astra_trade.desktop.views.config.agent_config.market_dialogs import (
+            SkillMarketDialog,
         )
-        if not ok or not repo.strip():
-            return
-        target = repo.strip()
-        base = get_settings().backend_url.rstrip("/")
-        try:
-            with httpx.Client(timeout=15.0, trust_env=False) as client:
-                if target.lower().startswith("https://"):
-                    resp = client.get(
-                        f"{base}/api/skills/index",
-                        headers={"X-Astra-Token": self.context.token},
-                        params={"index_url": target},
-                    )
-                else:
-                    resp = client.get(
-                        f"{base}/api/skills/github",
-                        headers={"X-Astra-Token": self.context.token},
-                        params={"repo": target},
-                    )
-                resp.raise_for_status()
-                items = resp.json()
-            names = [str(it.get("name") or "") for it in (items if isinstance(items, list) else [])]
-            preview = "、".join(names[:12]) if names else "未发现条目"
-            show_toast(
-                self,
-                f"已加载 {len(names)} 个 Skill：{preview}",
-                self.context.theme.tokens,
-                level="info",
-            )
-        except Exception as exc:
-            error(self, "浏览失败", f"获取 Skill 市场清单失败：{exc}")
+
+        dlg = SkillMarketDialog(
+            token=self.context.token,
+            tokens=self.context.theme.tokens,
+            installed_names=getattr(self, "_installed_skill_names", set()),
+            parent=self,
+        )
+        dlg.exec()
+        if dlg.did_install:
+            self.refresh(force=True)
 
     def _browse_mcp_registry(self) -> None:
-        """只读搜索官方 MCP Registry（``registry.modelcontextprotocol.io/v0.1/servers``）。"""
+        """打开可视化官方 MCP Registry 浏览与添加弹窗。"""
         if not self.context.token:
             show_toast(
                 self,
@@ -817,37 +864,19 @@ class AgentConfigPage(BasePage):
                 level="warning",
             )
             return
-        import httpx
-        from PySide6.QtWidgets import QInputDialog
-
-        from astra_trade.common.config.settings import get_settings
-
-        keyword, ok = QInputDialog.getText(
-            self,
-            "搜索官方 MCP Registry",
-            "输入关键词（至少 3 个字符，留空浏览最新列表）：",
+        from astra_trade.desktop.views.config.agent_config.market_dialogs import (
+            McpRegistryDialog,
         )
-        if not ok:
-            return
-        try:
-            with httpx.Client(timeout=15.0, trust_env=False) as client:
-                resp = client.get(
-                    f"{get_settings().backend_url.rstrip('/')}/api/tool-sources/registry",
-                    headers={"X-Astra-Token": self.context.token},
-                    params={"search": keyword.strip(), "limit": 20},
-                )
-                resp.raise_for_status()
-                items = resp.json()
-            names = [str(it.get("name") or "") for it in (items if isinstance(items, list) else [])]
-            preview = "、".join(names[:8]) if names else "未匹配到 MCP 服务"
-            show_toast(
-                self,
-                f"Registry 返回 {len(names)} 项：{preview}",
-                self.context.theme.tokens,
-                level="info",
-            )
-        except Exception as exc:
-            error(self, "查询失败", f"浏览官方 MCP Registry 失败：{exc}")
+
+        dlg = McpRegistryDialog(
+            token=self.context.token,
+            tokens=self.context.theme.tokens,
+            existing_names=getattr(self, "_mcp_source_names", set()),
+            parent=self,
+        )
+        dlg.exec()
+        if dlg.did_add:
+            self.refresh(force=True)
 
     def _build_sentiment_tab(self) -> None:
         """构建页签 4：免费舆情与数据源配置。"""
@@ -859,7 +888,7 @@ class AgentConfigPage(BasePage):
         self.tabs.set_current(name, emit=True)
 
     def _sync_stack_size_policies(self, active_index: int) -> None:
-        """只按当前页签计算高度，避免高页签把提示词页拉出视口底部导致内容被隐藏。"""
+        """只按当前页签计算高度，切页时重置滚动条并消除高页签残留空白。"""
         for idx in range(self.stack.count()):
             widget = self.stack.widget(idx)
             if widget is None:
@@ -868,8 +897,14 @@ class AgentConfigPage(BasePage):
                 QSizePolicy.Policy.Expanding if idx == active_index else QSizePolicy.Policy.Ignored
             )
             widget.setSizePolicy(policy, policy)
-            widget.adjustSize()
+            widget.updateGeometry()
+        self.stack.updateGeometry()
         self.stack.adjustSize()
+        if self.content.parentWidget() is not None:
+            self.content.parentWidget().updateGeometry()
+        bar = self._scroll.verticalScrollBar()
+        if bar is not None:
+            bar.setValue(0)
 
     def _switch_tab(self, name: str) -> None:
         """按页签名称切换。"""
@@ -906,6 +941,25 @@ class AgentConfigPage(BasePage):
             setup_cfg = client.setup_config()
         except Exception:
             setup_cfg = {}
+        skills: list[dict[str, Any]] = []
+        tool_sources: list[dict[str, Any]] = []
+        if self.context.token:
+            import httpx
+
+            from astra_trade.common.config.settings import get_settings
+
+            base = get_settings().backend_url.rstrip("/")
+            hdrs = {"X-Astra-Token": self.context.token}
+            try:
+                with httpx.Client(timeout=5.0, trust_env=False) as http:
+                    r_sk = http.get(f"{base}/api/skills", headers=hdrs)
+                    if r_sk.is_success and isinstance(r_sk.json(), list):
+                        skills = list(r_sk.json())
+                    r_ts = http.get(f"{base}/api/tool-sources", headers=hdrs)
+                    if r_ts.is_success and isinstance(r_ts.json(), list):
+                        tool_sources = list(r_ts.json())
+            except Exception:
+                pass
         return {
             "agent_config": client.agent_config(),
             "setup_config": setup_cfg,
@@ -914,6 +968,8 @@ class AgentConfigPage(BasePage):
             "exchanges": client.exchanges(),
             "intel_sources": intel_sources,
             "prompts": prompts,
+            "skills": skills,
+            "tool_sources": tool_sources,
         }
 
     def apply_data(self, data: Any) -> None:
@@ -942,6 +998,191 @@ class AgentConfigPage(BasePage):
         prompts = data.get("prompts")
         if isinstance(prompts, list) and prompts:
             self._apply_prompts(prompts)
+        if "skills" in data and isinstance(data["skills"], list):
+            self._render_skills_list(data["skills"])
+        if "tool_sources" in data and isinstance(data["tool_sources"], list):
+            self._render_mcp_list(data["tool_sources"])
+
+    def _render_skills_list(self, items: list[dict[str, Any]]) -> None:
+        self._installed_skill_names = {
+            str(it.get("name") or "") for it in items if isinstance(it, dict) and it.get("name")
+        }
+        while self.skill_list_layout.count():
+            it = self.skill_list_layout.takeAt(0)
+            if it and it.widget() is not None:
+                it.widget().deleteLater()
+        self.skill_summary_label.setText(f"已安装 Skill：{len(items)} 个")
+        if not items:
+            empty = QLabel(
+                "暂无已安装的 Skill，可通过右侧「市场索引」或「导入本地 Skill…」添加。", self
+            )
+            empty.setObjectName("Muted")
+            self.skill_list_layout.addWidget(empty)
+            return
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            sid = str(item.get("skill_id") or "")
+            name = str(item.get("name") or sid)
+            ver = str(item.get("version") or "").strip()
+            risk = str(item.get("max_risk_level") or "L1").strip().upper()
+            raw_desc = str(item.get("description") or "").strip()
+            flat_desc = " ".join(raw_desc.split())
+            summary = flat_desc if len(flat_desc) <= 160 else f"{flat_desc[:159]}…"
+            enabled = bool(item.get("enabled"))
+
+            row = QFrame(self)
+            row.setObjectName("SubCard")
+            r_layout = QHBoxLayout(row)
+            r_layout.setContentsMargins(14, 11, 14, 11)
+            r_layout.setSpacing(12)
+
+            info = QVBoxLayout()
+            info.setContentsMargins(0, 0, 0, 0)
+            info.setSpacing(4)
+            title_row = QHBoxLayout()
+            title_row.setContentsMargins(0, 0, 0, 0)
+            title_row.setSpacing(6)
+            name_lbl = QLabel(name, row)
+            name_lbl.setObjectName("CardTitle")
+            title_row.addWidget(name_lbl)
+            if ver:
+                title_row.addWidget(StatusBadge(f"v{ver}", "neutral", row))
+            if risk:
+                title_row.addWidget(StatusBadge(risk, "info", row))
+            title_row.addStretch(1)
+            info.addLayout(title_row)
+            if summary:
+                desc_lbl = QLabel(summary, row)
+                desc_lbl.setObjectName("Muted")
+                desc_lbl.setWordWrap(True)
+                desc_lbl.setToolTip(raw_desc)
+                info.addWidget(desc_lbl)
+            r_layout.addLayout(info, 1)
+
+            r_layout.addWidget(
+                StatusBadge(
+                    "已启用" if enabled else "已停用",
+                    "success" if enabled else "neutral",
+                    row,
+                )
+            )
+            toggle = ToggleSwitch(self.context.theme.tokens, row)
+            toggle.setChecked(enabled)
+            toggle.toggled.connect(lambda state, k=sid: self._toggle_skill_enabled(k, state))
+            r_layout.addWidget(toggle)
+            del_btn = QPushButton("删除", row)
+            del_btn.setObjectName("Ghost")
+            del_btn.setProperty("tone", "danger")
+            del_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            del_btn.clicked.connect(lambda _c=False, k=sid, n=name: self._delete_skill(k, n))
+            r_layout.addWidget(del_btn)
+            self.skill_list_layout.addWidget(row)
+
+    def _delete_skill(self, skill_id: str, name: str) -> None:
+        if not skill_id or not self.context.token:
+            return
+        from PySide6.QtWidgets import QMessageBox
+
+        reply = QMessageBox.question(
+            self,
+            "删除 Skill",
+            f"确认卸载并删除「{name}」？本地文件也会一并移除。",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+        import httpx
+
+        from astra_trade.common.config.settings import get_settings
+
+        try:
+            with httpx.Client(timeout=5.0, trust_env=False) as http:
+                resp = http.delete(
+                    f"{get_settings().backend_url.rstrip('/')}/api/skills/{skill_id}",
+                    headers={"X-Astra-Token": self.context.token},
+                )
+                resp.raise_for_status()
+            show_toast(self, f"已删除 Skill：{name}", self.context.theme.tokens, level="success")
+            self.refresh(force=True)
+        except Exception as exc:
+            error(self, "删除失败", f"删除 Skill 失败：{_http_error_detail(exc)}")
+
+    def _toggle_skill_enabled(self, skill_id: str, enabled: bool) -> None:
+        if not skill_id or not self.context.token:
+            return
+        import httpx
+
+        from astra_trade.common.config.settings import get_settings
+
+        try:
+            with httpx.Client(timeout=5.0, trust_env=False) as http:
+                resp = http.put(
+                    f"{get_settings().backend_url.rstrip('/')}/api/skills/{skill_id}",
+                    headers={"X-Astra-Token": self.context.token},
+                    json={"enabled": bool(enabled)},
+                )
+                resp.raise_for_status()
+            show_toast(
+                self,
+                "已启用 Skill" if enabled else "已停用 Skill",
+                self.context.theme.tokens,
+                level="success",
+            )
+            self.refresh(force=True)
+        except Exception as exc:
+            error(self, "操作失败", f"切换 Skill 状态失败：{_http_error_detail(exc)}")
+
+    def _render_mcp_list(self, items: list[dict[str, Any]]) -> None:
+        self._mcp_source_names = {
+            str(it.get("name") or "") for it in items if isinstance(it, dict) and it.get("name")
+        }
+        while self.mcp_list_layout.count():
+            it = self.mcp_list_layout.takeAt(0)
+            if it and it.widget() is not None:
+                it.widget().deleteLater()
+        if not items:
+            empty = QLabel("暂无已配置的外部 MCP 工具源。", self)
+            empty.setObjectName("Muted")
+            self.mcp_list_layout.addWidget(empty)
+            return
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get("name") or item.get("source_id") or "MCP")
+            transport = str(item.get("transport") or "stdio")
+            transport_label = _MCP_TRANSPORT_LABELS.get(transport, transport)
+            endpoint = str(item.get("endpoint") or " ".join(item.get("command") or ()))
+            enabled = bool(item.get("enabled", True))
+            row = QFrame(self)
+            row.setObjectName("SubCard")
+            r_layout = QHBoxLayout(row)
+            r_layout.setContentsMargins(14, 10, 14, 10)
+            r_layout.setSpacing(12)
+            info = QVBoxLayout()
+            info.setContentsMargins(0, 0, 0, 0)
+            info.setSpacing(3)
+            t_row = QHBoxLayout()
+            t_row.setSpacing(6)
+            name_lbl = QLabel(name, row)
+            name_lbl.setObjectName("CardTitle")
+            t_row.addWidget(name_lbl)
+            t_row.addWidget(StatusBadge(transport_label, "neutral", row))
+            t_row.addStretch(1)
+            info.addLayout(t_row)
+            if endpoint:
+                ep_lbl = QLabel(endpoint, row)
+                ep_lbl.setObjectName("Muted")
+                ep_lbl.setWordWrap(True)
+                info.addWidget(ep_lbl)
+            r_layout.addLayout(info, 1)
+            r_layout.addWidget(
+                StatusBadge(
+                    "已启用" if enabled else "已停用", "success" if enabled else "neutral", row
+                )
+            )
+            self.mcp_list_layout.addWidget(row)
 
     def _apply_prompts(self, items: list[dict[str, Any]]) -> None:
         """根据后端提示词接口数据重建或同步提示词列表。"""

@@ -124,5 +124,15 @@ class ChatApiClient:
         """读取导出物元数据。"""
         return dict(self._request("GET", f"/api/chat/exports/{export_id}"))
 
+    def list_skills(self) -> list[dict[str, Any]]:
+        """列出已安装的 Skill 清单。"""
+        data = self._request("GET", "/api/skills")
+        return list(data) if isinstance(data, list) else []
+
+    def list_tool_sources(self) -> list[dict[str, Any]]:
+        """列出已配置的外部 MCP 工具源清单。"""
+        data = self._request("GET", "/api/tool-sources")
+        return list(data) if isinstance(data, list) else []
+
 
 __all__ = ["ChatApiClient"]

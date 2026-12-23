@@ -229,6 +229,7 @@ class ChatRepository(BaseRepository[ChatSession]):
         archived: bool | None = None,
         model_id: str | None = None,
         permission_mode: str | None = None,
+        active_skills: Sequence[str] | None = None,
         summary: str | None = None,
         add_tokens: int = 0,
     ) -> ChatSessionRecord | None:
@@ -249,6 +250,11 @@ class ChatRepository(BaseRepository[ChatSession]):
                 row.model_id = model_id
             if permission_mode is not None:
                 row.permission_mode = permission_mode
+            if active_skills is not None:
+                deduped = list(
+                    dict.fromkeys(str(s).strip() for s in active_skills if str(s).strip())
+                )
+                row.active_skills_json = json.dumps(deduped, ensure_ascii=False)
             if summary is not None:
                 row.summary = summary
             if add_tokens:

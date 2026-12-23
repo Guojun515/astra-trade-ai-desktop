@@ -1,4 +1,4 @@
-"""对话工作台右侧视图组件（流式节流刷新 + 历史消息回放 + 输入栏）。"""
+"""对话工作台右侧视图组件（全宽自适应 + 顶部操作组 + 流式消息 + 底部通栏输入卡）。"""
 
 from __future__ import annotations
 
@@ -6,12 +6,12 @@ from typing import Any
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
-    QComboBox,
     QFrame,
     QHBoxLayout,
     QLabel,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -21,20 +21,26 @@ from astra_trade.desktop.components.chat.message_bubble import MessageBubble
 
 
 class ChatView(QWidget):
-    """右侧 AI 助手对话工作台。"""
+    """右侧全宽自适应 AI 助手对话工作台。"""
 
     send_requested = Signal(str)
     stop_requested = Signal()
     upload_requested = Signal(str)
     rename_requested = Signal(str)
+    export_requested = Signal(str)
+    clear_history_requested = Signal(str)
     permission_mode_changed = Signal(str)
+    model_changed = Signal(str)
+    active_skills_changed = Signal(list)
+    manage_extensions_requested = Signal()
+    report_action_requested = Signal(str, dict)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         """创建对话视图。"""
         super().__init__(parent)
         self._session_id = ""
         self._trade_env = "demo"
-        self._applying_mode = False
+        self._messages_cache: list[dict[str, Any]] = []
         self._streaming_bubble: MessageBubble | None = None
         self._pending_content = ""
         self._pending_reasoning = ""
@@ -48,70 +54,104 @@ class ChatView(QWidget):
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(8)
+        root.setSpacing(10)
 
+        # 顶部标题栏（全宽铺满，左右 18px 内边距）
         header = QHBoxLayout()
-        header.setContentsMargins(0, 0, 0, 0)
+        header.setContentsMargins(2, 0, 2, 2)
         header.setSpacing(8)
         self.title_label = QLabel("AI 对话助手", self)
-        self.title_label.setObjectName("SectionTitle")
-        self.mode_combo = QComboBox(self)
-        self.mode_combo.setToolTip("对话权限档位：只读 / 询问（默认） / 自动")
-        self.mode_combo.addItem("只读", "read_only")
-        self.mode_combo.addItem("询问", "ask")
-        self.mode_combo.addItem("自动", "auto")
-        self.mode_combo.setCurrentIndex(1)
-        self.mode_combo.currentIndexChanged.connect(self._on_mode_changed)
-        self.mode_pill = QLabel("询问模式", self)
-        self.mode_pill.setObjectName("MetaPill")
+        self.title_label.setObjectName("ChatHeaderTitle")
+        self.status_pill = QLabel("• 实时监控中", self)
+        self.status_pill.setObjectName("ChatStatusPill")
+        self.status_pill.setProperty("tone", "ok")
         self.live_auto_badge = QLabel("⚠ 实盘自动", self)
         self.live_auto_badge.setObjectName("DangerPill")
         self.live_auto_badge.hide()
-        self.model_pill = QLabel("默认模型", self)
-        self.model_pill.setObjectName("MetaPillMono")
-        header.addWidget(self.title_label)
-        header.addWidget(self.mode_combo)
-        header.addWidget(self.mode_pill)
-        header.addWidget(self.live_auto_badge)
-        header.addWidget(self.model_pill)
+        header.addWidget(self.title_label, 0, Qt.AlignmentFlag.AlignVCenter)
+        header.addWidget(self.status_pill, 0, Qt.AlignmentFlag.AlignVCenter)
+        header.addWidget(self.live_auto_badge, 0, Qt.AlignmentFlag.AlignVCenter)
         header.addStretch(1)
+
+        self.export_btn = QPushButton("导出报告", self)
+        self.export_btn.setObjectName("HeaderActionBtn")
+        self.export_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.export_btn.clicked.connect(lambda: self.export_requested.emit(self._session_id))
+
         self.rename_btn = QPushButton("重命名", self)
-        self.rename_btn.setObjectName("Ghost")
+        self.rename_btn.setObjectName("HeaderActionBtn")
         self.rename_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.rename_btn.clicked.connect(lambda: self.rename_requested.emit(self._session_id))
+
+        self.clear_btn = QPushButton("清除历史", self)
+        self.clear_btn.setObjectName("HeaderActionBtn")
+        self.clear_btn.setProperty("tone", "danger")
+        self.clear_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.clear_btn.clicked.connect(lambda: self.clear_history_requested.emit(self._session_id))
+
+        header.addWidget(self.export_btn)
         header.addWidget(self.rename_btn)
+        header.addWidget(self.clear_btn)
         root.addLayout(header)
 
+        divider = QFrame(self)
+        divider.setObjectName("HLine")
+        divider.setFixedHeight(1)
+        root.addWidget(divider)
+
+        # 全宽消息滚动区（取消居中窄列限制，禁用横向滚动条）
         self.scroll = QScrollArea(self)
         self.scroll.setWidgetResizable(True)
         self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+
         self._messages_host = QWidget(self.scroll)
+        self._messages_host.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
+        )
         self._messages_layout = QVBoxLayout(self._messages_host)
-        self._messages_layout.setContentsMargins(2, 4, 4, 4)
-        self._messages_layout.setSpacing(10)
+        self._messages_layout.setContentsMargins(2, 6, 6, 10)
+        self._messages_layout.setSpacing(16)
         self._messages_layout.addStretch(1)
         self.scroll.setWidget(self._messages_host)
         root.addWidget(self.scroll, 1)
 
+        # 底部通栏输入卡（与右侧对话区等宽对齐铺满）
         self.input_bar = ChatInput(self)
         self.input_bar.send_requested.connect(self.send_requested.emit)
         self.input_bar.stop_requested.connect(self.stop_requested.emit)
         self.input_bar.upload_requested.connect(self.upload_requested.emit)
+        self.input_bar.permission_mode_changed.connect(self._on_mode_changed)
+        self.input_bar.model_changed.connect(self.model_changed.emit)
+        self.input_bar.active_skills_changed.connect(self.active_skills_changed.emit)
+        self.input_bar.manage_extensions_requested.connect(self.manage_extensions_requested.emit)
         root.addWidget(self.input_bar)
+
+        # 保持直连引用，方便外部与测试访问
+        self.mode_combo = self.input_bar.mode_combo
+        self.model_combo = self.input_bar.model_combo
 
     def load_session(self, detail: dict[str, Any]) -> None:
         """载入并渲染完整会话详情。"""
         self._session_id = str(detail.get("session_id") or "")
         self._trade_env = str(detail.get("trade_env") or "demo")
         self.title_label.setText(str(detail.get("title") or "新对话"))
-        self.model_pill.setText(str(detail.get("model_id") or "默认模型"))
+        self.input_bar.set_selected_model(str(detail.get("model_id") or ""))
+        raw_skills = detail.get("active_skills") or []
+        self.input_bar.set_active_skills(
+            [str(s) for s in raw_skills] if isinstance(raw_skills, list) else []
+        )
         self.set_permission_mode(
             str(detail.get("permission_mode") or "ask"), trade_env=self._trade_env
         )
+        self._set_status_pill("• 实时监控中", "ok")
         self._clear_messages()
+        self._messages_cache = [
+            dict(m) for m in (detail.get("messages") or []) if isinstance(m, dict)
+        ]
         self._streaming_bubble = None
-        for msg in detail.get("messages") or []:
-            self.append_message(msg)
+        for msg in self._messages_cache:
+            self.append_message(msg, cache=False)
         atts = [
             {"filename": str(a.get("filename") or "")}
             for a in (detail.get("attachments") or [])
@@ -121,28 +161,51 @@ class ChatView(QWidget):
         self.input_bar.set_generating(False)
         self._scroll_to_bottom()
 
+    def session_messages(self) -> list[dict[str, Any]]:
+        """返回当前会话已载入的消息列表副本（用于导出报告）。"""
+        return [dict(m) for m in self._messages_cache]
+
+    def _set_status_pill(self, text: str, tone: str) -> None:
+        self.status_pill.setText(text)
+        self.status_pill.setProperty("tone", tone)
+        style = self.status_pill.style()
+        if style is not None:
+            style.unpolish(self.status_pill)
+            style.polish(self.status_pill)
+
+    def set_models(self, models: list[dict[str, Any]], *, selected_id: str | None = None) -> None:
+        """同步可用模型列表到底部模型切换器。"""
+        self.input_bar.set_models(models, selected_id=selected_id)
+
+    def set_selected_model(self, model_id: str) -> None:
+        """静默设置当前选中模型。"""
+        self.input_bar.set_selected_model(model_id)
+
+    def set_available_extensions(
+        self,
+        skills: list[dict[str, Any]],
+        plugins: list[dict[str, Any]] | None = None,
+    ) -> None:
+        """同步可用 Skill 与 MCP 插件清单到底部输入卡。"""
+        self.input_bar.set_available_extensions(skills, plugins)
+
+    def set_active_skills(self, skill_ids: list[str]) -> None:
+        """静默同步当前会话已激活 Skill 列表。"""
+        self.input_bar.set_active_skills(skill_ids)
+
+    def selected_model_id(self) -> str:
+        """读取当前选中的 ``model_id``。"""
+        return self.input_bar.selected_model_id()
+
     def set_permission_mode(self, mode: str, *, trade_env: str | None = None) -> None:
-        """同步顶栏三档权限下拉与实盘自动警示徽章。"""
+        """同步底部权限下拉、提示文案与顶栏实盘自动警示徽章。"""
         if trade_env is not None:
             self._trade_env = trade_env
         normalized = mode if mode in {"read_only", "ask", "auto"} else "ask"
-        labels = {"read_only": "只读模式", "ask": "询问模式", "auto": "自动模式"}
-        self._applying_mode = True
-        try:
-            idx = self.mode_combo.findData(normalized)
-            if idx >= 0:
-                self.mode_combo.setCurrentIndex(idx)
-            self.mode_pill.setText(labels[normalized])
-            self.live_auto_badge.setVisible(self._trade_env == "live" and normalized == "auto")
-        finally:
-            self._applying_mode = False
+        self.input_bar.set_permission_mode(normalized)
+        self.live_auto_badge.setVisible(self._trade_env == "live" and normalized == "auto")
 
-    def _on_mode_changed(self, index: int) -> None:
-        if self._applying_mode:
-            return
-        mode = str(self.mode_combo.itemData(index) or "ask")
-        labels = {"read_only": "只读模式", "ask": "询问模式", "auto": "自动模式"}
-        self.mode_pill.setText(labels.get(mode, "询问模式"))
+    def _on_mode_changed(self, mode: str) -> None:
         self.live_auto_badge.setVisible(self._trade_env == "live" and mode == "auto")
         self.permission_mode_changed.emit(mode)
 
@@ -152,8 +215,10 @@ class ChatView(QWidget):
             if item and item.widget() is not None:
                 item.widget().deleteLater()
 
-    def append_message(self, msg: dict[str, Any]) -> MessageBubble:
+    def append_message(self, msg: dict[str, Any], *, cache: bool = True) -> MessageBubble:
         """追加一条已持久化消息气泡。"""
+        if cache:
+            self._messages_cache.append(dict(msg))
         bubble = MessageBubble(
             role=str(msg.get("role") or "assistant"),
             content=str(msg.get("content") or ""),
@@ -164,10 +229,12 @@ class ChatView(QWidget):
             prompt_tokens=int(msg.get("prompt_tokens") or 0),
             completion_tokens=int(msg.get("completion_tokens") or 0),
             latency_ms=int(msg.get("latency_ms") or 0),
+            created_at_ms=msg.get("created_at_ms"),
             status=str(msg.get("status") or "done"),
             error=str(msg.get("error") or ""),
             parent=self._messages_host,
         )
+        bubble.report_action_requested.connect(self.report_action_requested.emit)
         idx = max(0, self._messages_layout.count() - 1)
         self._messages_layout.insertWidget(idx, bubble)
         self._scroll_to_bottom()
@@ -179,7 +246,11 @@ class ChatView(QWidget):
         self._pending_reasoning = ""
         self._stream_tools = []
         self._dirty_stream = False
-        self._streaming_bubble = self.append_message({"role": "assistant", "status": "streaming"})
+        self._set_status_pill("• 分析生成中", "accent")
+        self._streaming_bubble = self.append_message(
+            {"role": "assistant", "status": "streaming"},
+            cache=False,
+        )
         self.input_bar.set_generating(True)
         if not self._flush_timer.isActive():
             self._flush_timer.start()
@@ -218,9 +289,9 @@ class ChatView(QWidget):
             self._flush_timer.stop()
             msg = event.get("message") or {}
             if self._streaming_bubble is not None and isinstance(msg, dict):
-                self._streaming_bubble.set_content(str(msg.get("content") or ""))
-                self._streaming_bubble.set_reasoning(str(msg.get("reasoning") or ""))
+                self._messages_cache.append(dict(msg))
                 self._streaming_bubble.set_tool_calls(list(msg.get("tool_calls") or []))
+                self._streaming_bubble.set_reasoning(str(msg.get("reasoning") or ""))
                 self._streaming_bubble.set_cards(list(msg.get("cards") or []))
                 self._streaming_bubble.update_meta(
                     model=str(msg.get("model") or ""),
@@ -229,8 +300,13 @@ class ChatView(QWidget):
                     latency_ms=int(msg.get("latency_ms") or 0),
                     status=str(msg.get("status") or "done"),
                 )
+                self._streaming_bubble.set_content(
+                    str(msg.get("content") or ""),
+                    markdown=True,
+                )
             self._streaming_bubble = None
             self.input_bar.set_generating(False)
+            self._set_status_pill("• 实时监控中", "ok")
             self._scroll_to_bottom()
         elif ev_type == "error":
             self._flush_timer.stop()
@@ -239,6 +315,7 @@ class ChatView(QWidget):
                 self._streaming_bubble.update_meta(status="error")
             self._streaming_bubble = None
             self.input_bar.set_generating(False)
+            self._set_status_pill("• 调用异常", "danger")
 
     def _flush_streaming(self) -> None:
         if not self._dirty_stream or self._streaming_bubble is None:
@@ -247,7 +324,7 @@ class ChatView(QWidget):
         if self._pending_reasoning:
             self._streaming_bubble.set_reasoning(self._pending_reasoning)
         if self._pending_content:
-            self._streaming_bubble.set_content(self._pending_content)
+            self._streaming_bubble.set_content(self._pending_content, markdown=False)
         self._scroll_to_bottom()
 
     def _scroll_to_bottom(self) -> None:

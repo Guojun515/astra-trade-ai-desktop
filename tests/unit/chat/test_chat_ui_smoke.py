@@ -1,4 +1,4 @@
-"""T7 桌面端对话组件 offscreen 冒烟测试（含浅色/深色主题切换）。"""
+"""桌面端对话组件 offscreen 冒烟测试（全宽重构、工具网格、研判报告卡与主题切换）。"""
 
 from __future__ import annotations
 
@@ -6,6 +6,8 @@ import os
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QInputMethodEvent
 from PySide6.QtWidgets import QApplication
 
 from astra_trade.desktop.components.chat import (
@@ -13,8 +15,11 @@ from astra_trade.desktop.components.chat import (
     ChatDrawer,
     ChatView,
     FileCard,
+    MarketReportCard,
     MessageBubble,
     TableCard,
+    ToolCallChips,
+    extract_market_report_data,
 )
 from astra_trade.desktop.styles.theme_manager import ThemeManager, ThemeName
 
@@ -27,19 +32,24 @@ def _ensure_app() -> QApplication:
 
 
 def test_chat_view_streaming_cards_and_theme_switch() -> None:
-    """验证流式事件、卡片渲染与浅色/深色主题切换。"""
+    """验证流式事件、顶栏操作组、工具网格、模型切换与浅/深色主题 QSS。"""
     _ensure_app()
     theme = ThemeManager()
     view = ChatView()
     view.load_session(
         {
             "session_id": "cs_demo",
-            "title": "BTC 复盘",
+            "title": "对BTC进行分析",
             "model_id": "deepseek-chat",
             "messages": [{"role": "user", "content": "导出明细"}],
             "attachments": [{"filename": "report.pdf"}],
         }
     )
+    assert view.export_btn.text() == "导出报告"
+    assert view.rename_btn.text() == "重命名"
+    assert view.clear_btn.text() == "清除历史"
+    assert "实时监控中" in view.status_pill.text()
+
     view.begin_streaming()
     view.handle_stream_event({"type": "reasoning", "text": "先检索数据"})
     view.handle_stream_event({"type": "delta", "text": "已完成导出。"})
@@ -80,15 +90,171 @@ def test_chat_view_streaming_cards_and_theme_switch() -> None:
             },
         }
     )
+    bubbles = view.findChildren(MessageBubble)
     assert view.findChildren(TableCard)
     assert view.findChildren(FileCard)
-    assert len(view.findChildren(MessageBubble)) == 2
-    assert view.input_bar.send_btn.isHidden() is False or not view.input_bar._generating
+    assert len(bubbles) == 2
+    # 思考与工具调用折叠面板
+    ai_bubble = bubbles[1]
+    assert "思考与工具调用 (1)" in ai_bubble.reasoning_toggle.text()
+    assert "30 tokens" in ai_bubble.trace_meta_label.text()
+    assert ai_bubble.trace_card.isHidden() is False
+    ai_bubble.reasoning_toggle.click()
+    assert ai_bubble._trace_body.isHidden() is True
+    ai_bubble.reasoning_toggle.click()
+    assert ai_bubble._trace_body.isHidden() is False
 
-    # 浅色 / 深色主题样式切换冒烟（仅作用于当前控件，避免污染进程级 QApplication）
+    # 无横向滚动条 + 三档权限提示联动
+    assert view.scroll.horizontalScrollBarPolicy() == Qt.ScrollBarPolicy.ScrollBarAlwaysOff
     assert view.mode_combo.count() == 3
+    view.set_permission_mode("read_only", trade_env="demo")
+    assert "仅允许查询" in view.input_bar.hint_label.text()
+    view.set_permission_mode("ask", trade_env="demo")
+    assert "人工确认" in view.input_bar.hint_label.text()
     view.set_permission_mode("auto", trade_env="live")
     assert view.live_auto_badge.isHidden() is False
+    assert "自动执行" in view.input_bar.hint_label.text()
+
+    # 模型切换器填充与信号测试
+    changed_models: list[str] = []
+    view.model_changed.connect(changed_models.append)
+    view.set_models(
+        [
+            {
+                "model_id": "m_default",
+                "label": "DeepSeek Chat",
+                "provider_name": "DeepSeek",
+                "model_name": "deepseek-chat",
+                "enabled": True,
+                "is_default": True,
+            },
+            {
+                "model_id": "m_pro",
+                "label": "Claude Sonnet",
+                "provider_name": "Anthropic",
+                "model_name": "claude-sonnet",
+                "enabled": True,
+                "is_default": False,
+            },
+            {
+                "model_id": "m_off",
+                "label": "Disabled Model",
+                "enabled": False,
+            },
+        ]
+    )
+    # 保留会话历史里未出现在列表中的 model_id（"deepseek-chat"）不丢失，再显式刷新验证筛选
+    assert view.model_combo.count() == 4
+    view.set_models(
+        [
+            {
+                "model_id": "m_default",
+                "label": "DeepSeek Chat",
+                "provider_name": "DeepSeek",
+                "model_name": "deepseek-chat",
+                "enabled": True,
+                "is_default": True,
+            },
+            {
+                "model_id": "m_pro",
+                "label": "Claude Sonnet",
+                "provider_name": "Anthropic",
+                "model_name": "claude-sonnet",
+                "enabled": True,
+                "is_default": False,
+            },
+            {
+                "model_id": "m_off",
+                "label": "Disabled Model",
+                "enabled": False,
+            },
+        ],
+        selected_id="",
+    )
+    assert view.model_combo.count() == 3  # 跟随默认模型 + 2 个启用模型
+    view.model_combo.setCurrentIndex(2)
+    assert view.selected_model_id() == "m_pro"
+    assert changed_models == ["m_pro"]
+
+    # Skill 与 MCP 插件按钮、激活态同步及信号联动
+    ext_changes: list[list[str]] = []
+    view.active_skills_changed.connect(ext_changes.append)
+    view.set_available_extensions(
+        skills=[
+            {
+                "skill_id": "sk_1",
+                "name": "btc-swing",
+                "description": "BTC 波段分析模板",
+                "enabled": True,
+            },
+            {"skill_id": "sk_2", "name": "disabled-skill", "enabled": False},
+        ],
+        plugins=[
+            {"source_id": "mcp_1", "name": "tradingview", "transport": "stdio", "enabled": True},
+        ],
+    )
+    assert view.input_bar.plugin_btn.text() == "插件 (1) ▾"
+    view.input_bar._toggle_skill("sk_1", "btc-swing", True)
+    assert view.input_bar.skill_btn.text() == "Skill (1) ▾"
+    assert view.input_bar.active_skills() == ["sk_1"]
+    assert ext_changes == [["sk_1"]]
+    view.input_bar._toggle_skill("sk_1", "btc-swing", False)
+    assert view.input_bar.skill_btn.text() == "Skill ▾"
+    assert ext_changes[-1] == []
+
+    # 中文 IME 预编辑期间隐藏占位提示，提交或取消后自动恢复
+    editor = view.input_bar.editor
+    assert editor.placeholderText() != ""
+    QApplication.sendEvent(editor, QInputMethodEvent("zai'c", []))
+    assert editor.placeholderText() == ""
+    QApplication.sendEvent(editor, QInputMethodEvent("", []))
+    assert editor.placeholderText() != ""
+
+    # 工具胶囊响应式 4/3/2 列网格，且点击失败胶囊展开详情
+    chips = ToolCallChips(
+        [
+            {
+                "name": "get_market_data",
+                "status": "error",
+                "latency_ms": 928,
+                "arguments": {"symbol": "BTC"},
+                "error": "invalid-parameter",
+            },
+            {"name": "get_kline", "status": "ok", "latency_ms": 422},
+            {"name": "calculate_atr", "status": "ok", "latency_ms": 310},
+            {"name": "get_position", "status": "ok", "latency_ms": 18},
+        ]
+    )
+    assert chips.grid_widget._cols_for_width(820) == 4
+    assert chips.grid_widget._cols_for_width(580) == 3
+    assert chips.grid_widget._cols_for_width(400) == 2
+    assert chips.detail_frame.isHidden() is True
+    chips._buttons[0].click()
+    assert chips.detail_frame.isHidden() is False
+    assert "invalid-parameter" in chips.detail_body.text()
+    chips.deleteLater()
+
+    # 行情研判回复自动渲染为结构化 5 列指标报告卡
+    sample_md = (
+        "## 趋势研判\n"
+        "BTC-USDT 当前价格：$94,520 (+2.35%)，1H ATR 约 620，支撑位 92,000，阻力位 96,500，整体偏多。\n\n"
+        "## 衍生品与情绪\n"
+        "资金费率：+0.012%，多空比健康。\n\n"
+        "## 交易与风控建议\n"
+        "建议逢低分批网格布局，严格控制止损。"
+    )
+    report_data = extract_market_report_data(sample_md)
+    assert report_data is not None
+    assert report_data["symbol"] == "BTC/USDT"
+    assert len(report_data["metrics"]) == 5
+    report_card = MarketReportCard(report_data)
+    assert report_card.metric_grid._cols_for_width(860) == 5
+    assert report_card.metric_grid._cols_for_width(560) == 3
+    assert report_card.metric_grid._cols_for_width(360) == 2
+    fired: list[str] = []
+    report_card.action_requested.connect(lambda k, _d: fired.append(k))
+    report_card.deleteLater()
+
     card = ActionCard(
         {
             "action_id": "act_1",
@@ -108,10 +274,127 @@ def test_chat_view_streaming_cards_and_theme_switch() -> None:
 
     prev_theme = theme.theme
     try:
-        theme.set_theme(ThemeName.LIGHT)
-        view.setStyleSheet(theme.stylesheet())
-        theme.set_theme(ThemeName.DARK)
-        view.setStyleSheet(theme.stylesheet())
+        for target_theme in (ThemeName.LIGHT, ThemeName.DARK):
+            theme.set_theme(target_theme)
+            qss = theme.stylesheet()
+            for selector in (
+                "AgentSplitter",
+                "ChatSessionRow",
+                "ChatHeaderTitle",
+                "ChatStatusPill",
+                "ChatTraceCard",
+                "ChatReportCard",
+                "ReportMetricTile",
+                "ChatUserBubble",
+                "ChatAssistantBubble",
+                "ChatComposer",
+                "ComposerWarningPill",
+                "ChatToolChip",
+                "ChatReasoningToggle",
+                "DangerPill",
+            ):
+                assert selector in qss
+            view.setStyleSheet(qss)
     finally:
         theme.set_theme(prev_theme)
     view.deleteLater()
+
+
+def test_market_dialogs_persist_sources_and_show_load_more(tmp_path: object) -> None:
+    """验证 Skill 市场源持久化增删记忆与 MCP Registry 游标加载更多/短词本地过滤。"""
+    from pathlib import Path
+
+    from PySide6.QtCore import QSettings
+
+    from astra_trade.desktop.views.config.agent_config.market_dialogs import (
+        DEFAULT_SKILL_SOURCE,
+        McpRegistryDialog,
+        SkillMarketDialog,
+        SkillSourcesManagerDialog,
+    )
+
+    _ensure_app()
+    tokens = ThemeManager().tokens
+    ini_path = Path(str(tmp_path)) / "ui.ini"
+    store = QSettings(str(ini_path), QSettings.Format.IniFormat)
+
+    dlg = SkillMarketDialog(
+        token="t",
+        tokens=tokens,
+        settings=store,
+        auto_load=False,
+    )
+    assert dlg.current_source_url() == DEFAULT_SKILL_SOURCE
+    assert DEFAULT_SKILL_SOURCE == "skills.sh"
+    assert dlg.source_combo.count() == 1
+    assert dlg.source_combo.isEditable() is False
+
+    # 通过独立管理弹窗新增自定义市场源（类型下拉 + 别名 + http:// 校验 + GitHub 链接归一化）
+    mgr = SkillSourcesManagerDialog(
+        sources=dlg._sources,
+        active_url=dlg.current_source_url(),
+        tokens=tokens,
+        settings=store,
+    )
+    assert mgr.kind_combo.count() == 2
+    idx_index = mgr.kind_combo.findData("index")
+    mgr.kind_combo.setCurrentIndex(idx_index)
+    mgr.url_input.setText("http://bad.example/index.json")
+    mgr._add_source()
+    assert mgr.error_label.isHidden() is False
+    mgr.url_input.setText("owner/repo")
+    mgr._add_source()
+    assert mgr.error_label.isHidden() is False
+    custom = "https://example.com/skills/index.json"
+    mgr.name_input.setText("团队索引")
+    mgr.url_input.setText(custom)
+    mgr._add_source()
+    assert mgr.changed is True
+    assert len(mgr.sources) == 2
+    assert mgr.active_url == custom
+    # GitHub 完整链接自动归一化为 owner/repo
+    mgr.kind_combo.setCurrentIndex(mgr.kind_combo.findData("github"))
+    mgr.url_input.setText("https://github.com/myorg/my-skills")
+    mgr._add_source()
+    assert mgr.active_url == "myorg/my-skills"
+    mgr._delete_source("myorg/my-skills")
+    mgr.active_url = custom
+    from astra_trade.desktop.views.config.agent_config.market_dialogs import _save_skill_sources
+
+    _save_skill_sources(mgr.sources, custom, store)
+    mgr.deleteLater()
+    dlg.deleteLater()
+
+    # 重建主弹窗后应记住上次地址并显示别名
+    dlg2 = SkillMarketDialog(token="t", tokens=tokens, settings=store, auto_load=False)
+    assert dlg2.current_source_url() == custom
+    assert dlg2.source_combo.currentText() == "团队索引"
+    assert dlg2.source_combo.count() == 2
+
+    mgr2 = SkillSourcesManagerDialog(
+        sources=dlg2._sources,
+        active_url=dlg2.current_source_url(),
+        tokens=tokens,
+        settings=store,
+    )
+    mgr2._delete_source(custom)
+    assert len(mgr2.sources) == 1
+    assert mgr2.active_url == DEFAULT_SKILL_SOURCE
+    mgr2.deleteLater()
+    dlg2.deleteLater()
+
+    # MCP Registry 加载更多按钮与短词本地过滤
+    mcp_dlg = McpRegistryDialog(token="t", tokens=tokens, auto_load=False)
+    mcp_dlg._items = [
+        {"name": "io.test/github-mcp", "version": "1.0.0", "description": "GitHub tool"},
+        {"name": "io.test/slack-mcp", "version": "1.0.0", "description": "Slack tool"},
+    ]
+    mcp_dlg._next_cursor = "next:1.0.0"
+    mcp_dlg._render_items()
+    assert mcp_dlg.load_more_btn.isHidden() is False
+    mcp_dlg.search_input.setText("gh")
+    assert "本地筛选" in mcp_dlg.status_label.text()
+    mcp_dlg._next_cursor = ""
+    mcp_dlg._render_items()
+    assert mcp_dlg.load_more_btn.isHidden() is True
+    mcp_dlg.deleteLater()

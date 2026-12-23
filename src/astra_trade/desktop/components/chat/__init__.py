@@ -2,7 +2,13 @@
 
 from astra_trade.desktop.components.chat.action_card import ActionCard
 from astra_trade.desktop.components.chat.ask_ai import make_ask_ai_button
-from astra_trade.desktop.components.chat.cards import FileCard, TableCard, ToolCallChips
+from astra_trade.desktop.components.chat.cards import (
+    FileCard,
+    MarketReportCard,
+    TableCard,
+    ToolCallChips,
+    extract_market_report_data,
+)
 from astra_trade.desktop.components.chat.chat_drawer import ChatDrawer
 from astra_trade.desktop.components.chat.chat_input import ChatInput
 from astra_trade.desktop.components.chat.chat_view import ChatView
@@ -14,8 +20,10 @@ __all__ = [
     "ChatInput",
     "ChatView",
     "FileCard",
+    "MarketReportCard",
     "MessageBubble",
     "TableCard",
     "ToolCallChips",
+    "extract_market_report_data",
     "make_ask_ai_button",
 ]

@@ -55,13 +55,18 @@ def build_tools_router(ctx: GatewayContext, app: FastAPI) -> APIRouter:
     @router.get("/api/tool-sources/registry", dependencies=[Depends(require_token)])
     async def browse_mcp_registry_route(
         search: str = Query(default=""),
+        cursor: str = Query(default=""),
         limit: int = Query(default=20, ge=1, le=100),
-    ) -> list[dict[str, Any]]:
-        """只读浏览官方 MCP Registry ``v0.1/servers``。"""
+        include_meta: bool = Query(default=False),
+    ) -> list[dict[str, Any]] | dict[str, Any]:
+        """只读浏览官方 MCP Registry ``v0.1/servers``（支持游标分页）。"""
         from astra_trade.backend.modules.agent.chat.common.skills import SkillIndexError
 
+        svc = ExternalToolSourceService()
         try:
-            return await ExternalToolSourceService().browse_registry(search=search, limit=limit)
+            if include_meta or cursor:
+                return await svc.browse_registry_page(search=search, cursor=cursor, limit=limit)
+            return await svc.browse_registry(search=search, limit=limit)
         except SkillIndexError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
