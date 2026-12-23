@@ -1,4 +1,4 @@
-"""跨进程共享的工具定义与异常。"""
+"""Agent 工具定义、描述指纹与异常。"""
 
 from __future__ import annotations
 

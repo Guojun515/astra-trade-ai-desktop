@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from typing import Any
 
-from astra_trade.backend.infra.db import get_sessionmaker
 from astra_trade.backend.modules.agent.repository import PromptRepository
 
 from .composer import PromptComposer
@@ -13,7 +12,7 @@ from .registry import PromptRegistry
 
 def _prompt_repository() -> PromptRepository:
     """构建绑定主库的提示词覆盖仓储。"""
-    return PromptRepository(get_sessionmaker())
+    return PromptRepository.default()
 
 
 def _override_map(overrides: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:

@@ -321,10 +321,10 @@ class FakeExchangeRepository:
 
 def test_deposit_demo_funds_endpoint(monkeypatch: object) -> None:
     """验证充值端点透传金额、返回最新余额并区分错误码。"""
-    import astra_trade.backend.modules.exchange.service.exchange_service as exchange_service
+    import astra_trade.backend.modules.exchange.service.account_service as account_service
 
     repository = FakeExchangeRepository()
-    monkeypatch.setattr(exchange_service, "_exchange_repository", lambda: repository)  # type: ignore[attr-defined]
+    monkeypatch.setattr(account_service, "_exchange_repository", lambda: repository)  # type: ignore[attr-defined]
     client, _ = build_client()
     with client:
         response = client.post(
@@ -352,10 +352,10 @@ def test_deposit_demo_funds_endpoint(monkeypatch: object) -> None:
 
 def test_exchange_cash_flows_endpoint(monkeypatch: object) -> None:
     """验证资金流水端点透传账户与条数，账户不存在时返回 404。"""
-    import astra_trade.backend.modules.exchange.service.exchange_service as exchange_service
+    import astra_trade.backend.modules.exchange.service.account_service as account_service
 
     repository = FakeExchangeRepository()
-    monkeypatch.setattr(exchange_service, "_exchange_repository", lambda: repository)  # type: ignore[attr-defined]
+    monkeypatch.setattr(account_service, "_exchange_repository", lambda: repository)  # type: ignore[attr-defined]
     client, _ = build_client()
     with client:
         response = client.get(

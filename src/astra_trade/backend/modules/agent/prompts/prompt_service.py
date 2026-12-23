@@ -34,11 +34,10 @@ class PromptService:
 
     async def refresh_overrides(self) -> None:
         """从主库重新加载用户提示词覆盖并重建注册表与组合器。"""
-        from astra_trade.backend.infra.db import get_sessionmaker
         from astra_trade.backend.modules.agent.repository import PromptRepository
 
         registry = PromptRegistry()
-        overrides = await PromptRepository(get_sessionmaker()).list_overrides()
+        overrides = await PromptRepository.default().list_overrides()
         for key, reason in registry.apply_overrides(overrides):
             logger.warning("agent.prompt_override_invalid", key=key, error=reason)
         self._registry = registry

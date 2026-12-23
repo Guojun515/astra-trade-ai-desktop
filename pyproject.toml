@@ -95,7 +95,7 @@ show_error_codes = true
 plugins = ["pydantic.mypy"]
 
 [[tool.mypy.overrides]]
-module = ["PySide6.*", "shiboken6.*", "alembic.*", "langgraph.*", "pyqtgraph.*", "talib", "talib.*", "pandas", "pandas.*"]
+module = ["PySide6.*", "shiboken6.*", "alembic.*", "langgraph.*", "pyqtgraph.*", "talib", "talib.*", "pandas"]
 ignore_missing_imports = true
 
 # PySide6 在无 UI 依赖的开发环境中不可用；这些模块由可选 UI 冒烟测试覆盖。

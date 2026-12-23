@@ -34,9 +34,7 @@ logger = structlog.get_logger(__name__)
 
 def agent_repository() -> AgentRepository:
     """延迟创建 Agent 审计仓储，供装配层注入查询 Token 统计与模型调用日志。"""
-    from astra_trade.backend.infra.db import get_sessionmaker
-
-    return AgentRepository(get_sessionmaker())
+    return AgentRepository.default()
 
 
 class AgentService(ContextBuilderMixin, DecisionExecutorMixin, ReverseProbeMixin):

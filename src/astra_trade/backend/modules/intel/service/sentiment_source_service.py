@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from typing import Any
 
-from astra_trade.backend.infra.db import get_sessionmaker
 from astra_trade.backend.infra.security import SecretBox
 from astra_trade.backend.modules.intel.repository import SentimentSourceRepository
 from astra_trade.common.domain.sentiment import SentimentSourceConfig
@@ -12,7 +11,7 @@ from astra_trade.common.domain.sentiment import SentimentSourceConfig
 
 def _source_repository() -> SentimentSourceRepository:
     """构建绑定主库与密钥盒的数据源配置仓储。"""
-    return SentimentSourceRepository(get_sessionmaker(), secret_box=SecretBox.from_settings())
+    return SentimentSourceRepository.default(secret_box=SecretBox.from_settings())
 
 
 def _source_payload(item: SentimentSourceConfig) -> dict[str, Any]:

@@ -29,6 +29,7 @@ from astra_trade.backend.modules.agent.api import (
 from astra_trade.backend.modules.exchange.api import (
     build_accounts_router,
     build_exchanges_router,
+    build_leverage_router,
 )
 from astra_trade.backend.modules.intel.api import (
     build_news_router,
@@ -56,7 +57,13 @@ from astra_trade.backend.modules.system.api import (
     build_status_ws_router,
     build_system_router,
 )
-from astra_trade.backend.modules.trading.api import build_trading_router
+from astra_trade.backend.modules.trading import service as _trading_service
+from astra_trade.backend.modules.trading.api import (
+    build_dashboard_router,
+    build_orders_router,
+    build_risk_router,
+    build_strategies_router,
+)
 from astra_trade.common.config import get_settings
 from astra_trade.common.utils.ids import new_request_id
 
@@ -118,6 +125,10 @@ def create_app(
     worker_cleanup: Callable[[bool], Awaitable[dict[str, Any]]] | None = None
     set_kline_session_mode: Callable[[str], None] | None = None
     reset_agent_scanner_cache: Callable[[], None] | None = None
+    test_exchange: Callable[[str | None], Awaitable[Any]] | None = None
+    list_leverage: Callable[[str | None, bool], Awaitable[Any]] | None = None
+    save_leverage: Callable[[str | None, dict[str, Any]], Awaitable[Any]] | None = None
+    sync_leverage: Callable[[str | None, dict[str, Any]], Awaitable[Any]] | None = None
     if worker_runtime is not None:
         worker = worker_runtime
 
@@ -129,8 +140,28 @@ def create_app(
             """应用 K 线时区基准并清空行情查询缓存。"""
             _market_service.set_kline_session_mode(worker, mode)
 
+        async def _test_exchange(account: str | None) -> Any:
+            """测试指定账户的交易所连接。"""
+            return await _trading_service.test_exchange(worker, account)
+
+        async def _list_leverage(account: str | None, refresh: bool) -> Any:
+            """读取账户-合约杠杆配置。"""
+            return await _trading_service.list_leverage(worker, account, refresh=refresh)
+
+        async def _save_leverage(account: str | None, body: dict[str, Any]) -> Any:
+            """保存账户期望杠杆。"""
+            return await _trading_service.save_leverage(worker, account, body)
+
+        async def _sync_leverage(account: str | None, body: dict[str, Any]) -> Any:
+            """保存并下发账户杠杆到交易所。"""
+            return await _trading_service.sync_leverage(worker, account, body)
+
         worker_cleanup = _cleanup_worker
         set_kline_session_mode = _apply_session_mode
+        test_exchange = _test_exchange
+        list_leverage = _list_leverage
+        save_leverage = _save_leverage
+        sync_leverage = _sync_leverage
     if agent_runtime is not None:
         candidate = getattr(agent_runtime, "reset_scanner_cache", None)
         if callable(candidate):
@@ -153,6 +184,10 @@ def create_app(
         worker_cleanup=worker_cleanup,
         set_kline_session_mode=set_kline_session_mode,
         reset_agent_scanner_cache=reset_agent_scanner_cache,
+        test_exchange=test_exchange,
+        list_leverage=list_leverage,
+        save_leverage=save_leverage,
+        sync_leverage=sync_leverage,
     )
     manager.set_listener(hub.publish)
 
@@ -197,7 +232,10 @@ def create_app(
         build_system_router,
         build_settings_router,
         build_status_ws_router,
-        build_trading_router,
+        build_dashboard_router,
+        build_orders_router,
+        build_strategies_router,
+        build_risk_router,
         build_tickers_router,
         build_derivatives_router,
         build_quotes_router,
@@ -205,6 +243,7 @@ def create_app(
         build_auto_gateway_router,
         build_exchanges_router,
         build_accounts_router,
+        build_leverage_router,
         build_providers_router,
         build_models_router,
         build_logs_router,

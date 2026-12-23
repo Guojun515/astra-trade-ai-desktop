@@ -52,6 +52,10 @@ class GatewayContext:
         worker_cleanup: Callable[[bool], Awaitable[dict[str, Any]]] | None = None,
         set_kline_session_mode: Callable[[str], None] | None = None,
         reset_agent_scanner_cache: Callable[[], None] | None = None,
+        test_exchange: Callable[[str | None], Awaitable[Any]] | None = None,
+        list_leverage: Callable[[str | None, bool], Awaitable[Any]] | None = None,
+        save_leverage: Callable[[str | None, dict[str, Any]], Awaitable[Any]] | None = None,
+        sync_leverage: Callable[[str | None, dict[str, Any]], Awaitable[Any]] | None = None,
     ) -> None:
         """保存路由共享依赖并创建令牌依赖。"""
         self.settings = settings
@@ -71,6 +75,10 @@ class GatewayContext:
         self.worker_cleanup = worker_cleanup
         self.set_kline_session_mode = set_kline_session_mode
         self.reset_agent_scanner_cache = reset_agent_scanner_cache
+        self.test_exchange = test_exchange
+        self.list_leverage = list_leverage
+        self.save_leverage = save_leverage
+        self.sync_leverage = sync_leverage
 
 
 __all__ = ["GatewayContext"]

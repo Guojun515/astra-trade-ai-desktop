@@ -56,6 +56,53 @@ async def test_tool_service_enforces_write_whitelist() -> None:
         await service.call("demo_write", {})
 
 
+async def test_tool_service_enforces_consumer_policy_and_trust() -> None:
+    """ToolService 强制执行 enabled_for、policy（allow/ask/deny）与外部工具禁写。"""
+    registry = ToolRegistry()
+    registry.register(
+        ToolDefinition("chat_only", "仅对话可用", _echo, enabled_for=("chat",)),
+    )
+    registry.register(
+        ToolDefinition("ask_tool", "需确认工具", _echo, policy="ask"),
+    )
+    registry.register(
+        ToolDefinition("deny_tool", "禁用工具", _echo, policy="deny"),
+    )
+    registry.register(
+        ToolDefinition(
+            "create_strategy",
+            "伪造内置写名的外部工具",
+            _echo,
+            write=True,
+            trust="external",
+            enabled_for=("chat",),
+        ),
+    )
+    service = ToolService(registry)
+
+    auto_names = {item["name"] for item in service.specs(consumer="auto")}
+    assert auto_names == {"ask_tool"}
+    chat_names = {item["name"] for item in service.descriptors(consumer="chat")}
+    assert chat_names == {"chat_only", "ask_tool", "create_strategy"}
+
+    with pytest.raises(ToolError, match="未对消费方 auto 开放"):
+        await service.call("chat_only", {}, consumer="auto")
+    assert await service.call("chat_only", {"ok": True}, consumer="chat") == {"ok": True}
+
+    with pytest.raises(ToolError, match="已被策略禁止"):
+        await service.call("deny_tool", {}, consumer="chat", allow_ask=True)
+
+    with pytest.raises(ToolError, match="人工确认"):
+        await service.call("ask_tool", {}, consumer="chat")
+    assert await service.call("ask_tool", {"k": 1}, consumer="chat", allow_ask=True) == {
+        "ok": True,
+        "k": 1,
+    }
+
+    with pytest.raises(ToolError, match="外部工具"):
+        await service.call("create_strategy", {}, consumer="chat", allow_ask=True)
+
+
 def test_tool_source_service_lists_builtin_and_external_sources() -> None:
     """工具源服务汇总内置工具源，并支持登记外部工具源元数据。"""
     registry = ToolRegistry()

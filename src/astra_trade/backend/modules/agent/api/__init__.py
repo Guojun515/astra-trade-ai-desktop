@@ -6,7 +6,7 @@ import importlib
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from astra_trade.backend.modules.agent.api.gateway import (
+    from astra_trade.backend.modules.agent.api.auto import (
         build_auto_gateway_router as build_auto_gateway_router,
     )
     from astra_trade.backend.modules.agent.api.prompts import (
@@ -15,7 +15,7 @@ if TYPE_CHECKING:
     from astra_trade.backend.modules.agent.api.tools import build_tools_router as build_tools_router
 
 _EXPORT_MODULES: dict[str, str] = {
-    "build_auto_gateway_router": "astra_trade.backend.modules.agent.api.gateway",
+    "build_auto_gateway_router": "astra_trade.backend.modules.agent.api.auto",
     "build_prompts_router": "astra_trade.backend.modules.agent.api.prompts",
     "build_tools_router": "astra_trade.backend.modules.agent.api.tools",
 }

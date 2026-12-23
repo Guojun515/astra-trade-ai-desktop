@@ -24,6 +24,14 @@ def build_exchanges_router(ctx: GatewayContext, app: FastAPI) -> APIRouter:
         """交易所连接配置摘要，不返回任何密钥。"""
         return await _service.get_exchange_status(settings)
 
+    @router.post("/api/exchange/test", dependencies=[Depends(require_token)])
+    async def exchange_test(account_id: int | None = None) -> Any:
+        """测试指定账户的交易所连接；未指定时使用主账户。"""
+        if ctx.test_exchange is None:
+            raise HTTPException(status_code=503, detail="后台服务暂不可用: 未注入交易所测试回调")
+        selected = await _service.account_key(account_id)
+        return await ctx.test_exchange(selected)
+
     @router.get("/api/exchanges", dependencies=[Depends(require_token)])
     async def list_exchanges() -> list[dict[str, Any]]:
         """列出交易所对接（不返回明文凭证）。"""
