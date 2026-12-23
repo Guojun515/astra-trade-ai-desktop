@@ -11,7 +11,7 @@ def create_main_window(context: DesktopContext | None = None) -> Any:
     """创建完整桌面主窗口。
 
     Args:
-        context: UI 上下文；省略时自动读取 Supervisor 令牌。
+        context: UI 上下文；省略时自动读取后台服务令牌。
 
     Returns:
         配置好导航、状态栏、页面栈与托盘的 Qt 主窗口。
@@ -673,7 +673,7 @@ def create_main_window(context: DesktopContext | None = None) -> Any:
     from astra_trade.common.config.settings import get_settings
 
     settings = get_settings()
-    ws_thread = StatusWebSocketThread(settings.supervisor_url, ui.token)
+    ws_thread = StatusWebSocketThread(settings.backend_url, ui.token)
 
     def on_ws_event(_: dict[str, object]) -> None:
         """收到状态事件后刷新顶部状态。"""

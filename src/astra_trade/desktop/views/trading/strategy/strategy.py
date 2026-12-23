@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from astra_trade.desktop.api.api_client import SupervisorApiClient
+from astra_trade.desktop.api.api_client import BackendApiClient
 from astra_trade.desktop.components.common.confirm_dialog import confirm, error
 from astra_trade.desktop.components.common.empty_state import EmptyStateWidget
 from astra_trade.desktop.components.common.loading import LoadingButton
@@ -138,7 +138,7 @@ class StrategyPage(BasePage):
         payload = dialog.payload()
         account_args = self.account_args()
 
-        def fetch(client: SupervisorApiClient) -> Any:
+        def fetch(client: BackendApiClient) -> Any:
             return client.create_strategy(payload, **account_args)
 
         def success(result: Any) -> None:
@@ -184,7 +184,7 @@ class StrategyPage(BasePage):
         payload = dialog.payload()
         account_args = self.account_args()
 
-        def fetch(client: SupervisorApiClient) -> Any:
+        def fetch(client: BackendApiClient) -> Any:
             return client.update_strategy(strategy_id, payload, **account_args)
 
         def success(result: Any) -> None:
@@ -244,7 +244,7 @@ class StrategyPage(BasePage):
             "close": "正在平仓，请稍候…",
         }
 
-        def fetch(client: SupervisorApiClient) -> Any:
+        def fetch(client: BackendApiClient) -> Any:
             return client.strategy_action(strategy_id, action, **account_args)
 
         def success(result: Any) -> None:
@@ -264,7 +264,7 @@ class StrategyPage(BasePage):
     def _run_busy(
         self,
         message: str,
-        fetcher: Callable[[SupervisorApiClient], Any],
+        fetcher: Callable[[BackendApiClient], Any],
         on_success: Callable[[Any], None],
         on_error: Callable[[str], None] | None = None,
     ) -> None:
@@ -299,7 +299,7 @@ class StrategyPage(BasePage):
 
         self.context.fetch_async(fetcher, success, failure)
 
-    def fetch_data(self, client: SupervisorApiClient) -> Any:
+    def fetch_data(self, client: BackendApiClient) -> Any:
         """后台读取当前账户的策略列表。"""
         return client.strategies(**self.account_args())
 

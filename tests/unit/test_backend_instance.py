@@ -1,4 +1,4 @@
-"""Supervisor 单实例锁测试。"""
+"""后台服务 单实例锁测试。"""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ def test_current_pid_is_running() -> None:
 
 def test_acquire_and_release(tmp_path: Path) -> None:
     """验证单实例锁获取、重复获取失败、释放后可重新获取。"""
-    pid_file = tmp_path / "supervisor.pid"
+    pid_file = tmp_path / "backend.pid"
     first = BackendInstance(pid_file)
 
     assert first.acquire() is True
@@ -37,7 +37,7 @@ def test_acquire_and_release(tmp_path: Path) -> None:
 
 def test_stale_pid_file_is_replaced(tmp_path: Path) -> None:
     """验证上次异常退出留下的失效 PID 文件会被新实例覆盖。"""
-    pid_file = tmp_path / "supervisor.pid"
+    pid_file = tmp_path / "backend.pid"
     # 一个几乎不可能存在的 PID，模拟上一次异常退出留下的文件。
     pid_file.write_text(str(2**31 - 1), encoding="utf-8")
 

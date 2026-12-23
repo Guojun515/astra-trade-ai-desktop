@@ -9,7 +9,7 @@ from typing import Any
 
 from astra_trade.common.config.settings import get_settings
 from astra_trade.common.utils.symbols import DEFAULT_EXCHANGE_SYMBOLS, normalize_symbols
-from astra_trade.desktop.api.api_client import SupervisorApiClient
+from astra_trade.desktop.api.api_client import BackendApiClient
 from astra_trade.desktop.styles.theme_manager import ThemeManager
 from astra_trade.desktop.utils.error_formatter import format_api_error
 from astra_trade.desktop.utils.labels import account_type_label
@@ -20,7 +20,7 @@ class DesktopContext:
     """UI 运行上下文：配置、令牌、API 客户端与主题。"""
 
     theme: ThemeManager = field(default_factory=ThemeManager)
-    client: SupervisorApiClient | None = None
+    client: BackendApiClient | None = None
     token: str = ""
     # 当前选中的账户作用域；业务页面据此按账户取数。
     account_id: int = 0
@@ -56,7 +56,7 @@ class DesktopContext:
         settings = get_settings()
         self.token = _read_token(settings.token_path)
         if self.token:
-            self.client = SupervisorApiClient(settings.supervisor_url, self.token)
+            self.client = BackendApiClient(settings.backend_url, self.token)
 
     @property
     def connected(self) -> bool:
@@ -71,7 +71,7 @@ class DesktopContext:
         ``last_error_exc`` 保留原始异常。
         """
         if self.client is None:
-            self.last_error = "未找到 Supervisor 令牌，请先启动后台"
+            self.last_error = "未找到后台令牌，请先启动后台"
             self.last_error_exc = None
             return None
         try:
@@ -153,7 +153,7 @@ class DesktopContext:
 
     def fetch_async(
         self,
-        fetcher: Callable[[SupervisorApiClient], Any],
+        fetcher: Callable[[BackendApiClient], Any],
         on_success: Callable[[Any], None],
         on_error: Callable[[str], None],
     ) -> None:
@@ -165,7 +165,7 @@ class DesktopContext:
             on_error: 主线程失败回调。
         """
         if self.client is None:
-            on_error("未找到 Supervisor 令牌，请先启动后台")
+            on_error("未找到后台令牌，请先启动后台")
             return
 
         from astra_trade.desktop.api.api_task import ApiTask
@@ -218,7 +218,7 @@ class DesktopContext:
 
 
 def _read_token(path: Path) -> str:
-    """读取 Supervisor 内部令牌。"""
+    """读取后台服务内部令牌。"""
     try:
         return path.read_text(encoding="utf-8").strip()
     except OSError:

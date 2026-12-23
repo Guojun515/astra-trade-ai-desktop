@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from astra_trade.desktop.api.api_client import SupervisorApiClient
+from astra_trade.desktop.api.api_client import BackendApiClient
 from astra_trade.desktop.components.common.empty_state import EmptyStateWidget
 from astra_trade.desktop.components.common.loading import LoadingButton
 from astra_trade.desktop.stores.context import DesktopContext
@@ -264,7 +264,7 @@ class BasePage(QWidget):
 
         self.context.fetch_async(self.fetch_data, _handle_data, _handle_error)
 
-    def fetch_data(self, client: SupervisorApiClient) -> Any:
+    def fetch_data(self, client: BackendApiClient) -> Any:
         """在后台线程读取页面数据；子类覆盖。"""
         return None
 

@@ -1,8 +1,8 @@
-"""Supervisor 内部访问令牌管理。
+"""后台服务内部访问令牌管理。
 
 设计：
-- Supervisor 启动时生成随机令牌，写入数据目录；
-- 子进程、Launcher、Desktop 通过文件读取同一令牌；
+- 后台服务启动时生成随机令牌，写入数据目录；
+- Launcher、Desktop 通过文件读取同一令牌；
 - 所有管理 API 与健康检查都校验令牌，防止本机其他程序随意调用。
 """
 
@@ -61,7 +61,7 @@ def ensure_token(path: Path) -> str:
 
 
 def delete_token(path: Path) -> None:
-    """删除令牌文件，Supervisor 正常退出时调用。
+    """删除令牌文件，后台服务正常退出时调用。
 
     Args:
         path: 令牌文件路径；文件不存在时忽略。

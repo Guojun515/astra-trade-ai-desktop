@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from astra_trade.desktop.api.api_client import SupervisorApiClient
+from astra_trade.desktop.api.api_client import BackendApiClient
 from astra_trade.desktop.components.common.alert_banner import AlertBanner
 from astra_trade.desktop.components.common.combo import ComboBox
 from astra_trade.desktop.components.common.empty_state import EmptyStateWidget
@@ -593,7 +593,7 @@ class AiAgentPage(BasePage):
         self._force_replace_next = True
         super()._refresh_with_loading()
 
-    def fetch_data(self, client: SupervisorApiClient) -> dict[str, Any]:
+    def fetch_data(self, client: BackendApiClient) -> dict[str, Any]:
         """读取 Agent 配置、运行状态、可用模型与首页分页决策及工具调用。"""
         action_param = (
             "trade_only"
@@ -789,7 +789,7 @@ class AiAgentPage(BasePage):
         if self.load_more_button is not None:
             self.load_more_button.set_loading(True, "加载中...")
 
-        def _fetch_next(client: SupervisorApiClient) -> dict[str, Any]:
+        def _fetch_next(client: BackendApiClient) -> dict[str, Any]:
             raw = client.agent_decisions(
                 limit=_PAGE_SIZE + 1,
                 before_ms=before_ms,
@@ -1565,7 +1565,7 @@ class AiAgentPage(BasePage):
 
         self.run_button.set_loading(True, "分析中...")
 
-        def _run(client: SupervisorApiClient) -> Any:
+        def _run(client: BackendApiClient) -> Any:
             return client.run_agent()
 
         def _done(_result: Any) -> None:

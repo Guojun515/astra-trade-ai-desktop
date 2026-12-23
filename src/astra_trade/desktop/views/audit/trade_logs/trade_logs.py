@@ -7,7 +7,7 @@ from typing import Any
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtWidgets import QHBoxLayout, QHeaderView, QLabel, QStackedWidget, QWidget
 
-from astra_trade.desktop.api.api_client import SupervisorApiClient
+from astra_trade.desktop.api.api_client import BackendApiClient
 from astra_trade.desktop.components.common.combo import ComboBox
 from astra_trade.desktop.components.common.data_table import Column, DataTable
 from astra_trade.desktop.components.common.event_params import event_params_button
@@ -126,7 +126,7 @@ class TradeLogsPage(BasePage):
         """切换交易事件 / 风控事件视图。"""
         self.stack.setCurrentIndex(0 if name == "交易事件" else 1)
 
-    def fetch_data(self, client: SupervisorApiClient) -> dict[str, Any]:
+    def fetch_data(self, client: BackendApiClient) -> dict[str, Any]:
         """后台并发拉取交易事件与风控事件。"""
         account = self.account_args()
         return {

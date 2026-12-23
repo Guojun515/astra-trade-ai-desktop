@@ -17,7 +17,7 @@ def alembic_config() -> Config:
     root = resource_root()
     config = Config(str(root / "alembic.ini"))
     # 应用内迁移不重配日志：alembic 的 fileConfig 会替换 root handlers，
-    # 导致 Supervisor 之后的日志既不进控制台也不进 astra_trade.log。
+    # 导致后台服务之后的日志既不进控制台也不进 astra_trade.log。
     config.attributes["configure_logger"] = False
     # 显式覆盖 script_location，避免工作目录不同导致找不到迁移。
     config.set_main_option(

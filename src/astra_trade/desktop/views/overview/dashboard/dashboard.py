@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from astra_trade.desktop.api.api_client import SupervisorApiClient
+from astra_trade.desktop.api.api_client import BackendApiClient
 from astra_trade.desktop.components.common.data_table import Column, DataTable
 from astra_trade.desktop.components.common.event_params import event_params_button
 from astra_trade.desktop.components.common.kpi_card import KpiCard
@@ -174,7 +174,7 @@ class DashboardPage(BasePage):
         button.clicked.connect(lambda: self.navigation_requested.emit(page_id))
         return button
 
-    def fetch_data(self, client: SupervisorApiClient) -> Any:
+    def fetch_data(self, client: BackendApiClient) -> Any:
         """后台读取仪表盘及合并后的策略、交易事件（按当前账户）。"""
         return client.dashboard(**self.account_args(), start_ms=self._range_start_ms())
 

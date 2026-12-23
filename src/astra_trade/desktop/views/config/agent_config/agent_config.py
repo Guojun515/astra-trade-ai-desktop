@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
 
 from astra_trade.common.domain.agent import AgentTradeMode
 from astra_trade.common.utils.symbols import DEFAULT_EXCHANGE_SYMBOLS
-from astra_trade.desktop.api.api_client import SupervisorApiClient
+from astra_trade.desktop.api.api_client import BackendApiClient
 from astra_trade.desktop.components.common.alert_banner import AlertBanner
 from astra_trade.desktop.components.common.combo import ComboBox
 from astra_trade.desktop.components.common.confirm_dialog import error
@@ -583,7 +583,7 @@ class AgentConfigPage(BasePage):
         self._tasks_dirty = True
         self.tasks_hint.setText("有未保存的绑定修改，请点击「保存绑定」")
 
-    def fetch_data(self, client: SupervisorApiClient) -> dict[str, Any]:
+    def fetch_data(self, client: BackendApiClient) -> dict[str, Any]:
         """后台读取 Agent 配置、任务清单、可用模型、交易所可用币种与舆情数据源。"""
         try:
             intel_sources = client.intel_sources()
@@ -951,7 +951,7 @@ class AgentConfigPage(BasePage):
         ]
         self.save_tasks_btn.set_loading(True, "保存中...")
 
-        def fetch(client: SupervisorApiClient) -> int:
+        def fetch(client: BackendApiClient) -> int:
             for task_key, model_id in bindings:
                 client.bind_ai_task(task_key, model_id)
             return len(bindings)

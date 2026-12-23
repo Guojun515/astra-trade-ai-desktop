@@ -19,7 +19,7 @@ data/*.db-*
 data/*.db-wal
 data/*.db-shm
 data/.secret.key
-data/supervisor.token
+data/*.token
 data/demo/
 logs/*.log*
 *.pid

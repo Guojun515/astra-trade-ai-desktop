@@ -90,7 +90,7 @@ uv run python -m astra_trade.launcher.main --uninstall-autostart
 ```
 
 后台服务监听 `127.0.0.1:8765`，全部业务 API 与 WebSocket 均由该单端口提供服务（Intel 默认开启，可通过 `ASTRA_INTEL_ENABLED=false` 关闭）。
-管理接口需要 `X-Astra-Token`，令牌文件为 `data/supervisor.token`。
+管理接口需要 `X-Astra-Token`，令牌文件为 `data/backend.token`。
 
 开发环境下后台服务的日志直接汇入启动它们的控制台，
 Launcher 拉起后端后会常驻（提示「Launcher 已常驻转发控制台日志」），
@@ -100,7 +100,7 @@ Launcher 拉起后端后会常驻（提示「Launcher 已常驻转发控制台�
 打包版拉起后即返回，行为不变。也可手动优雅停止：
 
 ```powershell
-$token = (Get-Content data\supervisor.token -Raw).Trim()
+$token = (Get-Content data\backend.token -Raw).Trim()
 Invoke-RestMethod -Uri http://127.0.0.1:8765/api/shutdown -Method Post -Headers @{ "X-Astra-Token" = $token }
 ```
 

@@ -31,7 +31,7 @@ from astra_trade.common.domain.kline_session import (
     normalize_kline_session_mode,
 )
 from astra_trade.common.utils.symbols import DEFAULT_EXCHANGE_SYMBOLS
-from astra_trade.desktop.api.api_client import SupervisorApiClient
+from astra_trade.desktop.api.api_client import BackendApiClient
 from astra_trade.desktop.api.market_ws import MarketWebSocketThread
 from astra_trade.desktop.components.charts.market_chart import MarketChart
 from astra_trade.desktop.components.common.panel import Panel
@@ -74,7 +74,7 @@ _HTX_PERIODS: dict[str, str] = {
 }
 _MAX_BARS = 1000
 _HISTORY_HOURS = 30 * 24
-# 列表行情与历史 K 线由后端向交易所拉取，超时需覆盖 Supervisor -> Worker 的转发耗时。
+# 列表行情与历史 K 线由后端向交易所拉取，超时需覆盖后台服务 -> 交易运行时的拉取耗时。
 _TICKERS_TIMEOUT = 6.0
 _KLINE_TIMEOUT = 20.0
 # K 线历史变化慢，不必每次定时刷新都重拉；超过该间隔才重新请求。
@@ -751,7 +751,7 @@ class MarketPage(BasePage):
             return
         from astra_trade.common.config.settings import get_settings
 
-        ws = MarketWebSocketThread(get_settings().supervisor_url, self.context.token)
+        ws = MarketWebSocketThread(get_settings().backend_url, self.context.token)
         ws.event_received.connect(self._on_market_event)
         ws.connection_changed.connect(self._on_ws_connection)
         ws.start()
@@ -804,7 +804,7 @@ class MarketPage(BasePage):
             self._start_poll_fallback()
 
     def _sync_subscriptions(self) -> None:
-        """把当前页面兴趣（列表 + 选中交易对）发给 Supervisor。"""
+        """把当前页面兴趣（列表 + 选中交易对）发给后台服务。"""
         ws = self._market_ws
         if ws is None or not self._ws_connected:
             return
@@ -1177,7 +1177,7 @@ class MarketPage(BasePage):
             exchange or "未配置交易所", "info" if exchange else "neutral"
         )
 
-    def fetch_data(self, client: SupervisorApiClient) -> Any:
+    def fetch_data(self, client: BackendApiClient) -> Any:
         """后台读取当前账户所属交易所的行情快照与 K 线。"""
         symbol, timeframe, limit, need_klines = self._request
         symbols = list(self._symbols)

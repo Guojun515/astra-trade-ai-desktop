@@ -116,7 +116,7 @@ class AgentSentimentTab(QWidget):
         root.addWidget(self.form_panel, 1)
 
     def load_sources(self) -> None:
-        """从 Supervisor 异步加载免费舆情数据源配置。"""
+        """从后台服务异步加载免费舆情数据源配置。"""
         self.context.fetch_async(
             lambda client: client.intel_sources(),
             self._apply_sources,

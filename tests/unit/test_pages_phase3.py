@@ -165,7 +165,8 @@ def test_message_dialog_note_line() -> None:
     assert note is not None
     assert "后台服务" in note.text()
     assert "交易执行" in note.text()
-    assert "Supervisor" not in note.text()
+    assert "worker" not in note.text().lower()
+    assert "agent" not in note.text().lower()
     # 单行不换行；弹窗宽度覆盖小字宽度。
     assert note.wordWrap() is False
     note_hint = note.fontMetrics().horizontalAdvance(note_text)

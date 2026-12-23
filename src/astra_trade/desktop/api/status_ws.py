@@ -1,4 +1,4 @@
-"""Supervisor WebSocket 后台订阅。
+"""后台服务 WebSocket 后台订阅。
 
 使用守护线程而不是 QThread：即使连接阶段卡住，也不会在 Qt 退出时
 触发 ``QThread: Destroyed while thread is still running``。
@@ -21,7 +21,7 @@ from PySide6.QtCore import QObject, Signal
 
 
 class StatusWebSocketThread(QObject):
-    """订阅 Supervisor ``/ws/status``。"""
+    """订阅后台服务 ``/ws/status``。"""
 
     event_received = Signal(dict)
     connection_changed = Signal(bool, str)

@@ -28,7 +28,7 @@ from PySide6.QtWidgets import (
 from astra_trade.common.domain.agent import AgentTradeMode
 from astra_trade.common.domain.ai_tasks import AI_TASKS
 from astra_trade.common.utils.time import utc_now_ms
-from astra_trade.desktop.api.api_client import SupervisorApiClient
+from astra_trade.desktop.api.api_client import BackendApiClient
 from astra_trade.desktop.components.common.alert_banner import AlertBanner
 from astra_trade.desktop.components.common.collapsible_card import CollapsibleCard
 from astra_trade.desktop.components.common.combo import ComboBox
@@ -500,7 +500,7 @@ class AiPage(BasePage):
         self._connect_dirty_signals()
 
     # ------------------------------------------------------------------ 数据
-    def fetch_data(self, client: SupervisorApiClient) -> Any:
+    def fetch_data(self, client: BackendApiClient) -> Any:
         """后台读取供应商、模型、任务绑定、Agent 配置与审计记录。
 
         Returns:
@@ -1269,7 +1269,7 @@ class AiPage(BasePage):
             return
         self.save_tasks_button.set_loading(True, "保存中...")
 
-        def fetch(client: SupervisorApiClient) -> int:
+        def fetch(client: BackendApiClient) -> int:
             for code, model_id in changes:
                 client.bind_ai_task(code, model_id)
             return len(changes)

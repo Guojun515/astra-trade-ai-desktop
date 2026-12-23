@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
 )
 
 from astra_trade.common.utils.time import utc_now_ms
-from astra_trade.desktop.api.api_client import SupervisorApiClient
+from astra_trade.desktop.api.api_client import BackendApiClient
 from astra_trade.desktop.components.common.alert_banner import AlertBanner
 from astra_trade.desktop.components.common.combo import (
     ComboBox,
@@ -206,7 +206,7 @@ class RiskPage(BasePage):
         self.stop_loss_enabled.hide()
         self.stop_panel.add_widget(
             AlertBanner(
-                "强制止损 · 由 Supervisor 强制执行",
+                "强制止损 · 由后台服务强制执行",
                 "info",
                 self.stop_panel,
                 trailing=StatusBadge("强制开启", "success", self.stop_panel),
@@ -577,7 +577,7 @@ class RiskPage(BasePage):
         self._saved_at_ms = 0
         self.status.setText("修改后保存立即生效")
 
-    def fetch_data(self, client: SupervisorApiClient) -> Any:
+    def fetch_data(self, client: BackendApiClient) -> Any:
         """后台读取当前账户的风控配置。
 
         Returns:

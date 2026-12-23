@@ -52,9 +52,9 @@ def close_choice(parent: QWidget | None, *, can_background: bool) -> str:
         parent,
         title="关闭 AstraTrade AI",
         message=(
-            "最小化到后台：界面隐藏，Supervisor、Agent、Worker 继续运行，"
+            "最小化到后台：界面隐藏，后台服务、AI 研判与交易执行继续运行，"
             "止损监控保持有效。\n\n"
-            "退出程序：停止 Supervisor、Agent 和 Worker，止损监控也会停止。"
+            "退出程序：停止后台服务及其模块运行时，止损监控也会停止。"
         ),
         tone="warning",
     )

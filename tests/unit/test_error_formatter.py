@@ -90,13 +90,13 @@ def test_unknown_status_uses_generic_message() -> None:
 
 
 def test_connect_error_is_humanized() -> None:
-    """连接失败给出启动 Supervisor 的提示。"""
+    """连接失败给出启动 后台服务 的提示。"""
     exc = httpx.ConnectError(
         "[WinError 10061] 由于目标计算机积极拒绝，无法连接。",
         request=httpx.Request("GET", _BASE),
     )
     message, detail = format_api_error(exc)
-    assert message == "无法连接本地服务，请确认 Supervisor 正在运行"
+    assert message == "无法连接本地服务，请确认后台服务正在运行"
     assert "ConnectError" in detail
     assert "10061" in detail
 
@@ -133,8 +133,8 @@ def test_format_error_text_recovers_from_raw_string() -> None:
     assert detail.startswith("Client error")
 
     message, _ = format_error_text("[WinError 10061] 由于目标计算机积极拒绝，无法连接。")
-    assert message == "无法连接本地服务，请确认 Supervisor 正在运行"
+    assert message == "无法连接本地服务，请确认后台服务正在运行"
 
-    message, detail = format_error_text("未找到 Supervisor 令牌，请先启动后台")
-    assert message == "未找到 Supervisor 令牌，请先启动后台"
+    message, detail = format_error_text("未找到后台令牌，请先启动后台")
+    assert message == "未找到后台令牌，请先启动后台"
     assert detail == message

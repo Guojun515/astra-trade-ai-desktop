@@ -1,6 +1,6 @@
 """系统级配置模型。
 
-``sys_config`` 由 Supervisor 负责写入，用于保存非敏感的系统配置项。
+``sys_config`` 由后台服务负责写入，用于保存非敏感的系统配置项。
 
 Note:
     API Key/Secret 不允许明文存入本表，后续使用加密存储。

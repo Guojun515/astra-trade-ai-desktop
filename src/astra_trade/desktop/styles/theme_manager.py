@@ -1,6 +1,6 @@
 """主题选择与颜色令牌查询。
 
-主题的持久化由 Supervisor 写入 SQLite ``sys_config``，
+主题的持久化由后台服务写入 SQLite ``sys_config``，
 UI 启动时通过 API 读取；ThemeManager 只负责进程内状态。
 
 样式表采用局部作用域：``apply`` / ``set_theme(app=...)`` 只把当前 QSS
@@ -76,7 +76,7 @@ class ThemeManager:
             setattr(app, _CURRENT_QSS_ATTR, self.stylesheet())
 
     def set_theme(self, theme: ThemeName, *, app: object | None = None) -> None:
-        """切换进程内主题；持久化由调用方通过 Supervisor API 完成。
+        """切换进程内主题；持久化由调用方通过后台服务 API 完成。
 
         Args:
             theme: 目标主题。

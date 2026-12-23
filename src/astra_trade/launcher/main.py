@@ -1,9 +1,9 @@
 """Launcher 进程入口。
 
 职责：
-1. 检查 Supervisor 是否已运行；
-2. 未运行时以“脱离父进程”的方式启动 Supervisor；
-3. 等待 Supervisor 健康检查通过；
+1. 检查后台服务是否已运行；
+2. 未运行时以“脱离父进程”的方式启动后台服务；
+3. 等待后台服务健康检查通过；
 4. 可选启动桌面 UI；
 5. 提供开机自启动注册/查询命令。
 """
@@ -103,35 +103,35 @@ def main(argv: list[str] | None = None) -> int:
     loading = _create_loading(args.no_ui)
     # 只有本次真正拉起了后台服务才需要常驻等待；复用旧实例时后端
     # 的日志属于上一次的控制台，这里不能假装能接管。
-    supervisor_process: subprocess.Popen[bytes] | None = None
+    backend_process: subprocess.Popen[bytes] | None = None
     if loading is not None:
         loading.set_status("正在初始化数据库…")
 
-    # ---------- 启动或连接 Supervisor ----------
-    if args.restart and supervisor_is_running(settings):
+    # ---------- 启动或连接后台服务 ----------
+    if args.restart and backend_is_running(settings):
         # 复用旧实例会把日志留在上一次运行的控制台里；--restart 先优雅
-        # 停旧（Supervisor 会逐个回收 Agent/Worker）再走下面的新建流程。
-        log.info("launcher.stopping_supervisor_for_restart")
+        # 停旧（后台服务会逐个回收各模块运行时）再走下面的新建流程。
+        log.info("launcher.stopping_backend_for_restart")
         if loading is not None:
             loading.set_status("正在停止旧后台进程…")
-        if not stop_supervisor(settings, settings.supervisor_start_timeout_seconds):
+        if not stop_backend(settings, settings.backend_start_timeout_seconds):
             log.error(
-                "launcher.supervisor_stop_failed",
-                message="旧 Supervisor 未能停止，已中止重启",
+                "launcher.backend_stop_failed",
+                message="旧后台服务未能停止，已中止重启",
             )
             _show_loading_error(loading, "无法停止旧后台；请先退出托盘中的旧实例再重试")
             return 1
-        log.info("launcher.supervisor_stopped")
+        log.info("launcher.backend_stopped")
 
-    if not supervisor_is_running(settings):
+    if not backend_is_running(settings):
         # 数据库迁移由 backend.main 启动时统一执行，launcher 不再直接触碰 DB。
-        log.info("launcher.starting_supervisor")
+        log.info("launcher.starting_backend")
         if loading is not None:
             loading.set_status("正在启动后台服务…")
-        process = start_supervisor(settings)
-        if not wait_for_supervisor(
+        process = start_backend(settings)
+        if not wait_for_backend(
             settings,
-            settings.supervisor_start_timeout_seconds,
+            settings.backend_start_timeout_seconds,
             process=process,
             on_tick=(
                 (lambda: loading.set_status("正在等待后台服务就绪…"))
@@ -140,16 +140,16 @@ def main(argv: list[str] | None = None) -> int:
             ),
         ):
             log.error(
-                "launcher.supervisor_timeout",
-                message="Supervisor 启动超时",
+                "launcher.backend_timeout",
+                message="后台服务启动超时",
                 exit_code=process.poll(),
-                log_tail=_tail_log(settings.supervisor_log_path),
+                log_tail=_tail_log(settings.backend_log_path),
             )
-            _show_loading_error(loading, "后台启动超时，请查看 logs/supervisor.log")
+            _show_loading_error(loading, "后台启动超时，请查看 logs/backend.log")
             return 1
-        supervisor_process = process
+        backend_process = process
     else:
-        log.info("launcher.supervisor_running")
+        log.info("launcher.backend_running")
 
     if loading is not None:
         loading.set_status("后台已就绪，正在打开界面…")
@@ -161,21 +161,19 @@ def main(argv: list[str] | None = None) -> int:
     if loading is not None:
         loading.finish()
 
-    log.info("launcher.ready", supervisor_url=settings.supervisor_url)
+    log.info("launcher.ready", backend_url=settings.backend_url)
 
     # 开发环境且由本次运行拉起后端时常驻等待：IDE/终端只在主进程存活期间
     # 持续采集输出，launcher 直接退出会把后端日志留在已关闭的会话里。
     # 打包/生产（console_logging_enabled 为 False）行为不变，直接返回。
-    if supervisor_process is not None and settings.console_logging_enabled:
-        _wait_for_supervisor(supervisor_process, log)
+    if backend_process is not None and settings.console_logging_enabled:
+        _wait_for_backend(backend_process, log)
 
     return 0
 
 
-def _wait_for_supervisor(
-    process: subprocess.Popen[bytes], log: structlog.stdlib.BoundLogger
-) -> None:
-    """开发环境常驻等待 Supervisor 子进程，保持控制台日志持续输出。
+def _wait_for_backend(process: subprocess.Popen[bytes], log: structlog.stdlib.BoundLogger) -> None:
+    """开发环境常驻等待后台服务子进程，保持控制台日志持续输出。
 
     Ctrl+C 只退出 Launcher 本身；后端在独立进程组里不会被一起杀掉，
     下次 ``--restart`` 会接管回收。需要旧行为（拉起后立即返回）可设
@@ -188,7 +186,7 @@ def _wait_for_supervisor(
     except KeyboardInterrupt:
         log.info("launcher.detached_by_user")
         return
-    log.info("launcher.supervisor_exited", exit_code=process.returncode)
+    log.info("launcher.backend_exited", exit_code=process.returncode)
 
 
 def _create_loading(no_ui: bool) -> Any | None:
@@ -216,18 +214,18 @@ def _show_loading_error(loading: Any | None, message: str) -> None:
     loading.finish()
 
 
-def supervisor_is_running(settings: Settings) -> bool:
-    """通过健康检查判断 Supervisor 是否已启动。
+def backend_is_running(settings: Settings) -> bool:
+    """通过健康检查判断后台服务是否已启动。
 
     Args:
-        settings: 应用配置，提供 Supervisor 地址。
+        settings: 应用配置，提供后台服务地址。
 
     Returns:
         健康检查返回 200 时返回 True。
     """
     try:
         response = httpx.get(
-            f"{settings.supervisor_url}/api/health",
+            f"{settings.backend_url}/api/health",
             timeout=1.0,
             trust_env=False,
         )
@@ -236,12 +234,12 @@ def supervisor_is_running(settings: Settings) -> bool:
     return response.status_code == 200
 
 
-def stop_supervisor(settings: Settings, timeout_seconds: float) -> bool:
-    """向运行中的 Supervisor 发送 shutdown，并等待其健康检查不再通过。
+def stop_backend(settings: Settings, timeout_seconds: float) -> bool:
+    """向运行中的后台服务发送 shutdown，并等待其健康检查不再通过。
 
     Args:
-        settings: 应用配置，提供 Supervisor 地址与令牌文件。
-        timeout_seconds: 等待退出的上限；需覆盖旧实例逐个停止子进程的耗时。
+        settings: 应用配置，提供后台服务地址与令牌文件。
+        timeout_seconds: 等待退出的上限；需覆盖旧实例逐个停止运行时的耗时。
 
     Returns:
         旧实例已退出返回 True；令牌被拒或等待超时返回 False。
@@ -249,13 +247,13 @@ def stop_supervisor(settings: Settings, timeout_seconds: float) -> bool:
     token = read_token(settings.token_path) or ""
     try:
         response = httpx.post(
-            f"{settings.supervisor_url}/api/shutdown",
+            f"{settings.backend_url}/api/shutdown",
             headers={TOKEN_HEADER: token},
             timeout=3.0,
             trust_env=False,
         )
         if response.status_code in (401, 403):
-            # 令牌对不上：端口上是另一个 Supervisor（如安装版），
+            # 令牌对不上：端口上是另一个后台服务（如安装版），
             # 直接失败而不是干等超时。
             return False
     except httpx.HTTPError:
@@ -263,26 +261,26 @@ def stop_supervisor(settings: Settings, timeout_seconds: float) -> bool:
         pass
     deadline = time.monotonic() + timeout_seconds
     while time.monotonic() < deadline:
-        if not supervisor_is_running(settings):
+        if not backend_is_running(settings):
             return True
         time.sleep(0.3)
-    return not supervisor_is_running(settings)
+    return not backend_is_running(settings)
 
 
-def start_supervisor(settings: Settings) -> subprocess.Popen[bytes]:
-    """启动 Supervisor：开发环境继承当前控制台，生产环境脱离父进程。
+def start_backend(settings: Settings) -> subprocess.Popen[bytes]:
+    """启动后台服务：开发环境继承当前控制台，生产环境脱离父进程。
 
     开发环境（``settings.console_logging_enabled``）不重定向输出，
-    Supervisor 直接继承当前终端/IDE 运行窗口，日志实时可见；
-    打包/生产环境脱离父进程，输出重定向到 ``logs/supervisor.log``。
+    后台服务直接继承当前终端/IDE 运行窗口，日志实时可见；
+    打包/生产环境脱离父进程，输出重定向到 ``logs/backend.log``。
 
     Args:
         settings: 应用配置，提供监听地址、端口、日志路径与控制台开关。
 
     Returns:
-        Supervisor 子进程句柄，用于检测启动阶段是否提前退出。
+        后台服务进程句柄，用于检测启动阶段是否提前退出。
     """
-    log_path = settings.supervisor_log_path
+    log_path = settings.backend_log_path
     log_path.parent.mkdir(parents=True, exist_ok=True)
     if getattr(sys, "frozen", False):
         command = [
@@ -322,7 +320,7 @@ def start_supervisor(settings: Settings) -> subprocess.Popen[bytes]:
             start_new_session=True,
         )
 
-    # 打包/生产：脱离父进程，输出写 supervisor.log。
+    # 打包/生产：脱离父进程，输出写 backend.log。
     if sys.platform == "win32":
         win_flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
     else:
@@ -351,19 +349,19 @@ def start_supervisor(settings: Settings) -> subprocess.Popen[bytes]:
         log_file.close()
 
 
-def wait_for_supervisor(
+def wait_for_backend(
     settings: Settings,
     timeout_seconds: float,
     *,
     process: subprocess.Popen[bytes] | None = None,
     on_tick: Callable[[], None] | None = None,
 ) -> bool:
-    """轮询等待 Supervisor 健康检查通过。
+    """轮询等待后台服务健康检查通过。
 
     Args:
-        settings: 应用配置，提供 Supervisor 地址。
+        settings: 应用配置，提供后台服务地址。
         timeout_seconds: 最长等待秒数。
-        process: 可选 Supervisor 子进程；提前退出时立即失败。
+        process: 可选后台服务进程；提前退出时立即失败。
         on_tick: 每次轮询时的界面更新回调。
 
     Returns:
@@ -375,7 +373,7 @@ def wait_for_supervisor(
             on_tick()
         if process is not None and process.poll() is not None:
             return False
-        if supervisor_is_running(settings):
+        if backend_is_running(settings):
             return True
         time.sleep(0.5)
     return False
@@ -386,7 +384,7 @@ def _tail_log(path: Path, *, max_chars: int = 4000) -> str:
     text = _read_tail(path, max_chars)
     if text:
         return text
-    # 开发环境不重定向子进程输出，supervisor.log 可能为空，回退到共用日志。
+    # 开发环境不重定向子进程输出，backend.log 可能为空，回退到共用日志。
     return _read_tail(path.parent / "astra_trade.log", max_chars)
 
 

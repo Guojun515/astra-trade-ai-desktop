@@ -49,7 +49,7 @@ def format_api_error(exc: BaseException) -> tuple[str, str]:
     if isinstance(exc, httpx.HTTPStatusError):
         return _format_status_error(exc)
     if isinstance(exc, httpx.ConnectError):
-        return "无法连接本地服务，请确认 Supervisor 正在运行", _detail_of(exc)
+        return "无法连接本地服务，请确认后台服务正在运行", _detail_of(exc)
     if isinstance(exc, httpx.TimeoutException):
         return "请求超时，请稍后重试", _detail_of(exc)
     if isinstance(exc, httpx.HTTPError):
@@ -74,7 +74,7 @@ def format_error_text(text: str) -> tuple[str, str]:
         key in lowered
         for key in ("connecterror", "connecttimeout", "connection refused", "winerror 10061")
     ):
-        return "无法连接本地服务，请确认 Supervisor 正在运行", raw
+        return "无法连接本地服务，请确认后台服务正在运行", raw
     if "timeout" in lowered or "timed out" in lowered:
         return "请求超时，请稍后重试", raw
     match = _STATUS_IN_TEXT.search(raw)

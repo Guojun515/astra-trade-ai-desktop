@@ -23,7 +23,7 @@ config = context.config
 
 # 按 alembic.ini 的配置初始化日志。
 # 应用进程内迁移（storage.migrate）会设置 configure_logger=False，
-# 避免 fileConfig 重置 root handlers、覆盖 Supervisor 的 structlog 输出。
+# 避免 fileConfig 重置 root handlers、覆盖后台服务的 structlog 输出。
 if config.config_file_name is not None and config.attributes.get("configure_logger", True):
     fileConfig(config.config_file_name)
 

@@ -61,7 +61,7 @@ exe = EXE(
     strip=False,
     upx=False,
     console=False,
-    # 窗口版无控制台：异常不弹对话框，退出码与崩溃由 Supervisor 日志记录。
+    # 窗口版无控制台：异常不弹对话框，退出码与崩溃由后台服务日志记录。
     disable_windowed_traceback=True,
     icon=str(APP_ICON),
 )

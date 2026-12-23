@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from astra_trade.desktop.api.api_client import SupervisorApiClient
+from astra_trade.desktop.api.api_client import BackendApiClient
 from astra_trade.desktop.components.common.combo import ComboBox, current_value
 from astra_trade.desktop.components.common.data_table import Column, DataTable
 from astra_trade.desktop.components.common.empty_state import EmptyStateWidget
@@ -388,7 +388,7 @@ class SignalsPage(BasePage):
         """兼容旧调用入口，转发至 BasePage.refresh。"""
         self.refresh(force=True)
 
-    def fetch_data(self, client: SupervisorApiClient) -> dict[str, Any]:
+    def fetch_data(self, client: BackendApiClient) -> dict[str, Any]:
         """后台并发拉取扫盘配置摘要、最近信号流水与 24h 归因统计。"""
         return {
             "config": client.setup_config(),

@@ -115,7 +115,7 @@ def test_status_dot_tooltip_keeps_description_after_refresh() -> None:
     assert "交易执行服务" in dot.toolTip()
     assert "当前状态：离线" in dot.toolTip()
     # 连接失败等原因行随刷新保留，清空后不再出现。
-    dot.set_reason("无法连接本地服务，请确认 Supervisor 正在运行")
+    dot.set_reason("无法连接本地服务，请确认后台服务正在运行")
     assert "原因：无法连接本地服务" in dot.toolTip()
     dot.set_status("offline")
     assert "原因：无法连接本地服务" in dot.toolTip()

@@ -1,4 +1,4 @@
-"""M5（T14 + T15）Supervisor 扩展接口与桌面 UI 单元测试。"""
+"""M5（T14 + T15）后台服务 扩展接口与桌面 UI 单元测试。"""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from test_supervisor_api import FakeManager
+from test_backend_api import FakeManager
 
 from astra_trade.backend.app import create_app
 from astra_trade.backend.infra.db.engine import dispose_engine, get_engine
@@ -44,8 +44,8 @@ class _MockAgentRuntime:
 
 
 @pytest.fixture()
-def supervisor_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """构建带独立临时 SQLite 的 Supervisor TestClient。"""
+def backend_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """构建带独立临时 SQLite 的 后台服务 TestClient。"""
     db_path = tmp_path / "m5_sup.db"
     monkeypatch.setenv("ASTRA_MASTER_KEY", "test-master-key-m5-32bytes-padding!!")
     monkeypatch.setenv("ASTRA_DATABASE_PATH", str(db_path))
@@ -70,9 +70,9 @@ def supervisor_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     get_settings.cache_clear()
 
 
-def test_supervisor_prompts_crud_and_preview(supervisor_client: TestClient) -> None:
+def test_backend_prompts_crud_and_preview(backend_client: TestClient) -> None:
     """提示词接口支持列表、锁定段拦截、覆盖保存、预览与重置。"""
-    resp = supervisor_client.get("/api/agent/prompts", headers=HEADERS)
+    resp = backend_client.get("/api/agent/prompts", headers=HEADERS)
     assert resp.status_code == 200
     items = resp.json()
     keys = {item["key"]: item for item in items}
@@ -81,7 +81,7 @@ def test_supervisor_prompts_crud_and_preview(supervisor_client: TestClient) -> N
     assert "decision.role" in keys
 
     # 锁定段不可覆盖
-    locked_resp = supervisor_client.put(
+    locked_resp = backend_client.put(
         "/api/agent/prompts/decision.safety",
         headers=HEADERS,
         json={"content": "hacked", "mode": "replace"},
@@ -89,7 +89,7 @@ def test_supervisor_prompts_crud_and_preview(supervisor_client: TestClient) -> N
     assert locked_resp.status_code == 400
 
     # 可编辑段保存 + 预览 + 重置
-    save_resp = supervisor_client.put(
+    save_resp = backend_client.put(
         "/api/agent/prompts/decision.role",
         headers=HEADERS,
         json={"content": "你是谨慎的量化交易员。", "mode": "replace"},
@@ -97,7 +97,7 @@ def test_supervisor_prompts_crud_and_preview(supervisor_client: TestClient) -> N
     assert save_resp.status_code == 200
     assert "你是谨慎的量化交易员。" in save_resp.json()["rendered_content"]
 
-    preview_resp = supervisor_client.post(
+    preview_resp = backend_client.post(
         "/api/agent/prompts/preview",
         headers=HEADERS,
         json={"target": "agent.decision", "reason": "scheduled", "trade_mode": "AUTO"},
@@ -105,28 +105,28 @@ def test_supervisor_prompts_crud_and_preview(supervisor_client: TestClient) -> N
     assert preview_resp.status_code == 200
     assert "你是谨慎的量化交易员。" in preview_resp.json()["content"]
 
-    reset_resp = supervisor_client.delete("/api/agent/prompts/decision.role", headers=HEADERS)
+    reset_resp = backend_client.delete("/api/agent/prompts/decision.role", headers=HEADERS)
     assert reset_resp.status_code == 200
     assert reset_resp.json()["reset"] is True
 
 
-def test_supervisor_tools_and_intel_degradation(supervisor_client: TestClient) -> None:
+def test_backend_tools_and_intel_degradation(backend_client: TestClient) -> None:
     """工具目录由 agent 模块统一提供；Intel 离线时快照优雅降级且数据源密钥脱敏。"""
-    tools_resp = supervisor_client.get("/api/agent/tools", headers=HEADERS)
+    tools_resp = backend_client.get("/api/agent/tools", headers=HEADERS)
     assert tools_resp.status_code == 200
     tools_data = tools_resp.json()
     assert tools_data["services"]["agent"] == "online"
     assert any(t["name"] == "get_market_snapshot" for t in tools_data["tools"])
 
-    snap_resp = supervisor_client.get("/api/intel/snapshot?symbols=BTC-USDT", headers=HEADERS)
+    snap_resp = backend_client.get("/api/intel/snapshot?symbols=BTC-USDT", headers=HEADERS)
     assert snap_resp.status_code == 200
     assert snap_resp.json()["available"] is False
 
-    sources_resp = supervisor_client.get("/api/intel/sources", headers=HEADERS)
+    sources_resp = backend_client.get("/api/intel/sources", headers=HEADERS)
     assert sources_resp.status_code == 200
     assert len(sources_resp.json()) >= 4
 
-    save_src = supervisor_client.put(
+    save_src = backend_client.put(
         "/api/intel/sources/tavily",
         headers=HEADERS,
         json={

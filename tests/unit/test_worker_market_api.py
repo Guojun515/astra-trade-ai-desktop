@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from fastapi.testclient import TestClient
-from test_supervisor_api import FakeManager
+from test_backend_api import FakeManager
 
 from astra_trade.backend.app import create_app
 from astra_trade.backend.modules.trading.service import get_account_pnl

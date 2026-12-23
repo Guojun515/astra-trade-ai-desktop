@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from astra_trade.desktop.api.api_client import SupervisorApiClient
+from astra_trade.desktop.api.api_client import BackendApiClient
 from astra_trade.desktop.components.common.alert_banner import AlertBanner
 from astra_trade.desktop.components.common.confirm_dialog import confirm, error
 from astra_trade.desktop.components.common.data_table import Column, DataTable
@@ -226,7 +226,7 @@ class LlmPage(BasePage):
         self._config_dirty = True
         self.config_hint.setText("有未保存的修改，请点击「保存配置」")
 
-    def fetch_data(self, client: SupervisorApiClient) -> dict[str, Any]:
+    def fetch_data(self, client: BackendApiClient) -> dict[str, Any]:
         """后台读取模型供应商与模型列表。"""
         return {
             "providers": client.ai_providers(),
@@ -519,7 +519,7 @@ class LlmPage(BasePage):
         self.test_conn_btn.set_loading(True, "测试中...")
         self._begin_busy(f"正在测试供应商「{name}」下的模型…")
 
-        def _run(client: SupervisorApiClient) -> Any:
+        def _run(client: BackendApiClient) -> Any:
             return client.test_ai_provider(pid)
 
         def _done(result: Any) -> None:

@@ -1,4 +1,4 @@
-"""Supervisor 事件广播测试。"""
+"""后台服务 事件广播测试。"""
 
 from __future__ import annotations
 

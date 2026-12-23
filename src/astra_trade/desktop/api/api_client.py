@@ -1,4 +1,4 @@
-"""Supervisor HTTP API 客户端。
+"""后台服务 HTTP API 客户端。
 
 Desktop 只能通过该客户端访问后台，不直接操作数据库或交易所。
 """
@@ -17,14 +17,14 @@ _STRATEGY_WRITE_TIMEOUT_SECONDS = 15.0
 _STRATEGY_ACTION_TIMEOUT_SECONDS = 60.0
 
 
-class SupervisorApiClient:
-    """同步版 Supervisor API 客户端。"""
+class BackendApiClient:
+    """同步版后台服务 API 客户端。"""
 
     def __init__(self, base_url: str, token: str, timeout: float = 3.0) -> None:
         """创建带内部令牌的 HTTP 客户端。
 
         Args:
-            base_url: Supervisor HTTP 根地址。
+            base_url: 后台服务 HTTP 根地址。
             token: 内部访问令牌。
             timeout: 单次请求超时秒数，默认 3 秒。
 

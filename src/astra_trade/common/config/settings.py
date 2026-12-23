@@ -67,7 +67,7 @@ class Settings(BaseSettings):
     intel_enabled: bool = (
         True  # 是否启用舆情模块（默认开启，可通过 ASTRA_INTEL_ENABLED=false 关闭）
     )
-    supervisor_start_timeout_seconds: float = 20.0  # Launcher 等待后台服务启动上限
+    backend_start_timeout_seconds: float = 20.0  # Launcher 等待后台服务启动上限
 
     # ---------- HTX 交易所配置（非敏感连接参数）----------
     # API Key/Secret 只以密文保存在 SQLite exchange_info，不读取环境变量。
@@ -122,24 +122,24 @@ class Settings(BaseSettings):
         return self.data_dir / self.intel_database_filename
 
     @property
-    def supervisor_url(self) -> str:
-        """后台服务本地 HTTP API 根地址（保留历史属性名供桌面/启动器兼容）。"""
+    def backend_url(self) -> str:
+        """后台服务本地 HTTP API 根地址。"""
         return f"http://{self.api_host}:{self.api_port}"
 
     @property
     def token_path(self) -> Path:
-        """Supervisor 内部访问令牌文件路径。"""
-        return self.data_dir / "supervisor.token"
+        """后台服务内部访问令牌文件路径。"""
+        return self.data_dir / "backend.token"
 
     @property
     def pid_path(self) -> Path:
-        """Supervisor 单实例 PID 文件路径。"""
-        return self.data_dir / "supervisor.pid"
+        """后台服务单实例 PID 文件路径。"""
+        return self.data_dir / "backend.pid"
 
     @property
-    def supervisor_log_path(self) -> Path:
-        """Supervisor 自身日志文件路径。"""
-        return self.logs_dir / "supervisor.log"
+    def backend_log_path(self) -> Path:
+        """后台服务进程自身日志文件路径。"""
+        return self.logs_dir / "backend.log"
 
 
 @lru_cache(maxsize=1)

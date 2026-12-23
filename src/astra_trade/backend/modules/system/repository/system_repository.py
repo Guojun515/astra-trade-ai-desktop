@@ -1,7 +1,7 @@
 """系统配置仓储。
 
-非敏感性 UI/系统设置统一存入 ``sys_config``，由 Supervisor 写入，
-UI 通过 Supervisor HTTP API 访问，不直接连接 SQLite。
+非敏感性 UI/系统设置统一存入 ``sys_config``，由后台服务写入，
+UI 通过后台服务 HTTP API 访问，不直接连接 SQLite。
 """
 
 from __future__ import annotations

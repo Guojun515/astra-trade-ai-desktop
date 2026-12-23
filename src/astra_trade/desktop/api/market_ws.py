@@ -1,4 +1,4 @@
-"""Supervisor 行情 WebSocket 订阅。
+"""后台服务行情 WebSocket 订阅。
 
 与 :mod:`status_ws` 相同的守护线程模式：即使连接阶段卡住，
 也不会在 Qt 退出时触发 ``QThread: Destroyed while thread is still running``。
@@ -26,7 +26,7 @@ from PySide6.QtCore import QObject, Signal
 
 
 class MarketWebSocketThread(QObject):
-    """订阅 Supervisor ``/ws/market``。"""
+    """订阅后台服务 ``/ws/market``。"""
 
     event_received = Signal(dict)
     connection_changed = Signal(bool, str)
@@ -156,7 +156,7 @@ class MarketWebSocketThread(QObject):
                     await asyncio.sleep(0.5)
 
     async def _send_loop(self, connection: Any) -> None:  # pragma: no cover - 需要网络环境
-        """持续把队列中的订阅消息发给 Supervisor。"""
+        """持续把队列中的订阅消息发给后台服务。"""
         queue = self._send_queue
         if queue is None:
             return

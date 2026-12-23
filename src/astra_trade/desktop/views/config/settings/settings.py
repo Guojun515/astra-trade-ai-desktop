@@ -27,7 +27,7 @@ from PySide6.QtWidgets import (
 )
 
 from astra_trade.common.utils import autostart, own_rss
-from astra_trade.desktop.api.api_client import SupervisorApiClient
+from astra_trade.desktop.api.api_client import BackendApiClient
 from astra_trade.desktop.components.common.combo import ComboBox
 from astra_trade.desktop.components.common.confirm_dialog import confirm, error
 from astra_trade.desktop.components.common.data_table import Column, DataTable
@@ -588,7 +588,7 @@ class SettingsPage(BasePage):
                 total += int(value)
         self.memory_summary.setText(f"合计 {_size_text(total)} · 上次清理：{self._last_cleanup}")
 
-    def fetch_data(self, client: SupervisorApiClient) -> Any:
+    def fetch_data(self, client: BackendApiClient) -> Any:
         """后台读取系统信息与 UI 设置。"""
         return {"system": client.system_info(), "ui": client.ui_settings()}
 

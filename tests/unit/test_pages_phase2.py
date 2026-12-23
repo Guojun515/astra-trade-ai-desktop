@@ -1393,7 +1393,7 @@ def test_market_page_header_and_search() -> None:
 
 
 class _StubMarketClient:
-    """记录调用并返回预设数据的假 Supervisor 客户端。"""
+    """记录调用并返回预设数据的假 后台服务 客户端。"""
 
     def __init__(self, *, ticker_error: str | None = None, kline_error: str | None = None) -> None:
         """创建替身客户端。"""

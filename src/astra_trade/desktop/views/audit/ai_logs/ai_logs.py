@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from astra_trade.desktop.api.api_client import SupervisorApiClient
+from astra_trade.desktop.api.api_client import BackendApiClient
 from astra_trade.desktop.components.common.combo import ComboBox
 from astra_trade.desktop.components.common.data_table import Column, DataTable
 from astra_trade.desktop.components.common.empty_state import EmptyStateWidget
@@ -387,7 +387,7 @@ class AiLogsPage(BasePage):
         if name in _TAB_NAMES:
             self.stack.setCurrentIndex(_TAB_NAMES.index(name))
 
-    def fetch_data(self, client: SupervisorApiClient) -> dict[str, Any]:
+    def fetch_data(self, client: BackendApiClient) -> dict[str, Any]:
         """后台并发拉取全局模型调用日志、工具调用与 Token 汇总。"""
         return {
             "calls": client.ai_logs(limit=200),

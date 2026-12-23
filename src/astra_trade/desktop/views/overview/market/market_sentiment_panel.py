@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from astra_trade.desktop.api.api_client import SupervisorApiClient
+from astra_trade.desktop.api.api_client import BackendApiClient
 from astra_trade.desktop.components.common.empty_state import EmptyStateWidget
 from astra_trade.desktop.components.common.event_log import EventLogPanel
 from astra_trade.desktop.components.common.message_dialog import MessageDialog
@@ -189,7 +189,7 @@ class MarketSentimentPanel(Panel):
         """异步刷新当前币种的舆情快照、快讯流与衍生品情绪。"""
         sym = self._symbol
 
-        def _load(client: SupervisorApiClient) -> dict[str, Any]:
+        def _load(client: BackendApiClient) -> dict[str, Any]:
             snap_res = client.intel_snapshot(sym)
             deriv_res = client.market_derivatives(sym, metric="funding_rate", limit=120)
             return {"symbol": sym, "snapshot": snap_res, "derivatives": deriv_res}

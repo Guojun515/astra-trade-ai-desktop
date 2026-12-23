@@ -1,4 +1,4 @@
-"""Supervisor HTTP / WebSocket API 测试。"""
+"""后台服务 HTTP / WebSocket API 测试。"""
 
 from __future__ import annotations
 

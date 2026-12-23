@@ -22,9 +22,9 @@ def _app() -> Any:
 
 def _build_client(handler: Any) -> Any:
     """构造指向 MockTransport 的 API 客户端，用于断言真实请求参数。"""
-    from astra_trade.desktop.api.api_client import SupervisorApiClient
+    from astra_trade.desktop.api.api_client import BackendApiClient
 
-    client = SupervisorApiClient("http://astra.test", "token")
+    client = BackendApiClient("http://astra.test", "token")
     client._client.close()
     client._client = httpx.Client(
         base_url="http://astra.test",

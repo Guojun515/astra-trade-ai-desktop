@@ -1,7 +1,7 @@
 """SQLite 备份与恢复。
 
 备份使用 sqlite3 在线备份 API，能在 WAL 模式下生成一致快照。
-恢复前应先停止 Supervisor 及其子进程。
+恢复前应先停止后台服务及其模块运行时。
 """
 
 from __future__ import annotations
@@ -45,7 +45,7 @@ def backup_database(source: Path, destination: Path) -> Path:
 def restore_database(backup: Path, target: Path, *, overwrite: bool = False) -> Path:
     """从备份文件恢复数据库。
 
-    恢复前必须停止 Supervisor 与全部子进程。
+    恢复前必须停止后台服务与全部模块运行时。
 
     Args:
         backup: 备份文件。

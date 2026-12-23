@@ -1,4 +1,4 @@
-"""Supervisor 业务数据代理 API 测试。"""
+"""后台服务 业务数据代理 API 测试。"""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ from decimal import Decimal
 from typing import Any
 
 from fastapi.testclient import TestClient
-from test_supervisor_api import FakeManager
+from test_backend_api import FakeManager
 
 from astra_trade.backend.app import create_app
 from astra_trade.backend.modules.llm.errors import LlmUnavailable
@@ -636,7 +636,7 @@ class FakeSystemConfigRepository:
 
 
 def test_ui_theme_settings_api(monkeypatch: object) -> None:
-    """验证主题通过 Supervisor API 写入 sys_config。"""
+    """验证主题通过 后台服务 API 写入 sys_config。"""
     import astra_trade.backend.modules.system.service.system_service as system_service
 
     repository = FakeSystemConfigRepository()
@@ -747,7 +747,7 @@ def test_system_cleanup_memory_scope(monkeypatch: object) -> None:
 
 
 class _BrokenWorkerRuntime:
-    """清理时抛出异常的运行时，验证 Supervisor 仍能完成本地清理。"""
+    """清理时抛出异常的运行时，验证 后台服务 仍能完成本地清理。"""
 
     kline_session_mode = "rolling_24h"
 

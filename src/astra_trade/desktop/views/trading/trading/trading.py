@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from astra_trade.desktop.api.api_client import SupervisorApiClient
+from astra_trade.desktop.api.api_client import BackendApiClient
 from astra_trade.desktop.components.charts.pnl_charts import (
     BidirectionalBarChart,
     MiniBar,
@@ -440,7 +440,7 @@ class TradingPage(BasePage):
             self._pnl_scheme,
         )
 
-    def fetch_data(self, client: SupervisorApiClient) -> Any:
+    def fetch_data(self, client: BackendApiClient) -> Any:
         """后台读取当前账户的订单、持仓与盈亏汇总。"""
         account_args = self.account_args()
         return {

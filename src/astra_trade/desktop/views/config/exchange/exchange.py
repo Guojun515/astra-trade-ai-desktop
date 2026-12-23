@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (
 
 from astra_trade.common.utils.symbols import normalize_symbol, normalize_symbols
 from astra_trade.common.utils.time import utc_now_ms
-from astra_trade.desktop.api.api_client import SupervisorApiClient
+from astra_trade.desktop.api.api_client import BackendApiClient
 from astra_trade.desktop.components.common.collapsible_card import CollapsibleCard
 from astra_trade.desktop.components.common.confirm_dialog import confirm, error
 from astra_trade.desktop.components.common.empty_state import EmptyStateWidget
@@ -524,7 +524,7 @@ class ExchangePage(BasePage):
         self.content.addLayout(body, 1)
 
     # ------------------------------------------------------------------ 数据
-    def fetch_data(self, client: SupervisorApiClient) -> Any:
+    def fetch_data(self, client: BackendApiClient) -> Any:
         """后台读取交易所对接、账户与余额。
 
         Returns:
@@ -1029,7 +1029,7 @@ class ExchangePage(BasePage):
             return
         dialog = AccountLeverageDialog(account, data, self.context.theme.tokens, self)
 
-        def refresh_fetch(client: SupervisorApiClient) -> Any:
+        def refresh_fetch(client: BackendApiClient) -> Any:
             return client.exchange_leverages(account_id, refresh=True)
 
         def refresh_success(result: Any) -> None:
@@ -1062,7 +1062,7 @@ class ExchangePage(BasePage):
         ):
             return
 
-        def fetch(client: SupervisorApiClient) -> Any:
+        def fetch(client: BackendApiClient) -> Any:
             if sync:
                 return client.sync_exchange_leverages(account_id, items, force=force)
             return client.save_exchange_leverages(account_id, items)
