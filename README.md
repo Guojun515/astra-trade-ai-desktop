@@ -34,7 +34,7 @@ Windows（默认安装核心 + UI + AI + 开发工具）：
 .\init.bat --minimal
 ```
 
-只安装 UI 或 AI：
+仅安装桌面 UI，或仅安装 AI 相关依赖（含 chat/report 与 factors）：
 
 ```powershell
 .\init.bat --ui

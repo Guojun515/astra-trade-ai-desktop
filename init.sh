@@ -7,7 +7,10 @@ cd "$ROOT"
 
 WITH_UI=1
 WITH_AI=1
+WITH_CHAT=1
+WITH_FACTORS=1
 WITH_DEV=1
+MODE_SET=0
 
 # 避免继承全局 pip target，把依赖装到项目根目录。
 unset PIP_TARGET
@@ -17,32 +20,54 @@ usage() {
 用法: ./init.sh [选项]
 
 选项:
-  --minimal   只安装核心依赖，不安装 UI / AI 可选依赖
-  --ui        安装桌面 UI 依赖（PySide6、pyqtgraph）
-  --ai        安装 AI 依赖（LangGraph、DeepSeek、MCP）
-  --all       安装 UI + AI（默认）
+  --minimal   只安装核心依赖，不安装 UI / AI / chat / factors 可选依赖
+  --ui        仅安装桌面 UI 依赖（PySide6、pyqtgraph）
+  --ai        安装 AI 相关依赖（ai + chat/report + factors）
+  --all       安装 UI + AI + chat + factors（默认）
   --no-dev    不安装 pytest/ruff/mypy/pyinstaller
   --help      显示帮助
 
-默认行为: 安装核心 + UI + AI + 开发工具，并执行数据库迁移。
+默认行为: 安装核心 + UI + AI/chat/factors + 开发工具，并执行数据库迁移。
 EOF
 }
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --minimal)
+            MODE_SET=1
             WITH_UI=0
             WITH_AI=0
+            WITH_CHAT=0
+            WITH_FACTORS=0
             ;;
         --ui)
+            if [[ "$MODE_SET" == "0" ]]; then
+                WITH_UI=0
+                WITH_AI=0
+                WITH_CHAT=0
+                WITH_FACTORS=0
+            fi
+            MODE_SET=1
             WITH_UI=1
             ;;
         --ai)
+            if [[ "$MODE_SET" == "0" ]]; then
+                WITH_UI=0
+                WITH_AI=0
+                WITH_CHAT=0
+                WITH_FACTORS=0
+            fi
+            MODE_SET=1
             WITH_AI=1
+            WITH_CHAT=1
+            WITH_FACTORS=1
             ;;
         --all)
+            MODE_SET=1
             WITH_UI=1
             WITH_AI=1
+            WITH_CHAT=1
+            WITH_FACTORS=1
             ;;
         --no-dev)
             WITH_DEV=0
@@ -66,7 +91,7 @@ export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
 echo "============================================================"
 echo " AstraTrade AI - 环境初始化"
 echo " 项目目录: $ROOT"
-echo " 可选依赖: UI=$WITH_UI  AI=$WITH_AI  开发工具=$WITH_DEV"
+echo " 可选依赖: UI=$WITH_UI  AI=$WITH_AI  CHAT=$WITH_CHAT  FACTORS=$WITH_FACTORS  开发工具=$WITH_DEV"
 echo "============================================================"
 echo
 
@@ -90,6 +115,12 @@ if command -v uv >/dev/null 2>&1; then
     fi
     if [[ "$WITH_AI" == "1" ]]; then
         uv_args+=(--extra ai)
+    fi
+    if [[ "$WITH_CHAT" == "1" ]]; then
+        uv_args+=(--extra chat)
+    fi
+    if [[ "$WITH_FACTORS" == "1" ]]; then
+        uv_args+=(--extra factors)
     fi
     if [[ "$WITH_DEV" == "0" ]]; then
         uv_args+=(--no-dev)
@@ -132,6 +163,12 @@ else
     fi
     if [[ "$WITH_AI" == "1" ]]; then
         extras="${extras:+$extras,}ai"
+    fi
+    if [[ "$WITH_CHAT" == "1" ]]; then
+        extras="${extras:+$extras,}chat"
+    fi
+    if [[ "$WITH_FACTORS" == "1" ]]; then
+        extras="${extras:+$extras,}factors"
     fi
     target="."
     if [[ -n "$extras" ]]; then

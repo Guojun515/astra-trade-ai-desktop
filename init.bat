@@ -3,10 +3,13 @@ setlocal EnableExtensions EnableDelayedExpansion
 cd /d "%~dp0"
 
 set "ROOT=%CD%"
-rem Default: core + desktop UI + AI extras + dev tools.
+rem Default: core + desktop UI + AI/chat extras + factor analytics + dev tools.
 set "WITH_UI=1"
 set "WITH_AI=1"
+set "WITH_CHAT=1"
+set "WITH_FACTORS=1"
 set "WITH_DEV=1"
+set "MODE_SET=0"
 
 rem Avoid inheriting a global pip target, which would install into the project root.
 set "PIP_TARGET="
@@ -18,21 +21,43 @@ set "PATH=%USERPROFILE%\.local\bin;%USERPROFILE%\.cargo\bin;%PATH%"
 if "%~1"=="" goto args_done
 set "ARG=%~1"
 if /I "%ARG%"=="--minimal" (
+    set "MODE_SET=1"
     set "WITH_UI=0"
     set "WITH_AI=0"
+    set "WITH_CHAT=0"
+    set "WITH_FACTORS=0"
     goto next_arg
 )
 if /I "%ARG%"=="--ui" (
+    if "!MODE_SET!"=="0" (
+        set "WITH_UI=0"
+        set "WITH_AI=0"
+        set "WITH_CHAT=0"
+        set "WITH_FACTORS=0"
+    )
+    set "MODE_SET=1"
     set "WITH_UI=1"
     goto next_arg
 )
 if /I "%ARG%"=="--ai" (
+    if "!MODE_SET!"=="0" (
+        set "WITH_UI=0"
+        set "WITH_AI=0"
+        set "WITH_CHAT=0"
+        set "WITH_FACTORS=0"
+    )
+    set "MODE_SET=1"
     set "WITH_AI=1"
+    set "WITH_CHAT=1"
+    set "WITH_FACTORS=1"
     goto next_arg
 )
 if /I "%ARG%"=="--all" (
+    set "MODE_SET=1"
     set "WITH_UI=1"
     set "WITH_AI=1"
+    set "WITH_CHAT=1"
+    set "WITH_FACTORS=1"
     goto next_arg
 )
 if /I "%ARG%"=="--no-dev" (
@@ -53,7 +78,7 @@ goto parse_args
 echo ============================================================
 echo  AstraTrade AI - environment setup
 echo  Project: %ROOT%
-echo  Extras:  UI=%WITH_UI%  AI=%WITH_AI%  DEV=%WITH_DEV%
+echo  Extras:  UI=%WITH_UI%  AI=%WITH_AI%  CHAT=%WITH_CHAT%  FACTORS=%WITH_FACTORS%  DEV=%WITH_DEV%
 echo ============================================================
 echo.
 
@@ -69,6 +94,8 @@ echo [1/4] Syncing dependencies with uv...
 set "UV_EXTRAS="
 if "%WITH_UI%"=="1" set "UV_EXTRAS=%UV_EXTRAS% --extra ui"
 if "%WITH_AI%"=="1" set "UV_EXTRAS=%UV_EXTRAS% --extra ai"
+if "%WITH_CHAT%"=="1" set "UV_EXTRAS=%UV_EXTRAS% --extra chat"
+if "%WITH_FACTORS%"=="1" set "UV_EXTRAS=%UV_EXTRAS% --extra factors"
 set "UV_DEV="
 if "%WITH_DEV%"=="0" set "UV_DEV=--no-dev"
 
@@ -120,14 +147,10 @@ echo [2/4] Upgrading pip/setuptools/wheel...
 if errorlevel 1 goto fail
 
 set "PROJECT_EXTRAS="
-if "%WITH_UI%"=="1" set "PROJECT_EXTRAS=ui"
-if "%WITH_AI%"=="1" (
-    if defined PROJECT_EXTRAS (
-        set "PROJECT_EXTRAS=!PROJECT_EXTRAS!,ai"
-    ) else (
-        set "PROJECT_EXTRAS=ai"
-    )
-)
+if "%WITH_UI%"=="1" call :append_extra ui
+if "%WITH_AI%"=="1" call :append_extra ai
+if "%WITH_CHAT%"=="1" call :append_extra chat
+if "%WITH_FACTORS%"=="1" call :append_extra factors
 set "PROJECT_SPEC=."
 if defined PROJECT_EXTRAS set "PROJECT_SPEC=.[!PROJECT_EXTRAS!]"
 
@@ -202,16 +225,24 @@ exit /b 1
 call :print_usage
 exit /b 0
 
+:append_extra
+if defined PROJECT_EXTRAS (
+    set "PROJECT_EXTRAS=!PROJECT_EXTRAS!,%~1"
+) else (
+    set "PROJECT_EXTRAS=%~1"
+)
+exit /b 0
+
 :print_usage
 echo Usage: init.bat [options]
 echo.
 echo Options:
-echo   --minimal   Install core dependencies only (no UI / AI)
-echo   --ui        Install desktop UI extras (PySide6, pyqtgraph)
-echo   --ai        Install AI extras (LangGraph, DeepSeek, MCP)
-echo   --all       Install UI + AI extras (default)
+echo   --minimal   Install core dependencies only (no UI / AI / chat / factors)
+echo   --ui        Install desktop UI extras only (PySide6, pyqtgraph)
+echo   --ai        Install AI extras (ai + chat/report + factors)
+echo   --all       Install UI + AI + chat + factors extras (default)
 echo   --no-dev    Skip pytest/ruff/mypy/pyinstaller
 echo   --help      Show this help
 echo.
-echo Default: core + UI + AI + dev tools, then run database migrations.
+echo Default: core + UI + AI/chat/factors + dev tools, then run database migrations.
 exit /b 0
