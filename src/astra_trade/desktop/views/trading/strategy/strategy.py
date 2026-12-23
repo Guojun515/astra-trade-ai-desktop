@@ -61,6 +61,11 @@ class StrategyPage(BasePage):
         create.setIcon(make_icon("plus", tokens.on_accent, size=15))
         create.setIconSize(QSize(15, 15))
         create.clicked.connect(self.open_wizard)
+        from astra_trade.desktop.components.chat import make_ask_ai_button
+
+        self.add_header_action(
+            make_ask_ai_button(self, "请总结当前运行中策略状态、风险敞口与优化建议")
+        )
         self.add_header_action(create)
         refresh = LoadingButton("刷新", self, color=tokens.muted)
         refresh.setCursor(Qt.CursorShape.PointingHandCursor)

@@ -18,8 +18,13 @@ from typing import TYPE_CHECKING, Any
 
 from astra_trade.backend.modules.agent.chat.common.datasets import query_dataset_jsonl
 from astra_trade.backend.modules.agent.chat.common.exports import (
+    export_report as _export_report_file,
+)
+from astra_trade.backend.modules.agent.chat.common.exports import (
     export_tabular,
     iter_jsonl_rows,
+    render_svg_bar_chart,
+    render_svg_line_chart,
 )
 from astra_trade.backend.modules.agent.tools.adapters.web import fetch_web_page
 from astra_trade.backend.modules.agent.tools.common import (
@@ -299,6 +304,112 @@ def build_chat_tools(deps: ChatToolDeps) -> ToolRegistry:
                     "redact": {"type": "boolean"},
                 },
                 "required": ["format"],
+            },
+        )
+    )
+
+    async def export_report(args: Mapping[str, Any]) -> dict[str, Any]:
+        fmt = str(args.get("format") or "html").strip().lower()
+        template_name = str(args.get("template") or "trade_review").strip()
+        title = str(args.get("title") or "").strip()
+        summary = str(args.get("summary") or "").strip()
+        metrics = args.get("metrics") if isinstance(args.get("metrics"), Mapping) else None
+        raw_sections = args.get("sections")
+        sections = (
+            [dict(s) for s in raw_sections if isinstance(s, Mapping)]
+            if isinstance(raw_sections, list)
+            else []
+        )
+        chart_svg = str(args.get("chart_svg") or "")
+        redact = bool(args.get("redact", True))
+        try:
+            res = await _offload(
+                _export_report_file,
+                deps.exports_dir,
+                fmt=fmt,
+                template_name=template_name,
+                title=title,
+                summary=summary,
+                metrics=metrics,
+                sections=sections,
+                chart_svg=chart_svg,
+                redact=redact,
+            )
+        except (ValueError, RuntimeError) as exc:
+            raise ToolError(str(exc)) from exc
+        payload: dict[str, Any] = {
+            "export_id": res.export_id,
+            "format": res.format,
+            "title": res.title,
+            "file_path": str(res.file_path),
+            "size_bytes": res.size_bytes,
+            "row_count": res.row_count,
+            "redacted": res.redacted,
+        }
+        if deps.record_export is not None:
+            saved = await deps.record_export(
+                {**payload, "session_id": str(args.get("session_id") or deps.session_id_provider())}
+            )
+            if isinstance(saved, Mapping):
+                payload = {**payload, **dict(saved)}
+        return dict(payload)
+
+    async def render_chart(args: Mapping[str, Any]) -> dict[str, Any]:
+        chart_type = str(args.get("chart_type") or "bar").strip().lower()
+        labels = [str(x) for x in (args.get("labels") or [])]
+        values = [float(x) for x in (args.get("values") or [])]
+        title = str(args.get("title") or "")
+        if chart_type == "line":
+            svg = render_svg_line_chart(labels, values, title=title)
+        else:
+            svg = render_svg_bar_chart(labels, values, title=title)
+        return {"chart_type": chart_type, "title": title, "svg": svg}
+
+    registry.register(
+        ToolDefinition(
+            "export_report",
+            "导出结构化报告（HTML / PDF / DOCX / Markdown），内置交易复盘/信号归因/风控体检/策略说明书模板。",
+            export_report,
+            enabled_for=("chat",),
+            schema={
+                "type": "object",
+                "properties": {
+                    "format": {"type": "string", "enum": ["html", "pdf", "docx", "md"]},
+                    "template": {
+                        "type": "string",
+                        "enum": [
+                            "trade_review",
+                            "signal_attribution",
+                            "risk_check",
+                            "strategy_brief",
+                        ],
+                    },
+                    "title": {"type": "string"},
+                    "summary": {"type": "string"},
+                    "metrics": {"type": "object"},
+                    "sections": {"type": "array", "items": {"type": "object"}},
+                    "chart_svg": {"type": "string"},
+                    "redact": {"type": "boolean"},
+                },
+                "required": ["format"],
+            },
+        )
+    )
+    registry.register(
+        ToolDefinition(
+            "render_chart",
+            "渲染轻量 SVG 柱状图或折线图，供对话或 HTML 报告内嵌展示。",
+            render_chart,
+            enabled_for=("chat",),
+            schema={
+                "type": "object",
+                "properties": {
+                    "chart_type": {"type": "string", "enum": ["bar", "line"]},
+                    "title": {"type": "string"},
+                    "labels": {"type": "array", "items": {"type": "string"}},
+                    "values": {"type": "array", "items": {"type": "number"}},
+                },
+                "required": ["labels", "values"],
             },
         )
     )

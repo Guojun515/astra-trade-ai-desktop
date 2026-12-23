@@ -8,7 +8,14 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication
 
-from astra_trade.desktop.components.chat import ChatView, FileCard, MessageBubble, TableCard
+from astra_trade.desktop.components.chat import (
+    ActionCard,
+    ChatDrawer,
+    ChatView,
+    FileCard,
+    MessageBubble,
+    TableCard,
+)
 from astra_trade.desktop.styles.theme_manager import ThemeManager, ThemeName
 
 
@@ -79,6 +86,26 @@ def test_chat_view_streaming_cards_and_theme_switch() -> None:
     assert view.input_bar.send_btn.isHidden() is False or not view.input_bar._generating
 
     # 浅色 / 深色主题样式切换冒烟（仅作用于当前控件，避免污染进程级 QApplication）
+    assert view.mode_combo.count() == 3
+    view.set_permission_mode("auto", trade_env="live")
+    assert view.live_auto_badge.isHidden() is False
+    card = ActionCard(
+        {
+            "action_id": "act_1",
+            "action_type": "propose_strategy",
+            "risk_level": "L3",
+            "trade_env": "live",
+            "payload_hash": "abc",
+            "external_context": True,
+            "preview": {"old_value": "0.01", "new_value": "0.03", "diff_direction": "loosen"},
+            "status": "pending",
+        }
+    )
+    assert card.phrase_input.isHidden() is False
+    drawer = ChatDrawer()
+    drawer.deleteLater()
+    card.deleteLater()
+
     prev_theme = theme.theme
     try:
         theme.set_theme(ThemeName.LIGHT)

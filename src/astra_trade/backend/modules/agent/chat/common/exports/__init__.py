@@ -7,6 +7,16 @@ from astra_trade.backend.modules.agent.chat.common.exports.redact import (
     redact_text,
     redact_value,
 )
+from astra_trade.backend.modules.agent.chat.common.exports.report import (
+    BUILTIN_REPORT_TEMPLATES,
+    export_report,
+    export_session_transcript,
+    render_report_html,
+)
+from astra_trade.backend.modules.agent.chat.common.exports.svg_chart import (
+    render_svg_bar_chart,
+    render_svg_line_chart,
+)
 from astra_trade.backend.modules.agent.chat.common.exports.tabular import (
     SUPPORTED_TABULAR_FORMATS,
     ExportResult,
@@ -15,11 +25,17 @@ from astra_trade.backend.modules.agent.chat.common.exports.tabular import (
 )
 
 __all__ = [
+    "BUILTIN_REPORT_TEMPLATES",
     "SUPPORTED_TABULAR_FORMATS",
     "ExportResult",
+    "export_report",
+    "export_session_transcript",
     "export_tabular",
     "is_sensitive_key",
     "iter_jsonl_rows",
     "redact_text",
     "redact_value",
+    "render_report_html",
+    "render_svg_bar_chart",
+    "render_svg_line_chart",
 ]

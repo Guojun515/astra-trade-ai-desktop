@@ -637,6 +637,7 @@ class AiAgentPage(BasePage):
         self.chat_view.stop_requested.connect(self._cancel_chat_run)
         self.chat_view.upload_requested.connect(self._upload_chat_attachment)
         self.chat_view.rename_requested.connect(self._rename_chat_session)
+        self.chat_view.permission_mode_changed.connect(self._on_chat_permission_mode_changed)
         self.workspace_stack.addWidget(self.chat_view)
         card_layout.addWidget(self.workspace_stack, 1)
 
@@ -801,7 +802,14 @@ class AiAgentPage(BasePage):
                 title = f"📌 {title}"
             item = MasterListItem(sid, title, self._chat_container, compact_chips=True)
             item.set_selected(sid == self._active_chat_session_id)
-            item.set_status("只读", "neutral")
+            perm = str(sess.get("permission_mode") or "ask")
+            perm_label = {"read_only": "只读", "ask": "询问", "auto": "自动"}.get(perm, "询问")
+            perm_tone = (
+                "danger"
+                if (perm == "auto" and str(sess.get("trade_env") or "demo") == "live")
+                else "neutral"
+            )
+            item.set_status(perm_label, perm_tone)
             item.clicked.connect(self._select_chat_session)
             idx = max(0, self._chat_list_layout.count() - 1)
             self._chat_list_layout.insertWidget(idx, item)
@@ -846,6 +854,43 @@ class AiAgentPage(BasePage):
                 show_toast(self, f"读取会话失败：{exc}", kind="error")
         if self._chat_ws is not None:
             self._chat_ws.set_session(session_id)
+
+    def _on_chat_permission_mode_changed(self, mode: str) -> None:
+        """处理聊天窗口三档权限切换（实盘切 ``auto`` 当场弹出强二次确认）。"""
+        if not self._active_chat_session_id or self._chat_client is None:
+            return
+        sess = next(
+            (s for s in self._chat_sessions if s.get("session_id") == self._active_chat_session_id),
+            {},
+        )
+        trade_env = str(sess.get("trade_env") or "demo")
+        prev_mode = str(sess.get("permission_mode") or "ask")
+        if trade_env == "live" and mode == "auto":
+            expected = self.context.account_code or self.context.account_name or "LIVE"
+            typed, ok = QInputDialog.getText(
+                self,
+                "确认切换实盘自动模式",
+                f"警告：当前为实盘账户！自动模式将在风控预检与频率上限内自动执行 L0–L3 操作。\n"
+                f"请输入账户标识「{expected}」确认切换：",
+            )
+            if not ok or typed.strip() != expected:
+                self.chat_view.set_permission_mode(prev_mode, trade_env=trade_env)
+                show_toast(self, "已取消切换实盘自动模式", kind="warning")
+                return
+        try:
+            updated = self._chat_client.update_session(
+                self._active_chat_session_id,
+                permission_mode=mode,
+            )
+            for idx, s in enumerate(self._chat_sessions):
+                if s.get("session_id") == self._active_chat_session_id:
+                    self._chat_sessions[idx] = updated
+                    break
+            self.chat_view.set_permission_mode(mode, trade_env=trade_env)
+            self._rebuild_chat_list()
+        except Exception as exc:
+            self.chat_view.set_permission_mode(prev_mode, trade_env=trade_env)
+            show_toast(self, f"切换权限档位失败：{exc}", kind="error")
 
     def _rename_chat_session(self, session_id: str) -> None:
         """重命名当前对话会话。"""

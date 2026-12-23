@@ -6,6 +6,12 @@ import importlib
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from astra_trade.backend.modules.agent.chat.engine.commands import (
+        list_slash_commands as list_slash_commands,
+    )
+    from astra_trade.backend.modules.agent.chat.engine.commands import (
+        parse_slash_command as parse_slash_command,
+    )
     from astra_trade.backend.modules.agent.chat.engine.compaction import (
         compact_history_locally as compact_history_locally,
     )
@@ -31,6 +37,8 @@ _EXPORT_MODULES: dict[str, str] = {
     "build_system_prompt": "astra_trade.backend.modules.agent.chat.engine.context",
     "compact_history_locally": "astra_trade.backend.modules.agent.chat.engine.compaction",
     "estimate_tokens": "astra_trade.backend.modules.agent.chat.engine.context",
+    "list_slash_commands": "astra_trade.backend.modules.agent.chat.engine.commands",
+    "parse_slash_command": "astra_trade.backend.modules.agent.chat.engine.commands",
     "should_compact": "astra_trade.backend.modules.agent.chat.engine.compaction",
 }
 
@@ -49,5 +57,7 @@ __all__ = [
     "build_system_prompt",
     "compact_history_locally",
     "estimate_tokens",
+    "list_slash_commands",
+    "parse_slash_command",
     "should_compact",
 ]

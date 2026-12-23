@@ -6,6 +6,7 @@ from typing import Any
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
+    QComboBox,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -26,11 +27,14 @@ class ChatView(QWidget):
     stop_requested = Signal()
     upload_requested = Signal(str)
     rename_requested = Signal(str)
+    permission_mode_changed = Signal(str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         """创建对话视图。"""
         super().__init__(parent)
         self._session_id = ""
+        self._trade_env = "demo"
+        self._applying_mode = False
         self._streaming_bubble: MessageBubble | None = None
         self._pending_content = ""
         self._pending_reasoning = ""
@@ -51,12 +55,24 @@ class ChatView(QWidget):
         header.setSpacing(8)
         self.title_label = QLabel("AI 对话助手", self)
         self.title_label.setObjectName("SectionTitle")
-        self.mode_pill = QLabel("只读模式", self)
+        self.mode_combo = QComboBox(self)
+        self.mode_combo.setToolTip("对话权限档位：只读 / 询问（默认） / 自动")
+        self.mode_combo.addItem("只读", "read_only")
+        self.mode_combo.addItem("询问", "ask")
+        self.mode_combo.addItem("自动", "auto")
+        self.mode_combo.setCurrentIndex(1)
+        self.mode_combo.currentIndexChanged.connect(self._on_mode_changed)
+        self.mode_pill = QLabel("询问模式", self)
         self.mode_pill.setObjectName("MetaPill")
+        self.live_auto_badge = QLabel("⚠ 实盘自动", self)
+        self.live_auto_badge.setObjectName("DangerPill")
+        self.live_auto_badge.hide()
         self.model_pill = QLabel("默认模型", self)
         self.model_pill.setObjectName("MetaPillMono")
         header.addWidget(self.title_label)
+        header.addWidget(self.mode_combo)
         header.addWidget(self.mode_pill)
+        header.addWidget(self.live_auto_badge)
         header.addWidget(self.model_pill)
         header.addStretch(1)
         self.rename_btn = QPushButton("重命名", self)
@@ -86,8 +102,12 @@ class ChatView(QWidget):
     def load_session(self, detail: dict[str, Any]) -> None:
         """载入并渲染完整会话详情。"""
         self._session_id = str(detail.get("session_id") or "")
+        self._trade_env = str(detail.get("trade_env") or "demo")
         self.title_label.setText(str(detail.get("title") or "新对话"))
         self.model_pill.setText(str(detail.get("model_id") or "默认模型"))
+        self.set_permission_mode(
+            str(detail.get("permission_mode") or "ask"), trade_env=self._trade_env
+        )
         self._clear_messages()
         self._streaming_bubble = None
         for msg in detail.get("messages") or []:
@@ -100,6 +120,31 @@ class ChatView(QWidget):
         self.input_bar.set_attachments(atts)
         self.input_bar.set_generating(False)
         self._scroll_to_bottom()
+
+    def set_permission_mode(self, mode: str, *, trade_env: str | None = None) -> None:
+        """同步顶栏三档权限下拉与实盘自动警示徽章。"""
+        if trade_env is not None:
+            self._trade_env = trade_env
+        normalized = mode if mode in {"read_only", "ask", "auto"} else "ask"
+        labels = {"read_only": "只读模式", "ask": "询问模式", "auto": "自动模式"}
+        self._applying_mode = True
+        try:
+            idx = self.mode_combo.findData(normalized)
+            if idx >= 0:
+                self.mode_combo.setCurrentIndex(idx)
+            self.mode_pill.setText(labels[normalized])
+            self.live_auto_badge.setVisible(self._trade_env == "live" and normalized == "auto")
+        finally:
+            self._applying_mode = False
+
+    def _on_mode_changed(self, index: int) -> None:
+        if self._applying_mode:
+            return
+        mode = str(self.mode_combo.itemData(index) or "ask")
+        labels = {"read_only": "只读模式", "ask": "询问模式", "auto": "自动模式"}
+        self.mode_pill.setText(labels.get(mode, "询问模式"))
+        self.live_auto_badge.setVisible(self._trade_env == "live" and mode == "auto")
+        self.permission_mode_changed.emit(mode)
 
     def _clear_messages(self) -> None:
         while self._messages_layout.count() > 1:

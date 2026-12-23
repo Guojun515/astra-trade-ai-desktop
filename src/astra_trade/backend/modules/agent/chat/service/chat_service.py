@@ -24,7 +24,17 @@ from astra_trade.backend.modules.agent.chat.engine import (
     build_llm_messages,
     build_system_prompt,
     compact_history_locally,
+    list_slash_commands,
     should_compact,
+)
+from astra_trade.backend.modules.agent.chat.service.action_service import (
+    ActionStateError,
+    ChatActionManager,
+)
+from astra_trade.backend.modules.agent.chat.service.permission_service import (
+    ChatLimits,
+    ChatRateAndBudgetGuard,
+    normalize_permission_mode,
 )
 from astra_trade.backend.modules.agent.models.dto import (
     ChatAttachmentRecord,
@@ -172,6 +182,10 @@ class ChatRuntime:
         self.attachments_dir = self._chat_root / "attachments"
         self.datasets_dir = self._chat_root / "datasets"
         self.exports_dir = self._chat_root / "exports"
+        self.limits = ChatLimits()
+        self.budget_guard = ChatRateAndBudgetGuard(self.limits)
+        self.action_manager = ChatActionManager(guard=self.budget_guard)
+        self.tool_overrides: dict[str, str] = {}
 
     def attach_services(
         self,
@@ -272,7 +286,10 @@ class ChatRuntime:
         return [_session_to_dict(r) for r in rows]
 
     async def create_session(self, body: Mapping[str, Any]) -> dict[str, Any]:
-        """创建会话（P0 默认 ``read_only``）。"""
+        """创建会话（默认使用全局权限档位，缺省为 ``ask``）。"""
+        perm = normalize_permission_mode(
+            str(body.get("permission_mode") or self.limits.default_permission_mode)
+        )
         row = await self._repo.create_session(
             title=str(body.get("title") or "新对话"),
             exchange_id=int(body.get("exchange_id") or 0),
@@ -280,7 +297,7 @@ class ChatRuntime:
             account_label=str(body.get("account_label") or ""),
             trade_env="live" if str(body.get("trade_env") or "demo") == "live" else "demo",
             model_id=str(body.get("model_id") or ""),
-            permission_mode="read_only",
+            permission_mode=perm,
         )
         return _session_to_dict(row)
 
@@ -302,15 +319,105 @@ class ChatRuntime:
     async def update_session(
         self, session_id: str, body: Mapping[str, Any]
     ) -> dict[str, Any] | None:
-        """更新会话标题、置顶、归档或模型。"""
+        """更新会话标题、置顶、归档、模型或三档权限模式。"""
+        perm = (
+            normalize_permission_mode(str(body["permission_mode"]))
+            if "permission_mode" in body and body["permission_mode"] is not None
+            else None
+        )
         row = await self._repo.update_session(
             session_id,
             title=str(body["title"]) if "title" in body and body["title"] is not None else None,
             pinned=bool(body["pinned"]) if "pinned" in body else None,
             archived=bool(body["archived"]) if "archived" in body else None,
             model_id=str(body["model_id"]) if "model_id" in body else None,
+            permission_mode=perm,
         )
         return _session_to_dict(row) if row is not None else None
+
+    def get_chat_settings(self) -> dict[str, Any]:
+        """读取对话全局设置（预算、频率、保留天数、隐私与规则覆写）。"""
+        return {**self.limits.to_dict(), "tool_overrides": dict(self.tool_overrides)}
+
+    def update_chat_settings(self, body: Mapping[str, Any]) -> dict[str, Any]:
+        """更新对话全局设置（仅限 UI 调用，不注册为模型工具）。"""
+        if "default_permission_mode" in body:
+            self.limits.default_permission_mode = normalize_permission_mode(
+                str(body["default_permission_mode"])
+            )
+        if "daily_token_budget" in body:
+            self.limits.daily_token_budget = max(0, int(body["daily_token_budget"]))
+        if "session_token_budget" in body:
+            self.limits.session_token_budget = max(0, int(body["session_token_budget"]))
+        if "max_tool_calls_per_turn" in body:
+            self.limits.max_tool_calls_per_turn = max(
+                1, min(50, int(body["max_tool_calls_per_turn"]))
+            )
+        if "max_l3_per_hour" in body:
+            self.limits.max_l3_per_hour = max(1, min(100, int(body["max_l3_per_hour"])))
+        if "privacy_local_only" in body:
+            self.limits.privacy_local_only = bool(body["privacy_local_only"])
+        if "privacy_mask_amounts" in body:
+            self.limits.privacy_mask_amounts = bool(body["privacy_mask_amounts"])
+        retention = body.get("retention_days")
+        if isinstance(retention, Mapping):
+            if "attachments" in retention:
+                self.limits.retention_days_attachments = max(1, int(retention["attachments"]))
+            if "datasets" in retention:
+                self.limits.retention_days_datasets = max(1, int(retention["datasets"]))
+            if "exports" in retention:
+                self.limits.retention_days_exports = max(1, int(retention["exports"]))
+        overrides = body.get("tool_overrides")
+        if isinstance(overrides, Mapping):
+            self.tool_overrides = {
+                str(k): str(v).lower()
+                for k, v in overrides.items()
+                if str(v).lower() in {"allow", "ask", "deny"}
+            }
+        return self.get_chat_settings()
+
+    def list_commands(self) -> list[dict[str, str]]:
+        """返回内置斜杠快捷指令列表。"""
+        return list_slash_commands()
+
+    async def confirm_action(
+        self,
+        action_id: str,
+        body: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        """人工确认并执行挂起提案（仅 UI 路由开放，严禁作为模型工具）。"""
+        payload_hash = str(body.get("payload_hash") or "")
+        confirm_phrase = str(body.get("confirm_phrase") or "")
+        allow_for_session = bool(body.get("allow_for_session", False))
+        current_account_id = int(body.get("account_id") or 0)
+        current_trade_env = "live" if str(body.get("trade_env") or "demo") == "live" else "demo"
+        expected_phrase = str(body.get("expected_live_phrase") or "")
+
+        async def _noop_exec(act_id: str, payload: Mapping[str, Any]) -> dict[str, Any]:
+            return {"action_id": act_id, "applied": True, "payload": dict(payload)}
+
+        try:
+            done = await self.action_manager.confirm_and_execute(
+                action_id,
+                payload_hash=payload_hash,
+                current_account_id=current_account_id,
+                current_trade_env=current_trade_env,
+                expected_live_phrase=expected_phrase,
+                confirm_phrase=confirm_phrase,
+                allow_for_session=allow_for_session,
+                executor=_noop_exec,
+            )
+            return done.to_dict()
+        except ActionStateError as exc:
+            raise ValueError(str(exc)) from exc
+
+    def reject_action(self, action_id: str, body: Mapping[str, Any]) -> dict[str, Any]:
+        """人工拒绝待确认提案。"""
+        try:
+            rec = self.action_manager.reject(action_id, reason=str(body.get("reason") or ""))
+            return rec.to_dict()
+        except ActionStateError as exc:
+            raise ValueError(str(exc)) from exc
 
     async def delete_session(self, session_id: str) -> bool:
         """删除会话及关联记录与磁盘附件。"""

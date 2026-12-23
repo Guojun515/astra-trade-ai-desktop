@@ -108,6 +108,11 @@ class AiLogsPage(BasePage):
         refresh.setIconSize(QSize(15, 15))
         refresh.clicked.connect(self._refresh_with_loading)
         self.register_refresh_button(refresh)
+        from astra_trade.desktop.components.chat import make_ask_ai_button
+
+        self.add_header_action(
+            make_ask_ai_button(self, "请分析近期模型调用延迟、失败原因与 Token 消耗")
+        )
         self.add_header_action(refresh)
 
         self.tabs = UnderlineTabs(list(_TAB_NAMES), self)

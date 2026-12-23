@@ -91,6 +91,8 @@ class AgentToolCall(Base):
     exchange_id: Mapped[int] = mapped_column(Integer, default=0)
     account_id: Mapped[int] = mapped_column(Integer, default=0)
     account_label: Mapped[str] = mapped_column(String(128), default="")
+    source: Mapped[str] = mapped_column(String(32), default="auto", index=True)
+    session_id: Mapped[str] = mapped_column(String(64), default="", index=True)
     tool_name: Mapped[str] = mapped_column(String(64), index=True)
     status: Mapped[str] = mapped_column(String(32), default="ok")
     arguments_json: Mapped[str] = mapped_column(Text, default="{}")

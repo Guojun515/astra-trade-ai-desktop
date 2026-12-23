@@ -89,6 +89,35 @@ def _to_dict(row: ConfigChangeLog) -> dict[str, Any]:
     }
 
 
+def validate_and_classify_setting(
+    config_key: str,
+    old_value: Any,
+    new_value: Any,
+) -> dict[str, Any]:
+    """校验系统参数并判定变更风险等级（供上层模块经服务门面调用）。
+
+    Raises:
+        ValueError: 参数未登记、已锁定（L4）或取值不符合约束。
+    """
+    from astra_trade.backend.modules.system.common.settings_registry import (
+        validate_setting_value,
+    )
+
+    spec = get_setting_spec(config_key)
+    if spec is None:
+        raise ValueError(f"未在 SettingsRegistry 登记的参数: {config_key}")
+    if spec.locked:
+        raise ValueError(f"参数 {config_key} 已锁定（L4），禁止修改")
+    normalized = validate_setting_value(spec, new_value)
+    level = classify_change(spec, old_value, normalized)
+    return {
+        "key": spec.key,
+        "title": spec.title,
+        "risk_level": level.value,
+        "normalized_value": str(normalized) if hasattr(normalized, "quantize") else normalized,
+    }
+
+
 def list_setting_registry(
     *,
     scope: SettingScope | None = None,
@@ -238,4 +267,5 @@ __all__ = [
     "register_default_rollback_handlers",
     "register_rollback_handler",
     "rollback_config_change",
+    "validate_and_classify_setting",
 ]

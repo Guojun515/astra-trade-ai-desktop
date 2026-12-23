@@ -228,6 +228,7 @@ class ChatRepository(BaseRepository[ChatSession]):
         pinned: bool | None = None,
         archived: bool | None = None,
         model_id: str | None = None,
+        permission_mode: str | None = None,
         summary: str | None = None,
         add_tokens: int = 0,
     ) -> ChatSessionRecord | None:
@@ -246,6 +247,8 @@ class ChatRepository(BaseRepository[ChatSession]):
                 row.archived = bool(archived)
             if model_id is not None:
                 row.model_id = model_id
+            if permission_mode is not None:
+                row.permission_mode = permission_mode
             if summary is not None:
                 row.summary = summary
             if add_tokens:

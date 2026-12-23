@@ -144,6 +144,45 @@ def build_chat_router(ctx: GatewayContext, app: FastAPI) -> APIRouter:
             raise HTTPException(status_code=404, detail=f"导出记录不存在: {export_id}")
         return record
 
+    @router.get("/api/chat/settings", dependencies=[Depends(require_token)])
+    async def get_chat_settings() -> dict[str, Any]:
+        runtime = _require_chat_runtime(ctx)
+        return runtime.get_chat_settings()
+
+    @router.put("/api/chat/settings", dependencies=[Depends(require_token)])
+    async def update_chat_settings(
+        body: dict[str, Any] = Body(default_factory=dict),
+    ) -> dict[str, Any]:
+        runtime = _require_chat_runtime(ctx)
+        return runtime.update_chat_settings(body)
+
+    @router.get("/api/chat/commands", dependencies=[Depends(require_token)])
+    async def list_chat_commands() -> list[dict[str, str]]:
+        runtime = _require_chat_runtime(ctx)
+        return runtime.list_commands()
+
+    @router.post("/api/chat/actions/{action_id}/confirm", dependencies=[Depends(require_token)])
+    async def confirm_chat_action(
+        action_id: str,
+        body: dict[str, Any] = Body(default_factory=dict),
+    ) -> dict[str, Any]:
+        runtime = _require_chat_runtime(ctx)
+        try:
+            return await runtime.confirm_action(action_id, body)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.post("/api/chat/actions/{action_id}/reject", dependencies=[Depends(require_token)])
+    async def reject_chat_action(
+        action_id: str,
+        body: dict[str, Any] = Body(default_factory=dict),
+    ) -> dict[str, Any]:
+        runtime = _require_chat_runtime(ctx)
+        try:
+            return runtime.reject_action(action_id, body)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     @router.websocket("/ws/chat")
     async def ws_chat(
         websocket: WebSocket,

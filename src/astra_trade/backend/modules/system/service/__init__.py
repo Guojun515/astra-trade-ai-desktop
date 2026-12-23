@@ -30,6 +30,9 @@ if TYPE_CHECKING:
     from astra_trade.backend.modules.system.service.config_change_service import (
         rollback_config_change as rollback_config_change,
     )
+    from astra_trade.backend.modules.system.service.config_change_service import (
+        validate_and_classify_setting as validate_and_classify_setting,
+    )
     from astra_trade.backend.modules.system.service.system_service import (
         file_size as file_size,
     )
@@ -76,6 +79,9 @@ _EXPORT_MODULES: dict[str, str] = {
     "save_last_cleanup_ms": "astra_trade.backend.modules.system.service.system_service",
     "system_config_repository": "astra_trade.backend.modules.system.service.system_service",
     "update_ui_settings": "astra_trade.backend.modules.system.service.system_service",
+    "validate_and_classify_setting": (
+        "astra_trade.backend.modules.system.service.config_change_service"
+    ),
 }
 
 
@@ -103,4 +109,5 @@ __all__ = [
     "save_last_cleanup_ms",
     "system_config_repository",
     "update_ui_settings",
+    "validate_and_classify_setting",
 ]

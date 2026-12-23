@@ -274,7 +274,10 @@ class SignalsPage(BasePage):
         self.refresh_btn.clicked.connect(self._refresh_with_loading)
         self.register_refresh_button(self.refresh_btn)
 
+        from astra_trade.desktop.components.chat import make_ask_ai_button
+
         self.add_header_action(self.mode_badge)
+        self.add_header_action(make_ask_ai_button(self, "/信号归因 分析近期机会信号放行与拦截分布"))
         self.add_header_action(self.goto_config_btn)
         self.add_header_action(self.scan_btn)
         self.add_header_action(self.refresh_btn)

@@ -329,6 +329,72 @@ class AgentConfigPage(BasePage):
         tasks_footer.addWidget(self.save_tasks_btn)
         self.tasks_panel.add_layout(tasks_footer)
         layout.addWidget(self.tasks_panel)
+
+        # 对话设置（低频全局项：权限档位直接在对话顶栏切换，默认询问）
+        self.chat_settings_panel = Panel(
+            "对话设置",
+            "管理预算、频率上限、数据保留天数与隐私脱敏（权限档位可在对话顶栏直接切换）",
+            tab,
+        )
+        chat_grid = FieldGrid(columns=3, parent=self.chat_settings_panel)
+        self.chat_max_tool_calls = QSpinBox(self.chat_settings_panel)
+        self.chat_max_tool_calls.setRange(1, 50)
+        self.chat_max_tool_calls.setValue(12)
+        self.chat_max_tool_calls.setSuffix(" 次")
+        self.chat_max_tool_calls.setFixedHeight(36)
+        self.chat_max_l3_hour = QSpinBox(self.chat_settings_panel)
+        self.chat_max_l3_hour.setRange(1, 100)
+        self.chat_max_l3_hour.setValue(10)
+        self.chat_max_l3_hour.setSuffix(" 次/时")
+        self.chat_max_l3_hour.setFixedHeight(36)
+        self.chat_daily_tokens = QSpinBox(self.chat_settings_panel)
+        self.chat_daily_tokens.setRange(0, 10_000_000)
+        self.chat_daily_tokens.setSingleStep(10_000)
+        self.chat_daily_tokens.setValue(0)
+        self.chat_daily_tokens.setFixedHeight(36)
+        chat_grid.add(
+            Field(
+                "每轮工具调用上限",
+                self.chat_max_tool_calls,
+                width=0,
+                parent=self.chat_settings_panel,
+            )
+        )
+        chat_grid.add(
+            Field("每小时 L3 上限", self.chat_max_l3_hour, width=0, parent=self.chat_settings_panel)
+        )
+        chat_grid.add(
+            Field(
+                "每日 Token 预算", self.chat_daily_tokens, width=0, parent=self.chat_settings_panel
+            )
+        )
+        self.chat_settings_panel.add_widget(chat_grid)
+
+        privacy_row = QHBoxLayout()
+        privacy_row.setContentsMargins(0, 4, 0, 0)
+        privacy_row.setSpacing(12)
+        self.chat_local_only_toggle = ToggleSwitch(
+            self.context.theme.tokens, self.chat_settings_panel
+        )
+        self.chat_mask_amounts_toggle = ToggleSwitch(
+            self.context.theme.tokens, self.chat_settings_panel
+        )
+        privacy_row.addWidget(QLabel("仅允许本地模型", self.chat_settings_panel))
+        privacy_row.addWidget(self.chat_local_only_toggle)
+        privacy_row.addWidget(QLabel("云端金额脱敏", self.chat_settings_panel))
+        privacy_row.addWidget(self.chat_mask_amounts_toggle)
+        privacy_row.addStretch(1)
+        self.save_chat_settings_btn = LoadingButton(
+            "保存对话设置",
+            self.chat_settings_panel,
+            color=self.context.theme.tokens.on_accent,
+        )
+        self.save_chat_settings_btn.setObjectName("Primary")
+        self.save_chat_settings_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.save_chat_settings_btn.clicked.connect(self.save_chat_settings)
+        privacy_row.addWidget(self.save_chat_settings_btn)
+        self.chat_settings_panel.add_layout(privacy_row)
+        layout.addWidget(self.chat_settings_panel)
         layout.addStretch(1)
 
         self.interval_seconds.valueChanged.connect(self._mark_agent_dirty)
@@ -397,6 +463,34 @@ class AgentConfigPage(BasePage):
         row.addWidget(self.prompt_panel, 1)
 
         self.stack.addWidget(tab)
+
+    def save_chat_settings(self) -> None:
+        """保存对话预算、频率与隐私设置到 ``PUT /api/chat/settings``。"""
+        if not self.context.token:
+            show_toast(self, "未连接后台服务，无法保存对话设置", kind="warning")
+            return
+        import httpx
+
+        from astra_trade.common.config.settings import get_settings
+
+        payload = {
+            "max_tool_calls_per_turn": int(self.chat_max_tool_calls.value()),
+            "max_l3_per_hour": int(self.chat_max_l3_hour.value()),
+            "daily_token_budget": int(self.chat_daily_tokens.value()),
+            "privacy_local_only": bool(self.chat_local_only_toggle.isChecked()),
+            "privacy_mask_amounts": bool(self.chat_mask_amounts_toggle.isChecked()),
+        }
+        try:
+            with httpx.Client(timeout=5.0, trust_env=False) as client:
+                resp = client.put(
+                    f"{get_settings().backend_url.rstrip('/')}/api/chat/settings",
+                    headers={"X-Astra-Token": self.context.token},
+                    json=payload,
+                )
+                resp.raise_for_status()
+            show_toast(self, "对话设置已保存", kind="success")
+        except Exception as exc:
+            error(self, "保存失败", f"对话设置保存失败：{exc}")
 
     def _select_prompt(self, key: str) -> None:
         """切换左侧提示词项并在右侧展示其完整内容。"""

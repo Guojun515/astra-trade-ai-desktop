@@ -696,10 +696,25 @@ def create_main_window(context: DesktopContext | None = None) -> Any:
 
     from PySide6.QtGui import QKeySequence, QShortcut
 
+    from astra_trade.desktop.components.chat import ChatDrawer
+
+    chat_drawer: ChatDrawer | None = None
+
+    def open_chat_drawer(initial_prompt: str = "") -> None:
+        nonlocal chat_drawer
+        if chat_drawer is None:
+            chat_drawer = ChatDrawer(window)
+        if initial_prompt:
+            chat_drawer.chat_view.input_bar.editor.setPlainText(initial_prompt)
+        chat_drawer.show()
+        chat_drawer.raise_()
+        chat_drawer.activateWindow()
+
     refresh_shortcut = QShortcut(QKeySequence("F5"), window)
     refresh_shortcut.activated.connect(lambda: refresh_current(force=True))
     search_shortcut = QShortcut(QKeySequence("Ctrl+K"), window)
-    search_shortcut.activated.connect(lambda: select_page("strategy"))
+    search_shortcut.activated.connect(lambda: open_chat_drawer())
+    window._open_chat_drawer = open_chat_drawer
 
     sidebar.select("dashboard")
     refresh_status()
