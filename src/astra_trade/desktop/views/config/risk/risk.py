@@ -159,12 +159,10 @@ class RiskPage(BasePage):
         self.max_total_position_amount = self._amount_box()
         self.max_total_position_amount.setValue(5000)
         self.max_total_position_amount.setSuffix(" USDT")
-        self.risk_per_trade_pct = QDoubleSpinBox(self.params_panel)
-        self.risk_per_trade_pct.setRange(0.10, 10.00)
-        self.risk_per_trade_pct.setDecimals(2)
-        self.risk_per_trade_pct.setSingleStep(0.25)
-        self.risk_per_trade_pct.setValue(1.00)
-        self.risk_per_trade_pct.setSuffix(" %")
+        self._account_equity: float = 0.0
+        self.risk_estimate_label = QLabel("加载后自动估算", self.params_panel)
+        self.risk_estimate_label.setObjectName("Muted")
+        self.risk_estimate_label.setWordWrap(True)
         for label, control, hint in (
             (
                 "最大杠杆",
@@ -182,9 +180,9 @@ class RiskPage(BasePage):
                 "账户下所有币种持仓名义金额合计上限",
             ),
             (
-                "单笔风险预算比例",
-                self.risk_per_trade_pct,
-                "以损定仓使用：单笔最大止损亏损 = 账户权益 × 此比例（0.1%~10%），同时约束最小下单量风控",
+                "单笔预估止损风险（只读）",
+                self.risk_estimate_label,
+                "按单策略名义上限 × 典型止损（按 ATR 倍数估算 1.25%/×）自动计算；实际风控以名义上限与强制止损为准",
             ),
         ):
             self.params_panel.add_widget(
@@ -422,7 +420,6 @@ class RiskPage(BasePage):
         for box in (
             self.max_position_amount,
             self.max_total_position_amount,
-            self.risk_per_trade_pct,
             self.atr_period,
             self.atr_multiplier,
             self.take_profit,
@@ -434,6 +431,8 @@ class RiskPage(BasePage):
             self.reverse_cooldown_minutes,
         ):
             box.valueChanged.connect(self._mark_dirty)
+        self.max_position_amount.valueChanged.connect(self._refresh_risk_estimate)
+        self.atr_multiplier.valueChanged.connect(self._refresh_risk_estimate)
         for combo in (self.atr_timeframe, self.take_profit_mode):
             combo.currentIndexChanged.connect(self._mark_dirty)
         for toggle in (
@@ -465,10 +464,36 @@ class RiskPage(BasePage):
         self.stop_loss_enabled.set_tokens(tokens)
         self.reverse_probe_enabled.set_tokens(tokens)
 
+    def _refresh_risk_estimate(self) -> None:
+        """根据单策略名义上限、ATR 倍数与当前账户权益动态估算只读单笔止损风险。"""
+        max_pos = float(self.max_position_amount.value())
+        atr_mult = float(self.atr_multiplier.value())
+        # 以典型 1H 加密资产波动率 1.25% / ATR 估算止损幅度，仅作只读参考。
+        est_stop_pct = atr_mult * 0.0125
+        est_loss = max_pos * est_stop_pct
+        if self._account_equity > 0:
+            pct = est_loss / self._account_equity * 100.0
+            self.risk_estimate_label.setText(
+                f"约 {est_loss:,.2f} USDT（占权益约 {pct:.2f}% · 按 {est_stop_pct * 100:.2f}% 参考止损幅度）"
+            )
+        else:
+            self.risk_estimate_label.setText(
+                f"约 {est_loss:,.2f} USDT（按 {est_stop_pct * 100:.2f}% 参考止损幅度估算）"
+            )
+
     def _sync_reverse_state(self, enabled: bool) -> None:
-        """同步反向研判开关状态徽章。"""
+        """同步反向研判开关状态徽章与衍生参数未生效提示。"""
         self.reverse_state.set_status("已开启" if enabled else "已关闭", None)
         self.reverse_state.set_tone("success" if enabled else "warning")
+        self.reverse_min_confidence.setEnabled(enabled)
+        self.reverse_cooldown_minutes.setEnabled(enabled)
+        if enabled:
+            self.reverse_min_confidence.setToolTip(_REVERSE_CONFIDENCE_HINT)
+            self.reverse_cooldown_minutes.setToolTip("同一币种连续两次反向探测的最小冷却时间")
+        else:
+            disabled_tip = "未生效：当前已关闭「反向探测」，开启后此参数才生效"
+            self.reverse_min_confidence.setToolTip(disabled_tip)
+            self.reverse_cooldown_minutes.setToolTip(disabled_tip)
 
     def _sync_enable_state(self, enabled: bool) -> None:
         """同步交易开关状态徽章。"""
@@ -585,8 +610,16 @@ class RiskPage(BasePage):
         """
         account_args = self.account_args()
         started_ms = utc_now_ms()
+        equity = 0.0
+        try:
+            acct = client.account(**account_args)
+            if isinstance(acct, dict):
+                equity = float(acct.get("equity") or acct.get("available") or 0.0)
+        except Exception:
+            equity = 0.0
         return {
             "config": client.risk_config(**account_args),
+            "equity": equity,
             "fetched_at_ms": started_ms,
         }
 
@@ -600,6 +633,9 @@ class RiskPage(BasePage):
             return
         config = data.get("config") if isinstance(data.get("config"), dict) else {}
         fetched_at_ms = int(data.get("fetched_at_ms") or 0)
+        raw_equity = data.get("equity")
+        if isinstance(raw_equity, (int, float)) and raw_equity > 0:
+            self._account_equity = float(raw_equity)
         # 保存前发起的请求可能带着旧配置回来，直接丢弃，避免刚保存的内容被改回去。
         stale = bool(config) and 0 < fetched_at_ms < self._saved_at_ms
         if config and not stale:
@@ -623,10 +659,7 @@ class RiskPage(BasePage):
             self.max_total_position_amount.setValue(
                 float(config.get("max_total_position_amount", "5000"))
             )
-            risk_pct = config.get("risk_per_trade_pct")
-            self.risk_per_trade_pct.setValue(
-                (float(risk_pct) * 100.0) if risk_pct not in (None, "") else 1.00
-            )
+            self._refresh_risk_estimate()
             self.atr_timeframe.setCurrentText(str(config.get("atr_timeframe", "1h")))
             self.atr_period.setValue(int(config.get("atr_period", 14)))
             self.atr_multiplier.setValue(float(config.get("atr_multiplier", "2")))
@@ -698,7 +731,6 @@ class RiskPage(BasePage):
         payload = {
             "max_position_amount": self.max_position_amount.value(),
             "max_total_position_amount": self.max_total_position_amount.value(),
-            "risk_per_trade_pct": round(self.risk_per_trade_pct.value() / 100.0, 6),
             "stop_loss_enabled": True,
             "atr_timeframe": self.atr_timeframe.currentText(),
             "atr_period": self.atr_period.value(),

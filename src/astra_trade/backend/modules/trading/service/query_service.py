@@ -731,10 +731,26 @@ async def run_strategy_action(
 
 
 async def get_risk_config(runtime: Any, account: str | None = None) -> dict[str, Any]:
-    """当前风控配置；附带按币种覆盖以便界面展示。"""
+    """当前风控配置；附带按币种覆盖与参数生效标注以便界面与 Agent 审计。"""
     selected = runtime.account(account)
     payload = (await selected.risk.config()).to_dict()
     payload["symbol_overrides"] = await selected.risk.symbol_overrides()
+    reverse_enabled = bool(payload.get("reverse_probe_enabled"))
+    payload["effective_flags"] = {
+        "risk_per_trade_pct": {
+            "effective": False,
+            "mode": "readonly_reference",
+            "reason": "当前采用名义上限风控（max_position_amount / max_total_position_amount + 强制止损），该值仅作只读参考",
+        },
+        "reverse_min_confidence": {
+            "effective": reverse_enabled,
+            "disabled_by": None if reverse_enabled else "reverse_probe_enabled",
+        },
+        "reverse_cooldown_seconds": {
+            "effective": reverse_enabled,
+            "disabled_by": None if reverse_enabled else "reverse_probe_enabled",
+        },
+    }
     return payload
 
 

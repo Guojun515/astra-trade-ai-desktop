@@ -612,7 +612,6 @@ class DecisionExecutorMixin:
             or Decimal("0")
         )
         available = _decimal_or_none(account.get("available")) or equity
-        risk_pct = _decimal_or_none(risk_cfg.get("risk_per_trade_pct")) or Decimal("0.01")
         max_pos = _decimal_or_none(risk_cfg.get("max_position_amount")) or Decimal("1000")
         max_total = _decimal_or_none(risk_cfg.get("max_total_position_amount")) or max_pos
         migrating_id = await self._pending_direct_strategy_id(decision.symbol)
@@ -651,7 +650,8 @@ class DecisionExecutorMixin:
             leverage=lev,
             max_position_amount=max_pos,
             remaining_total_notional=remaining_total,
-            risk_per_trade_pct=risk_pct,
+            # 与 check_strategy_risk 统一为名义上限口径，不再用 risk_per_trade_pct 隐式截断仓位。
+            risk_per_trade_pct=None,
             size_factor=size_factor,
         )
         if not sizing.approved:
