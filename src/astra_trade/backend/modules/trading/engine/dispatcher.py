@@ -178,11 +178,23 @@ class StrategyEngine:
         )
         return updated
 
-    async def stop(self, strategy_id: str, *, reason: str = "manual") -> StrategyDefinition:
+    async def stop(
+        self,
+        strategy_id: str,
+        *,
+        reason: str = "manual",
+        exit_kind: str = "",
+        source_decision_id: str = "",
+    ) -> StrategyDefinition:
         """停止策略，不取消已有仓位的强制止损。"""
         strategy = await self.get(strategy_id)
         if strategy.mode is StrategyMode.DIRECT:
-            return await self._direct.stop(strategy, reason=reason)
+            return await self._direct.stop(
+                strategy,
+                reason=reason,
+                exit_kind=exit_kind,
+                source_decision_id=source_decision_id,
+            )
         await self._repository.update_status(strategy_id, StrategyStatus.STOPPING)
         await self._grid.stop_and_exit(strategy, reason=f"stop:{reason}")
         return await self.get(strategy_id)

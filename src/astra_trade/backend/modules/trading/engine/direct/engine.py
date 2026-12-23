@@ -382,12 +382,20 @@ class DirectStrategyEngine:
                 reason=reason,
             )
         await self._repository.update_status(strategy.strategy_id, final_status)
+        exit_kind = "agent_early_stop" if reason.startswith("early_stop:") else "manual"
         await self._repository.append_execution(
             strategy.strategy_id,
             StrategyEventType.POSITION_CLOSED,
             status=order.status.value,
             message=reason,
-            payload={"local_order_id": order.local_order_id},
+            payload={
+                "local_order_id": order.local_order_id,
+                "exit_kind": exit_kind,
+                "exit_cause": reason,
+                "exit_price": str(order.avg_price) if order.avg_price else None,
+                "exit_qty": str(order.filled_volume) if order.filled_volume else None,
+                "closed_at_ms": order.updated_at_ms,
+            },
         )
         if strategy.direct is not None:
             await self._sync_signal_status(strategy.direct.signal_id, "closed")
@@ -444,14 +452,29 @@ class DirectStrategyEngine:
         )
         return updated
 
-    async def stop(self, strategy: StrategyDefinition, *, reason: str = "") -> StrategyDefinition:
-        """停止策略；不会取消已有仓位的强制止损。"""
+    async def stop(
+        self,
+        strategy: StrategyDefinition,
+        *,
+        reason: str = "",
+        exit_kind: str = "",
+        source_decision_id: str = "",
+    ) -> StrategyDefinition:
+        """停止策略；不会取消已有仓位的强制止损，并写入结构化离场载荷。"""
         await self._repository.update_status(strategy.strategy_id, StrategyStatus.STOPPING)
+        effective_reason = reason.strip() or "manual_stop"
+        effective_kind = exit_kind or ("agent_stop" if source_decision_id else "manual_stop")
         await self._repository.append_execution(
             strategy.strategy_id,
             StrategyEventType.STOPPED,
             status="stopping",
-            message=reason,
+            message=effective_reason,
+            payload={
+                "exit_kind": effective_kind,
+                "exit_cause": effective_reason,
+                "reason": effective_reason,
+                "source_decision_id": source_decision_id or None,
+            },
         )
         updated = await self._repository.update_status(strategy.strategy_id, StrategyStatus.STOPPED)
         if strategy.direct is not None and strategy.direct.signal_id:
@@ -704,12 +727,17 @@ class DirectStrategyEngine:
             if order.status is OrderStatus.FILLED:
                 await self._ensure_entry_protection(strategy, cfg, order)
                 await self._repository.update_status(strategy.strategy_id, StrategyStatus.RUNNING)
+                fill_price = order.avg_price or cfg.entry_price or price
                 await self._repository.append_execution(
                     strategy.strategy_id,
                     StrategyEventType.POSITION_OPENED,
                     status="running",
-                    message=f"限价入场成交 @ {money_text(order.avg_price or cfg.entry_price or price)}",
-                    payload={"local_order_id": order.local_order_id},
+                    message=f"限价入场成交 @ {money_text(fill_price)}",
+                    payload={
+                        "local_order_id": order.local_order_id,
+                        "avg_fill_price": str(fill_price),
+                        "filled_volume": str(order.filled_volume or 0),
+                    },
                 )
                 await self._sync_signal_status(cfg.signal_id, "filled")
                 handled += 1
@@ -765,13 +793,27 @@ class DirectStrategyEngine:
                     )
                     await self._sync_signal_status(cfg.signal_id, "filled")
             else:
+                planned_price = cfg.entry_price
+                drift_pct = (
+                    str(((price - planned_price) / planned_price).quantize(Decimal("0.000001")))
+                    if planned_price and planned_price > 0
+                    else None
+                )
+                waited_ms = max(0, ts - order.created_at_ms) if order.created_at_ms else None
                 await self._repository.update_status(strategy.strategy_id, StrategyStatus.EXPIRED)
                 await self._repository.append_execution(
                     strategy.strategy_id,
                     StrategyEventType.STOPPED,
                     status="expired",
                     message=cancel_reason,
-                    payload={"local_order_id": order_id, "price": str(price)},
+                    payload={
+                        "local_order_id": order_id,
+                        "price": str(price),
+                        "planned_price": str(planned_price) if planned_price else None,
+                        "market_price_at_expiry": str(price),
+                        "drift_pct": drift_pct,
+                        "waited_ms": waited_ms,
+                    },
                 )
                 await self._sync_signal_status(
                     cfg.signal_id, "expired" if expired else "invalidated"

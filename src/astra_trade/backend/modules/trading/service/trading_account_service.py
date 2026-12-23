@@ -1107,9 +1107,21 @@ class TradingAccountService:
         if any(item.symbol == strategy.symbol for item in orders):
             raise StrategyValidationError("策略交易对仍有未完成委托，请先撤单后再编辑")
 
-    async def stop_strategy(self, strategy_id: str) -> dict[str, Any]:
-        """停止策略。"""
-        updated = await self._strategies.stop(strategy_id, reason="agent")
+    async def stop_strategy(
+        self,
+        strategy_id: str,
+        *,
+        reason: str = "agent",
+        exit_kind: str = "",
+        source_decision_id: str = "",
+    ) -> dict[str, Any]:
+        """停止策略并透传结构化离场原因与来源决策 ID。"""
+        updated = await self._strategies.stop(
+            strategy_id,
+            reason=reason,
+            exit_kind=exit_kind,
+            source_decision_id=source_decision_id,
+        )
         return _strategy_dict(updated)
 
     async def execute_trade(self, params: Mapping[str, Any]) -> dict[str, Any]:

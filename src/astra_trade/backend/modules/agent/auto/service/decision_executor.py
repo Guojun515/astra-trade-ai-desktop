@@ -228,7 +228,17 @@ class DecisionExecutorMixin:
                 )
                 return True, "", None, "monitoring"
             if decision.action is AgentAction.STOP_STRATEGY:
-                stopped = await self._backend.stop_strategy(decision.strategy_id or "")
+                stop_reason = (decision.reason or "").strip() or "agent_stop_strategy"
+                stop_fn = self._backend.stop_strategy
+                try:
+                    stopped = await stop_fn(
+                        decision.strategy_id or "",
+                        reason=stop_reason,
+                        exit_kind="agent_stop",
+                        source_decision_id=decision_id or "",
+                    )
+                except TypeError:
+                    stopped = await stop_fn(decision.strategy_id or "")
                 if stopped.get("status") not in {"stopped", "stopping"}:
                     return False, "策略停止结果未确认", None, "stop_failed"
                 return True, "", None, "monitoring"

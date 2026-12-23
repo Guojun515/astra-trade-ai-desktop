@@ -664,7 +664,8 @@ async def get_strategy_detail(
             (
                 event["created_at_ms"]
                 for event in payload["executions"]
-                if event.get("event_type") == StrategyEventType.FILLED.value
+                if event.get("event_type")
+                in {StrategyEventType.FILLED.value, StrategyEventType.POSITION_OPENED.value}
             ),
             None,
         )
