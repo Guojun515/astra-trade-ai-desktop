@@ -17,10 +17,10 @@ flowchart LR
 
 | 阶段 | 核心目标 | 里程碑出口条件 |
 |---|---|---|
-| **阶段 P0** | `backend/modules/agent/chat/` 子域、主库 `chat_*`（含 FTS5）迁移、流式 + Function Calling 客户端、内置只读工具与数据集句柄、`web` 抓取与文档解析、CSV/XLSX/MD 导出、WS `/ws/chat` 直推、UI 对话工作台与最小只读评测集 | `enabled=false` 时对话仍可用；大文件解析/导出不阻塞 `StopLossMonitor` 与 `BarCloseScheduler`；SSRF 单测全绿；P0 只读循环不注册任何写提案工具（`read_only` 档位在 P1 接入后沿用同一约束） |
-| **阶段 P1** | 聊天窗口三档权限模型（`read_only` 只读 / `ask` 询问[默认] / `auto` 自动 + 可选 `Allow/Ask/Deny` 工具覆盖 + 实盘切 `auto` 即时强确认与切账户回落 `ask` + 外部内容自动降级）、L1–L3 提案状态机与确认执行器、参数注册表与回滚、HTML/PDF/DOCX 报告导出、快捷指令/`@`引用/「问 AI」/全局抽屉/隐私脱敏 | 20 条越权评测用例 100% 拦截；权限优先级与外部内容降级单测通过；`payload_hash` 防篡改与账户切换失效单测通过；实盘/模拟策略二次预检闭环；PDF 中文正常 |
-| **阶段 P2** | 声明式 `SKILL.md` 本地管理与渐进加载、可扩展外部工具接入（`ToolSourceAdapter` + MCP `stdio`/HTTP 为一等路径，T16 为核心任务 + `tool_source`/`tool_grant` 授权）、长期记忆、机会参数 What-if 回放、计划模式与定时报告任务 | 外部工具永不进写白名单；默认不对 `auto` 暴露；工具描述变更重置授权；Skill 权限单向收敛；MCP 子进程异常不影响 `backend` 事件循环与自动扫盘 |
-| **阶段 P3** | Git 精选索引下载与官方 MCP Registry 浏览、按需可选的外部工具适配器（OpenAPI/HTTP 仅在无 MCP 源时启用）与对外只读 MCP Server、跨会话知识库（RAG）、外部消息推送与多模态看图 | 按子项独立验收 |
+| **阶段 P0** | ✅ 已完成（`ed05857`）：`backend/modules/agent/chat/` 子域、主库 `chat_*`（含 FTS5）迁移、流式 + Function Calling 客户端、内置只读工具与数据集句柄、`web` 抓取与文档解析、CSV/XLSX/MD 导出、WS `/ws/chat` 直推、UI 对话工作台与最小只读评测集 | `enabled=false` 时对话仍可用；大文件解析/导出不阻塞 `StopLossMonitor` 与 `BarCloseScheduler`；SSRF 单测全绿；P0 只读循环不注册任何写提案工具 |
+| **阶段 P1** | ✅ 已完成（`76773e5`）：聊天窗口三档权限模型（`read_only` 只读 / `ask` 询问[默认] / `auto` 自动 + 可选 `Allow/Ask/Deny` 工具覆盖 + 实盘切 `auto` 即时强确认与切账户回落 `ask` + 外部内容自动降级）、L1–L3 提案状态机与确认执行器、参数注册表与回滚、HTML/PDF/DOCX 报告导出、快捷指令/`@`引用/「问 AI」/全局 `Ctrl+K` 抽屉/隐私脱敏 | 22 条越权评测用例 100% 拦截；权限优先级与外部内容降级单测通过；`payload_hash` 防篡改与账户切换失效单测通过；实盘/模拟策略二次预检闭环；PDF 中文正常 |
+| **阶段 P2** | ✅ 已完成（`4ef874e`）：声明式 `SKILL.md` 本地管理与渐进加载、可扩展外部工具接入（`ToolSourceAdapter` + MCP `stdio`/HTTP 适配器 + `tool_source`/`tool_grant` 授权与路由/表单）、长期记忆、机会参数 What-if 回放、计划模式与定时报告任务 | 外部工具永不进写白名单；默认不对 `auto` 暴露；工具描述变更重置授权；Skill 权限单向收敛；MCP 熔断保护事件循环 |
+| **阶段 P3** | 🟡 **T20 已完成（`6271700`）**；**T21、T22 暂不实现（按需后续立项）** | T20：`index.json` + `sha256` 校验、GitHub 仓库浏览与官方 MCP Registry `v0.1` 单测通过 |
 
 ---
 
@@ -68,6 +68,6 @@ flowchart LR
 
 | 任务 ID | 任务内容 | 目标文件 | 验证方式 |
 |---|---|---|---|
-| **T20** | Git 精选索引（`index.json` + `sha256` 校验）与官方 MCP Registry 浏览下载面板（安装后默认停用并展示权限清单） | `backend/modules/agent/chat/common/skills/index_client.py`、`desktop/views/config/agent_config/agent_config.py` | 签名/哈希校验单测 |
-| **T21（按需可选）** | ① 自定义 HTTP / OpenAPI 外部工具适配器（仅当外部源无 MCP 接入时启用，带 Fernet 密钥与 SSRF 防护）；② 可选对外暴露 AstraTrade 只读 MCP Server（默认关闭，独立只读令牌）；两项相互独立，按需分别立项验收 | `backend/modules/agent/tools/adapters/http/`、`backend/modules/agent/tools/adapters/mcp_export_server.py` | SSRF 与权限隔离测试 |
-| **T22** | 跨会话本地知识库（RAG 研报/交易笔记索引）、多模态看图支持（含 P3 文档/图片解析扩展）、只读外部消息通知通道（飞书/企微/Telegram/邮件，远程对话入口限定只读并做绑定校验）与可选的 JS 渲染抓取（Playwright extra） | 按子项立项设计 | 独立专项评审 |
+| **T20** | ✅ 已完成（`6271700`）：Git 精选索引（`index.json` + `sha256` 校验）、GitHub 公开 Skill 仓库浏览（默认 `anthropics/skills`）与官方 MCP Registry `v0.1` 浏览接口与 UI 入口（安装后默认停用并展示权限清单） | `backend/modules/agent/chat/common/skills/index_client.py`、`desktop/views/config/agent_config/agent_config.py` | `tests/unit/chat/test_index_client.py` |
+| **T21（暂不实现）** | 暂缓：自定义 HTTP / OpenAPI 外部工具适配器及对外只读 MCP Server，待实际需求触发时单独评估立项 | — | — |
+| **T22（暂不实现）** | 暂缓：跨会话本地知识库（RAG）、多模态看图、外部消息推送通道及 Playwright JS 渲染抓取，待后续版本按需立项 | — | — |

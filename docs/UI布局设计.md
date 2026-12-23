@@ -319,15 +319,23 @@ desktop/
 - 状态胶囊：`Core Engine` / `AI Agent` / `Trading Worker` 支持 `pending / loading / ready` 与脉冲动效；单 `QTimer`（16ms）驱动平滑进度条，全部就绪后淡出关闭。
 - 打包：`packaging/astra_trade.spec` 包含 `desktop/assets` 与多尺寸 `app_icon.ico`，启动链路通过 `ASTRA_SKIP_SPLASH=1` 避免重复展示启动页。
 
-## 十一、预留边界与后续规划
+## 十一、AI Agent 对话模式与预留边界
 
-当前已落地：4 分组 13 项导航、两级 Tab 体系、按需页面懒加载、局部 QSS 作用域与两阶段主题切换提示、Agent 配置 4 页签（提示词覆盖编辑/恢复默认/组合预览、舆情与数据源）、行情中心底部舆情与衍生品联动三页签。
+当前已落地（`feature-0.2.2`，**P0–P2 + T20**）：
 
-后续规划（不在当前实现范围内）：
+- **双进程目录布局**：桌面端已整理为 Vue 3 风格（`desktop/{main.py,layouts,api,stores,views,components,styles,utils,assets}`），新增 `desktop/api/{chat_api,chat_ws}.py`（`chat_ws.py` 沿用 `status_ws.py` 守护线程 + `shiboken6.isValid` 模式）与 `desktop/components/chat/{chat_view,message_bubble,cards,chat_input,action_card,chat_drawer,ask_ai}.py`。
+- **AI Agent 对话工作台**（`views/trading/ai_agent/ai_agent.py`）：左侧栏新增可折叠「对话」会话列表（新建 / 重命名 / 搜索 / 切换），右侧以 `QStackedWidget` 在「自动研判分析流」与 `ChatView` 间切换；支持流式节流渲染、思考折叠、工具胶囊、表格/导出文件卡片、拖拽附件上传（`Enter` 发送 / `Shift+Enter` 换行 / `Esc` 停止生成）。
+- **对话顶栏三档权限选择器**：直接提供 **`只读 / 询问（默认）/ 自动`** 三档切换；实盘账户切到「自动」时弹出强二次确认（输入账户标识）并常驻「⚠ 实盘自动」红色徽章；`ActionCard` 支持外部内容降级警示、Diff 方向红绿标识、实盘 L3 确认短语与「本会话允许此类操作」（限 L1/L2）。
+- **全局抽屉与「问 AI」入口**：`Ctrl+K` 唤起全局 `ChatDrawer` 快捷抽屉；`机会信号`、`策略管理`、`交易与风控日志`、`模型日志与审计` 页头已接入「问 AI」按钮并预填上下文提示词。
+- **Agent 配置扩展**（`views/config/agent_config/agent_config.py`）：
+  - 「运行与绑定」：任务模型绑定动态呈现 `chat`（对话助手）与 `chat_aux`（对话辅助），新增轻量「对话设置」卡片（每轮工具调用上限、每小时 L3 上限、每日 Token 预算、仅允许本地模型、云端金额脱敏）；
+  - 「提示词与 Skill」：新增本地 Skill `.zip` 导入（默认停用）与「市场索引」浏览（支持精选 `index.json` HTTPS 地址与 `anthropics/skills` 等公开 GitHub 仓库）；
+  - 「工具与 MCP」：新增外部 MCP 工具源添加表单（`stdio` / Streamable HTTP）与「官方 Registry」搜索按钮（`https://registry.modelcontextprotocol.io/v0.1/servers`）。
 
-- **外部 MCP 服务**：`工具与 MCP` 页签的外部服务接入（SSE / stdio 协议、连通测试、端点管理、工具级授权），并将内置工具清单改为从服务端 `/api/tools` 动态读取。
-- **提示词与 Skill 增强**：自定义 Skill 模板管理、版本对比与组合预览增强；继续锁定安全与输出格式片段不被覆盖。
-- **AI Agent 交互**：流式对话与会话持久化、多会话管理；当前仅提供自动研判消息流与历史分页。
+暂不实现 / 后续按需规划：
+
+- **T21（暂缓）**：自定义 HTTP / OpenAPI 外部工具适配器、对外只读 MCP Server。
+- **T22（暂缓）**：跨会话本地知识库（RAG）、多模态看图、外部消息推送通道（飞书/企微/Telegram/邮件）与 Playwright JS 渲染抓取。
 - **国际化**：保留 i18n 结构，逐步补齐英文/多语言资源。
 
-需求与专项设计文档见 [二期架构演进与舆情接入设计.md](../demand/二期架构演进与舆情接入设计.md)、[波段机会发现系统改造设计.md](../demand/波段机会发现系统改造设计.md)。
+需求与专项设计文档见 [AI Agent对话模式设计.md](../demand/AI%20Agent对话模式设计.md)、[AI Agent对话模式开发计划.md](../demand/AI%20Agent对话模式开发计划.md)、[二期架构演进与舆情接入设计.md](../demand/二期架构演进与舆情接入设计.md)、[波段机会发现系统改造设计.md](../demand/波段机会发现系统改造设计.md)。
