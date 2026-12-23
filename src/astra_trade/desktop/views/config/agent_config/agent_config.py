@@ -471,7 +471,12 @@ class AgentConfigPage(BasePage):
         self.import_skill_btn = QPushButton("导入本地 Skill…", left)
         self.import_skill_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.import_skill_btn.clicked.connect(self._import_local_skill)
+        self.browse_skill_btn = QPushButton("市场索引", left)
+        self.browse_skill_btn.setObjectName("Ghost")
+        self.browse_skill_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.browse_skill_btn.clicked.connect(self._browse_skill_market)
         skill_bar.addWidget(self.skill_summary_label, 1)
+        skill_bar.addWidget(self.browse_skill_btn)
         skill_bar.addWidget(self.import_skill_btn)
         left.add_layout(skill_bar)
 
@@ -657,10 +662,15 @@ class AgentConfigPage(BasePage):
         self.add_mcp_btn.setObjectName("Primary")
         self.add_mcp_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.add_mcp_btn.clicked.connect(self._add_mcp_source)
+        self.browse_mcp_btn = QPushButton("官方 Registry", ext_box)
+        self.browse_mcp_btn.setObjectName("Ghost")
+        self.browse_mcp_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.browse_mcp_btn.clicked.connect(self._browse_mcp_registry)
         form_row.addWidget(self.mcp_name_input, 1)
         form_row.addWidget(self.mcp_transport_combo)
         form_row.addWidget(self.mcp_endpoint_input, 2)
         form_row.addWidget(self.add_mcp_btn)
+        form_row.addWidget(self.browse_mcp_btn)
         e_layout.addLayout(form_row)
         self.mcp_list_layout = QVBoxLayout()
         self.mcp_list_layout.setContentsMargins(0, 4, 0, 0)
@@ -747,6 +757,97 @@ class AgentConfigPage(BasePage):
             show_toast(self, "已添加外部 MCP 工具源", self.context.theme.tokens, level="success")
         except Exception as exc:
             error(self, "添加失败", f"添加 MCP 工具源失败：{exc}")
+
+    def _browse_skill_market(self) -> None:
+        """浏览精选 ``index.json`` 或公开 GitHub Skill 仓库（安装后默认停用）。"""
+        if not self.context.token:
+            show_toast(
+                self, "未连接后台服务，无法浏览市场", self.context.theme.tokens, level="warning"
+            )
+            return
+        import httpx
+        from PySide6.QtWidgets import QInputDialog
+
+        from astra_trade.common.config.settings import get_settings
+
+        repo, ok = QInputDialog.getText(
+            self,
+            "浏览 Skill 市场",
+            "输入 GitHub 仓库（owner/repo）或精选 index.json HTTPS 地址：",
+            text="anthropics/skills",
+        )
+        if not ok or not repo.strip():
+            return
+        target = repo.strip()
+        base = get_settings().backend_url.rstrip("/")
+        try:
+            with httpx.Client(timeout=15.0, trust_env=False) as client:
+                if target.lower().startswith("https://"):
+                    resp = client.get(
+                        f"{base}/api/skills/index",
+                        headers={"X-Astra-Token": self.context.token},
+                        params={"index_url": target},
+                    )
+                else:
+                    resp = client.get(
+                        f"{base}/api/skills/github",
+                        headers={"X-Astra-Token": self.context.token},
+                        params={"repo": target},
+                    )
+                resp.raise_for_status()
+                items = resp.json()
+            names = [str(it.get("name") or "") for it in (items if isinstance(items, list) else [])]
+            preview = "、".join(names[:12]) if names else "未发现条目"
+            show_toast(
+                self,
+                f"已加载 {len(names)} 个 Skill：{preview}",
+                self.context.theme.tokens,
+                level="info",
+            )
+        except Exception as exc:
+            error(self, "浏览失败", f"获取 Skill 市场清单失败：{exc}")
+
+    def _browse_mcp_registry(self) -> None:
+        """只读搜索官方 MCP Registry（``registry.modelcontextprotocol.io/v0.1/servers``）。"""
+        if not self.context.token:
+            show_toast(
+                self,
+                "未连接后台服务，无法浏览 Registry",
+                self.context.theme.tokens,
+                level="warning",
+            )
+            return
+        import httpx
+        from PySide6.QtWidgets import QInputDialog
+
+        from astra_trade.common.config.settings import get_settings
+
+        keyword, ok = QInputDialog.getText(
+            self,
+            "搜索官方 MCP Registry",
+            "输入关键词（至少 3 个字符，留空浏览最新列表）：",
+        )
+        if not ok:
+            return
+        try:
+            with httpx.Client(timeout=15.0, trust_env=False) as client:
+                resp = client.get(
+                    f"{get_settings().backend_url.rstrip('/')}/api/tool-sources/registry",
+                    headers={"X-Astra-Token": self.context.token},
+                    params={"search": keyword.strip(), "limit": 20},
+                )
+                resp.raise_for_status()
+                items = resp.json()
+            names = [str(it.get("name") or "") for it in (items if isinstance(items, list) else [])]
+            preview = "、".join(names[:8]) if names else "未匹配到 MCP 服务"
+            show_toast(
+                self,
+                f"Registry 返回 {len(names)} 项：{preview}",
+                self.context.theme.tokens,
+                level="info",
+            )
+        except Exception as exc:
+            error(self, "查询失败", f"浏览官方 MCP Registry 失败：{exc}")
 
     def _build_sentiment_tab(self) -> None:
         """构建页签 4：免费舆情与数据源配置。"""

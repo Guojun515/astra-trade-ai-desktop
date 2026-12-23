@@ -49,6 +49,9 @@ if TYPE_CHECKING:
         on_account_switch_permission as on_account_switch_permission,
     )
     from astra_trade.backend.modules.agent.chat.service.skill_service import (
+        SkillIndexError as SkillIndexError,
+    )
+    from astra_trade.backend.modules.agent.chat.service.skill_service import (
         SkillManifestError as SkillManifestError,
     )
     from astra_trade.backend.modules.agent.chat.service.skill_service import (
@@ -67,6 +70,7 @@ _EXPORT_MODULES: dict[str, str] = {
     "PermissionDecision": "astra_trade.backend.modules.agent.chat.service.permission_service",
     "PermissionMode": "astra_trade.backend.modules.agent.chat.service.permission_service",
     "RiskLevelCode": "astra_trade.backend.modules.agent.chat.service.permission_service",
+    "SkillIndexError": "astra_trade.backend.modules.agent.chat.service.skill_service",
     "SkillManifestError": "astra_trade.backend.modules.agent.chat.service.skill_service",
     "SkillService": "astra_trade.backend.modules.agent.chat.service.skill_service",
     "evaluate_permission": "astra_trade.backend.modules.agent.chat.service.permission_service",
@@ -99,6 +103,7 @@ __all__ = [
     "PermissionDecision",
     "PermissionMode",
     "RiskLevelCode",
+    "SkillIndexError",
     "SkillManifestError",
     "SkillService",
     "evaluate_permission",

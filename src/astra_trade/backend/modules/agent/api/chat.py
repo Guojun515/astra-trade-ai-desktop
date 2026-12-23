@@ -189,6 +189,56 @@ def build_chat_router(ctx: GatewayContext, app: FastAPI) -> APIRouter:
 
         return await SkillService().list_skills()
 
+    @router.get("/api/skills/index", dependencies=[Depends(require_token)])
+    async def preview_skill_index(
+        index_url: str = Query(default=""),
+    ) -> list[dict[str, Any]]:
+        from astra_trade.backend.modules.agent.chat.service import (
+            SkillIndexError,
+            SkillService,
+        )
+
+        if not index_url.strip():
+            return []
+        try:
+            return await SkillService().preview_index(index_url)
+        except SkillIndexError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.post("/api/skills/index/install", dependencies=[Depends(require_token)])
+    async def install_skill_from_index(
+        body: dict[str, Any] = Body(default_factory=dict),
+    ) -> dict[str, Any]:
+        from astra_trade.backend.modules.agent.chat.service import (
+            SkillIndexError,
+            SkillManifestError,
+            SkillService,
+        )
+
+        download_url = str(body.get("download_url") or "").strip()
+        expected_sha256 = str(body.get("sha256") or "").strip()
+        if not download_url or not expected_sha256:
+            raise HTTPException(status_code=400, detail="缺少 download_url 或 sha256 参数")
+        try:
+            return await SkillService().import_from_index(download_url, expected_sha256)
+        except (SkillIndexError, SkillManifestError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.get("/api/skills/github", dependencies=[Depends(require_token)])
+    async def browse_github_skill_repo(
+        repo: str = Query(default="anthropics/skills"),
+        path: str = Query(default="skills"),
+    ) -> list[dict[str, Any]]:
+        from astra_trade.backend.modules.agent.chat.service import (
+            SkillIndexError,
+            SkillService,
+        )
+
+        try:
+            return await SkillService().browse_github(repo=repo, path=path)
+        except SkillIndexError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     @router.post("/api/skills/import", dependencies=[Depends(require_token)])
     async def import_skill(
         body: dict[str, Any] = Body(default_factory=dict),

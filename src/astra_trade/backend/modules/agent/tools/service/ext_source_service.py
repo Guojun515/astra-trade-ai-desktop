@@ -6,6 +6,10 @@ from collections.abc import Mapping
 from typing import Any
 
 from astra_trade.backend.infra.db import get_sessionmaker
+from astra_trade.backend.modules.agent.chat.common.skills import (
+    DEFAULT_MCP_REGISTRY_URL,
+    browse_mcp_registry,
+)
 from astra_trade.backend.modules.agent.repository import ToolSourceRepository
 from astra_trade.backend.modules.agent.tools.adapters.mcp import McpSourceConfig, McpToolAdapter
 
@@ -78,6 +82,16 @@ class ExternalToolSourceService:
             policy=policy,
             enabled_for=("chat",),
         )
+
+    async def browse_registry(
+        self,
+        *,
+        registry_url: str = DEFAULT_MCP_REGISTRY_URL,
+        search: str = "",
+        limit: int = 20,
+    ) -> list[dict[str, Any]]:
+        """只读浏览官方 MCP Registry ``v0.1/servers``。"""
+        return await browse_mcp_registry(registry_url=registry_url, search=search, limit=limit)
 
     async def test_source(self, source_id: str) -> dict[str, Any]:
         """校验工具源是否存在并执行连通性诊断。"""

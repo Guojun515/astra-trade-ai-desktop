@@ -5,7 +5,7 @@ from __future__ import annotations
 import contextlib
 from typing import Any
 
-from fastapi import APIRouter, Body, Depends, FastAPI, HTTPException
+from fastapi import APIRouter, Body, Depends, FastAPI, HTTPException, Query
 
 from astra_trade.backend.infra.context import GatewayContext
 from astra_trade.backend.modules.agent.auto import service as _service
@@ -50,6 +50,19 @@ def build_tools_router(ctx: GatewayContext, app: FastAPI) -> APIRouter:
         try:
             return await ExternalToolSourceService().save_source(body)
         except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.get("/api/tool-sources/registry", dependencies=[Depends(require_token)])
+    async def browse_mcp_registry_route(
+        search: str = Query(default=""),
+        limit: int = Query(default=20, ge=1, le=100),
+    ) -> list[dict[str, Any]]:
+        """只读浏览官方 MCP Registry ``v0.1/servers``。"""
+        from astra_trade.backend.modules.agent.chat.common.skills import SkillIndexError
+
+        try:
+            return await ExternalToolSourceService().browse_registry(search=search, limit=limit)
+        except SkillIndexError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @router.delete("/api/tool-sources/{source_id}", dependencies=[Depends(require_token)])

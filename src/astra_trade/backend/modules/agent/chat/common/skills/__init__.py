@@ -2,6 +2,15 @@
 
 from __future__ import annotations
 
+from astra_trade.backend.modules.agent.chat.common.skills.index_client import (
+    DEFAULT_GITHUB_SKILLS_REPO,
+    DEFAULT_MCP_REGISTRY_URL,
+    SkillIndexError,
+    browse_github_skills,
+    browse_mcp_registry,
+    download_and_verify_skill_zip,
+    fetch_curated_skill_index,
+)
 from astra_trade.backend.modules.agent.chat.common.skills.installer import (
     install_skill_from_path,
     load_skill_body,
@@ -14,9 +23,16 @@ from astra_trade.backend.modules.agent.chat.common.skills.manifest import (
 )
 
 __all__ = [
+    "DEFAULT_GITHUB_SKILLS_REPO",
+    "DEFAULT_MCP_REGISTRY_URL",
+    "SkillIndexError",
     "SkillManifest",
     "SkillManifestError",
+    "browse_github_skills",
+    "browse_mcp_registry",
     "converge_skill_permissions",
+    "download_and_verify_skill_zip",
+    "fetch_curated_skill_index",
     "install_skill_from_path",
     "load_skill_body",
     "parse_skill_markdown",
