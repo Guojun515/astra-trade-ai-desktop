@@ -462,6 +462,19 @@ class AgentConfigPage(BasePage):
         self.prompt_panel.add_widget(self.prompt_editor, 1)
         row.addWidget(self.prompt_panel, 1)
 
+        # 底部轻量 Skill 导入与启停区
+        skill_bar = QHBoxLayout()
+        skill_bar.setContentsMargins(0, 6, 0, 0)
+        skill_bar.setSpacing(8)
+        self.skill_summary_label = QLabel("已安装 Skill：0 个", left)
+        self.skill_summary_label.setObjectName("Muted")
+        self.import_skill_btn = QPushButton("导入本地 Skill…", left)
+        self.import_skill_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.import_skill_btn.clicked.connect(self._import_local_skill)
+        skill_bar.addWidget(self.skill_summary_label, 1)
+        skill_bar.addWidget(self.import_skill_btn)
+        left.add_layout(skill_bar)
+
         self.stack.addWidget(tab)
 
     def save_chat_settings(self) -> None:
@@ -620,19 +633,120 @@ class AgentConfigPage(BasePage):
         ext_box = QWidget(sub_stack)
         e_layout = QVBoxLayout(ext_box)
         e_layout.setContentsMargins(0, 6, 0, 0)
+        e_layout.setSpacing(8)
         e_layout.addWidget(
             AlertBanner(
-                "外部 MCP 服务（SSE / stdio 协议接入、连通测试与工具级授权）将在第三阶段开放。",
+                "外部 MCP 工具默认仅对对话模式开放，新工具默认询问确认，且永远不可进入交易写白名单。",
                 "info",
                 ext_box,
             )
         )
+        form_row = QHBoxLayout()
+        form_row.setContentsMargins(0, 0, 0, 0)
+        form_row.setSpacing(8)
+        from PySide6.QtWidgets import QLineEdit
+
+        self.mcp_name_input = QLineEdit(ext_box)
+        self.mcp_name_input.setPlaceholderText("MCP 名称（如 Notion）")
+        self.mcp_transport_combo = ComboBox(ext_box)
+        self.mcp_transport_combo.addItem("stdio", "stdio")
+        self.mcp_transport_combo.addItem("Streamable HTTP", "streamable_http")
+        self.mcp_endpoint_input = QLineEdit(ext_box)
+        self.mcp_endpoint_input.setPlaceholderText("命令或 HTTP URL（如 npx notion-mcp）")
+        self.add_mcp_btn = QPushButton("添加工具源", ext_box)
+        self.add_mcp_btn.setObjectName("Primary")
+        self.add_mcp_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.add_mcp_btn.clicked.connect(self._add_mcp_source)
+        form_row.addWidget(self.mcp_name_input, 1)
+        form_row.addWidget(self.mcp_transport_combo)
+        form_row.addWidget(self.mcp_endpoint_input, 2)
+        form_row.addWidget(self.add_mcp_btn)
+        e_layout.addLayout(form_row)
+        self.mcp_list_layout = QVBoxLayout()
+        self.mcp_list_layout.setContentsMargins(0, 4, 0, 0)
+        self.mcp_list_layout.setSpacing(6)
+        e_layout.addLayout(self.mcp_list_layout)
         e_layout.addStretch(1)
         sub_stack.addWidget(ext_box)
 
         panel.add_widget(sub_stack, 1)
         layout.addWidget(panel, 1)
         self.stack.addWidget(tab)
+
+    def _import_local_skill(self) -> None:
+        """选择本地 Skill 目录或 zip 包并调用 ``POST /api/skills/import``。"""
+        if not self.context.token:
+            show_toast(
+                self, "未连接后台服务，无法导入 Skill", self.context.theme.tokens, level="warning"
+            )
+            return
+        import httpx
+        from PySide6.QtWidgets import QFileDialog
+
+        from astra_trade.common.config.settings import get_settings
+
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "选择 Skill 压缩包（.zip）",
+            "",
+            "Skill 包 (*.zip);;所有文件 (*.*)",
+        )
+        if not path:
+            return
+        try:
+            with httpx.Client(timeout=10.0, trust_env=False) as client:
+                resp = client.post(
+                    f"{get_settings().backend_url.rstrip('/')}/api/skills/import",
+                    headers={"X-Astra-Token": self.context.token},
+                    json={"source_path": path},
+                )
+                resp.raise_for_status()
+            show_toast(self, "Skill 已导入（默认停用）", self.context.theme.tokens, level="success")
+        except Exception as exc:
+            error(self, "导入失败", f"Skill 导入失败：{exc}")
+
+    def _add_mcp_source(self) -> None:
+        """提交新增外部 MCP 工具源到 ``POST /api/tool-sources``。"""
+        if not self.context.token:
+            show_toast(
+                self, "未连接后台服务，无法添加工具源", self.context.theme.tokens, level="warning"
+            )
+            return
+        name = self.mcp_name_input.text().strip()
+        target = self.mcp_endpoint_input.text().strip()
+        transport = str(self.mcp_transport_combo.currentData() or "stdio")
+        if not name or not target:
+            show_toast(
+                self, "请填写 MCP 名称与命令/URL", self.context.theme.tokens, level="warning"
+            )
+            return
+        import httpx
+
+        from astra_trade.common.config.settings import get_settings
+
+        payload: dict[str, Any] = {
+            "name": name,
+            "kind": "mcp",
+            "transport": transport,
+            "endpoint": target if transport == "streamable_http" else "",
+            "command": target.split() if transport == "stdio" else [],
+        }
+        try:
+            with httpx.Client(timeout=10.0, trust_env=False) as client:
+                resp = client.post(
+                    f"{get_settings().backend_url.rstrip('/')}/api/tool-sources",
+                    headers={"X-Astra-Token": self.context.token},
+                    json=payload,
+                )
+                resp.raise_for_status()
+            self.mcp_name_input.clear()
+            self.mcp_endpoint_input.clear()
+            row_lbl = QLabel(f"{name} ({transport}) · {target}", self)
+            row_lbl.setObjectName("Muted")
+            self.mcp_list_layout.addWidget(row_lbl)
+            show_toast(self, "已添加外部 MCP 工具源", self.context.theme.tokens, level="success")
+        except Exception as exc:
+            error(self, "添加失败", f"添加 MCP 工具源失败：{exc}")
 
     def _build_sentiment_tab(self) -> None:
         """构建页签 4：免费舆情与数据源配置。"""

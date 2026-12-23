@@ -54,6 +54,12 @@ class BackendBootstrap:
         """构建所有模块运行时并完成进程内注入。"""
         from astra_trade.backend.infra.events import InProcessMarketRelay
         from astra_trade.backend.modules.agent.auto.service import AgentRuntime
+        from astra_trade.backend.modules.agent.chat.job import (
+            CHAT_RETENTION_JOB_NAME,
+            CHAT_SCHEDULER_JOB_NAME,
+            ChatRetentionJob,
+            ChatSchedulerJob,
+        )
         from astra_trade.backend.modules.agent.chat.service import ChatRuntime
         from astra_trade.backend.modules.agent.prompts import PromptService
         from astra_trade.backend.modules.intel.service import IntelRuntime
@@ -138,6 +144,20 @@ class BackendBootstrap:
                 INTEL_RETENTION_JOB_NAME,
                 self.intel_runtime.run_retention_loop,
             )
+        self.chat_scheduler_job = ChatSchedulerJob(notify=self._publish_agent_event)
+        self.chat_retention_job = ChatRetentionJob(
+            attachments_dir=self.chat_runtime.attachments_dir,
+            datasets_dir=self.chat_runtime.datasets_dir,
+            exports_dir=self.chat_runtime.exports_dir,
+        )
+        self.jobs.register_runner(
+            CHAT_SCHEDULER_JOB_NAME,
+            self.chat_scheduler_job.run_loop,
+        )
+        self.jobs.register_runner(
+            CHAT_RETENTION_JOB_NAME,
+            self.chat_retention_job.run_loop,
+        )
 
     async def _cleanup_worker_caches(self, deep: bool) -> dict[str, Any]:
         """清理交易运行时持有的行情残留与过期缓存（供系统清理 job 调用）。"""

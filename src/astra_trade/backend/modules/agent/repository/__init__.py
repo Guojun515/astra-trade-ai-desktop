@@ -12,6 +12,12 @@ if TYPE_CHECKING:
     from astra_trade.backend.modules.agent.repository.chat_repository import (
         ChatRepository as ChatRepository,
     )
+    from astra_trade.backend.modules.agent.repository.ext_repository import (
+        SkillPackageRepository as SkillPackageRepository,
+    )
+    from astra_trade.backend.modules.agent.repository.ext_repository import (
+        ToolSourceRepository as ToolSourceRepository,
+    )
     from astra_trade.backend.modules.agent.repository.prompt_repository import (
         PromptRepository as PromptRepository,
     )
@@ -24,6 +30,8 @@ _EXPORT_MODULES: dict[str, str] = {
     "ChatRepository": "astra_trade.backend.modules.agent.repository.chat_repository",
     "PromptRepository": "astra_trade.backend.modules.agent.repository.prompt_repository",
     "SignalRepository": "astra_trade.backend.modules.agent.repository.signal_repository",
+    "SkillPackageRepository": "astra_trade.backend.modules.agent.repository.ext_repository",
+    "ToolSourceRepository": "astra_trade.backend.modules.agent.repository.ext_repository",
 }
 
 
@@ -40,4 +48,6 @@ __all__ = [
     "ChatRepository",
     "PromptRepository",
     "SignalRepository",
+    "SkillPackageRepository",
+    "ToolSourceRepository",
 ]

@@ -9,6 +9,9 @@ import importlib
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from astra_trade.backend.modules.agent.tools.service.ext_source_service import (
+        ExternalToolSourceService as ExternalToolSourceService,
+    )
     from astra_trade.backend.modules.agent.tools.service.source_service import (
         ToolSourceService as ToolSourceService,
     )
@@ -17,6 +20,9 @@ if TYPE_CHECKING:
     )
 
 _EXPORT_MODULES: dict[str, str] = {
+    "ExternalToolSourceService": (
+        "astra_trade.backend.modules.agent.tools.service.ext_source_service"
+    ),
     "ToolService": "astra_trade.backend.modules.agent.tools.service.tool_service",
     "ToolSourceService": ("astra_trade.backend.modules.agent.tools.service.source_service"),
 }
@@ -31,6 +37,7 @@ def __getattr__(name: str) -> Any:
 
 
 __all__ = [
+    "ExternalToolSourceService",
     "ToolService",
     "ToolSourceService",
 ]

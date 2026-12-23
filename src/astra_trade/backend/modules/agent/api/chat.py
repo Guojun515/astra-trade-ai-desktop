@@ -183,6 +183,50 @@ def build_chat_router(ctx: GatewayContext, app: FastAPI) -> APIRouter:
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    @router.get("/api/skills", dependencies=[Depends(require_token)])
+    async def list_skills() -> list[dict[str, Any]]:
+        from astra_trade.backend.modules.agent.chat.service import SkillService
+
+        return await SkillService().list_skills()
+
+    @router.post("/api/skills/import", dependencies=[Depends(require_token)])
+    async def import_skill(
+        body: dict[str, Any] = Body(default_factory=dict),
+    ) -> dict[str, Any]:
+        from astra_trade.backend.modules.agent.chat.service import (
+            SkillManifestError,
+            SkillService,
+        )
+
+        source_path = str(body.get("source_path") or "").strip()
+        if not source_path:
+            raise HTTPException(status_code=400, detail="缺少 source_path 参数")
+        try:
+            return await SkillService().import_local(source_path)
+        except SkillManifestError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.put("/api/skills/{skill_id}", dependencies=[Depends(require_token)])
+    async def update_skill(
+        skill_id: str,
+        body: dict[str, Any] = Body(default_factory=dict),
+    ) -> dict[str, Any]:
+        from astra_trade.backend.modules.agent.chat.service import SkillService
+
+        updated = await SkillService().set_enabled(skill_id, bool(body.get("enabled", False)))
+        if updated is None:
+            raise HTTPException(status_code=404, detail=f"Skill 不存在: {skill_id}")
+        return updated
+
+    @router.delete("/api/skills/{skill_id}", dependencies=[Depends(require_token)])
+    async def delete_skill(skill_id: str) -> dict[str, Any]:
+        from astra_trade.backend.modules.agent.chat.service import SkillService
+
+        ok = await SkillService().delete_skill(skill_id)
+        if not ok:
+            raise HTTPException(status_code=404, detail=f"Skill 不存在: {skill_id}")
+        return {"ok": True}
+
     @router.websocket("/ws/chat")
     async def ws_chat(
         websocket: WebSocket,
