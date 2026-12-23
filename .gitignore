@@ -21,6 +21,7 @@ data/*.db-shm
 data/.secret.key
 data/*.token
 data/demo/
+data/chat/
 logs/*.log*
 *.pid
 
