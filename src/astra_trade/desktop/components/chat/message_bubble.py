@@ -96,6 +96,7 @@ class MessageBubble(QWidget):
         self._tools_populated = bool(self._trace_expanded and self._tool_calls)
         self._tool_chips_widget: ToolCallChips | None = None
         self._action_cards: dict[str, ActionCard] = {}
+        self._report_cards: list[MarketReportCard] = []
         self._last_trace_visible: bool | None = None
         self._last_reasoning_visible: bool | None = None
 
@@ -117,7 +118,7 @@ class MessageBubble(QWidget):
             self.surface.setObjectName("ChatUserBubble")
             self.surface.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
             root = QVBoxLayout(self.surface)
-            root.setContentsMargins(14, 10, 14, 10)
+            root.setContentsMargins(16, 12, 16, 12)
             root.setSpacing(4)
             bubble_row.addWidget(self.surface, 0, Qt.AlignmentFlag.AlignRight)
             user_col.addLayout(bubble_row)
@@ -204,7 +205,7 @@ class MessageBubble(QWidget):
         outer.addWidget(self.surface, 1)
 
         root = QVBoxLayout(self.surface)
-        root.setContentsMargins(0, 2, 0, 4)
+        root.setContentsMargins(0, 4, 0, 6)
         root.setSpacing(10)
 
         # 头部：Agent 头像 + 名称 + 当前模型标识 + 时间戳
@@ -399,6 +400,7 @@ class MessageBubble(QWidget):
 
     def _render_body_and_cards(self, *, markdown: bool = False) -> None:
         self._action_cards.clear()
+        self._report_cards.clear()
         while self._cards_box.count():
             item = self._cards_box.takeAt(0)
             if item and item.widget() is not None:
@@ -429,15 +431,17 @@ class MessageBubble(QWidget):
             self.body_label.setVisible(bool(initial_text))
 
         if auto_report is not None:
-            rc = MarketReportCard(auto_report, self.surface)
+            rc = MarketReportCard(auto_report, self.surface, tokens=self._resolve_tokens())
             rc.action_requested.connect(self.report_action_requested.emit)
+            self._report_cards.append(rc)
             self._cards_box.addWidget(rc)
 
         for card in self._cards:
             ctype = str(card.get("type") or "")
             if ctype == "report":
-                rc = MarketReportCard(card, self.surface)
+                rc = MarketReportCard(card, self.surface, tokens=self._resolve_tokens())
                 rc.action_requested.connect(self.report_action_requested.emit)
+                self._report_cards.append(rc)
                 self._cards_box.addWidget(rc)
             elif ctype == "file":
                 self._cards_box.addWidget(FileCard(card, self.surface))
@@ -466,8 +470,10 @@ class MessageBubble(QWidget):
         self._markdown_rendered = True
 
     def apply_theme(self, tokens: ThemeTokens) -> None:
-        """主题切换后按新令牌重渲染已完成消息的 Markdown 正文。"""
+        """主题切换后按新令牌重渲染已完成消息的 Markdown 正文与研判卡。"""
         self._tokens = tokens
+        for report_card in self._report_cards:
+            report_card.apply_theme(tokens)
         if self._is_user or self._status == "streaming" or not self._markdown_rendered:
             return
         self._apply_markdown_body()
@@ -498,11 +504,12 @@ class MessageBubble(QWidget):
             return
         lines = (self._content_text or "").splitlines() or [""]
         fm = self.body_label.fontMetrics()
-        # 预留左右内边距与 QSS/DPI 误差，避免临界处多折一行
-        natural_w = max(fm.horizontalAdvance(line) for line in lines) + 40
-        target_w = max(48, min(avail, natural_w))
-        if self.surface.maximumWidth() != avail:
-            self.surface.setMaximumWidth(avail)
+        # 预留左右内边距与 QSS/DPI 误差，避免临界处多折一行；长消息限制在 86% 宽度内更自然。
+        natural_w = max(fm.horizontalAdvance(line) for line in lines) + 44
+        width_cap = min(avail, max(240, int(avail * 0.86)))
+        target_w = max(48, min(width_cap, natural_w))
+        if self.surface.maximumWidth() != width_cap:
+            self.surface.setMaximumWidth(width_cap)
         if self.surface.minimumWidth() != target_w:
             self.surface.setMinimumWidth(target_w)
 

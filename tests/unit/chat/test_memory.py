@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from typing import Any
 
@@ -102,13 +103,74 @@ async def test_chat_runtime_memory_crud_and_persistence(tmp_path: Any) -> None:
     await rt3._load_persisted_chat_memories()
     seeded = rt3.list_memories()
     assert len(seeded) == 1
-    assert seeded[0]["content"] == "系统字段输出格式：标题（字段）"
+    assert "自然、简洁的中文叙述为主" in seeded[0]["content"]
+    assert "系统字段输出格式：标题（字段）" not in seeded[0]["content"]
     assert await rt3.delete_memory(seeded[0]["memory_id"]) is True
 
     rt4 = ChatRuntime(settings=settings, session_factory=object())
     rt4._sys_config = _SeedSysConfig()  # type: ignore[assignment]
     await rt4._load_persisted_chat_memories()
     assert rt4.list_memories() == []
+
+
+@pytest.mark.asyncio
+async def test_legacy_default_field_format_memory_migrates_to_natural_style(tmp_path: Any) -> None:
+    """旧版默认记忆应迁移为自然中文风格，用户自定义记忆保持不变。"""
+    from astra_trade.backend.modules.agent.chat.service.chat_service import ChatRuntime
+    from astra_trade.common.config import get_settings
+
+    legacy = [
+        {
+            "memory_id": "mem_default_field_format",
+            "category": "output_format",
+            "content": "系统字段输出格式：标题（字段）",
+            "scope": "global",
+            "account_id": 0,
+            "enabled": True,
+        },
+        {
+            "memory_id": "mem_user_custom",
+            "category": "style",
+            "content": "回答先给结论",
+            "scope": "global",
+            "account_id": 0,
+            "enabled": True,
+        },
+    ]
+    store = {"chat.memories": json.dumps(legacy, ensure_ascii=False)}
+
+    class _FakeSysConfig:
+        async def get(self, key: str) -> str | None:
+            return store.get(key)
+
+        async def set(self, key: str, value: str, *, description: str = "") -> None:
+            store[key] = value
+
+    settings = get_settings().model_copy(update={"data_dir": tmp_path})
+    rt = ChatRuntime(settings=settings, session_factory=object())
+    rt._sys_config = _FakeSysConfig()  # type: ignore[assignment]
+    await rt._load_persisted_chat_memories()
+
+    memories = {m["memory_id"]: m for m in rt.list_memories()}
+    assert "自然、简洁的中文叙述为主" in memories["mem_default_field_format"]["content"]
+    assert memories["mem_user_custom"]["content"] == "回答先给结论"
+    assert "系统字段输出格式：标题（字段）" not in store["chat.memories"]
+
+
+def test_param_glossary_only_requires_field_name_when_needed() -> None:
+    """参数对照表只要求核对/修改时标注一次字段名，不再要求逐项堆叠中英文。"""
+    from astra_trade.backend.modules.agent.chat.engine.context import build_param_glossary
+
+    glossary = build_param_glossary(
+        [
+            {"key": "risk.max_leverage", "title": "最大杠杆"},
+            {"key": "risk.max_position_amount", "title": "单策略最大名义仓位"},
+        ]
+    )
+    assert "最大杠杆（max_leverage）" in glossary
+    assert "单策略最大名义仓位（max_position_amount）" in glossary
+    assert "不要逐项重复中英文名称" in glossary
+    assert "统一使用「UI显示名" not in glossary
 
 
 def test_memory_editor_dialog_validation_and_payload() -> None:

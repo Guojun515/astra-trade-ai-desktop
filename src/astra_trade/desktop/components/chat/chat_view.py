@@ -30,6 +30,9 @@ class _MessagesHost(QWidget):
 
 
 _HISTORY_PAGE_SIZE = 6
+# 对话内容最大阅读宽度（居中留白，避免宽屏下长行横跨整个窗口，接近 ChatGPT 版式）。
+_CONTENT_MAX_WIDTH = 820
+_SIDE_GUTTER = 18
 
 
 class ChatView(QWidget):
@@ -132,7 +135,7 @@ class ChatView(QWidget):
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
         )
         self._messages_layout = QVBoxLayout(self._messages_host)
-        self._messages_layout.setContentsMargins(10, 12, 12, 16)
+        self._messages_layout.setContentsMargins(_SIDE_GUTTER, 14, _SIDE_GUTTER, 20)
         self._messages_layout.setSpacing(20)
         self._messages_layout.addStretch(1)
         self.scroll.setObjectName("ChatMessagesScroll")
@@ -146,7 +149,7 @@ class ChatView(QWidget):
             vbar.rangeChanged.connect(self._on_scroll_range_changed)
         root.addWidget(self.scroll, 1)
 
-        # 底部通栏输入卡（与右侧对话区等宽对齐铺满）
+        # 底部输入卡：与上方消息阅读列同宽居中，窄窗口自动铺满。
         self.input_bar = ChatInput(self)
         self.input_bar.send_requested.connect(self.send_requested.emit)
         self.input_bar.stop_requested.connect(self.stop_requested.emit)
@@ -155,14 +158,27 @@ class ChatView(QWidget):
         self.input_bar.model_changed.connect(self.model_changed.emit)
         self.input_bar.active_skills_changed.connect(self.active_skills_changed.emit)
         self.input_bar.manage_extensions_requested.connect(self.manage_extensions_requested.emit)
-        root.addWidget(self.input_bar)
+        self.input_bar.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        self.composer_host = QWidget(self)
+        self._composer_layout = QHBoxLayout(self.composer_host)
+        self._composer_layout.setContentsMargins(_SIDE_GUTTER, 4, _SIDE_GUTTER, 16)
+        self._composer_layout.setSpacing(0)
+        self._composer_layout.addWidget(self.input_bar)
+        root.addWidget(self.composer_host)
 
         # 保持直连引用，方便外部与测试访问
         self.mode_combo = self.input_bar.mode_combo
         self.model_combo = self.input_bar.model_combo
 
+    @staticmethod
+    def _column_side_margin(available_width: int) -> int:
+        """计算居中阅读列的左右留白，宽屏时锁定最大宽度。"""
+        if available_width <= 0:
+            return _SIDE_GUTTER
+        return max(_SIDE_GUTTER, (available_width - _CONTENT_MAX_WIDTH) // 2)
+
     def _sync_messages_host_width(self) -> None:
-        """强制消息容器宽度贴合可视视口，避免超长路径/代码行撑宽后右侧被隐藏。"""
+        """强制消息容器宽度贴合可视视口，并计算居中阅读列留白。"""
         vp = self.scroll.viewport()
         if vp is None:
             return
@@ -170,9 +186,23 @@ class ChatView(QWidget):
         if vp_w > 0 and self._messages_host.maximumWidth() != vp_w:
             self._messages_host.setMaximumWidth(vp_w)
             self._messages_host.setMinimumWidth(0)
+        if vp_w > 0:
+            side = self._column_side_margin(vp_w)
+            margins = self._messages_layout.contentsMargins()
+            if margins.left() != side or margins.right() != side:
+                self._messages_layout.setContentsMargins(side, 14, side, 20)
         hbar = self.scroll.horizontalScrollBar()
         if hbar is not None and hbar.value() != 0:
             hbar.setValue(0)
+
+    def resizeEvent(self, event: Any) -> None:
+        """窗口宽度变化时同步消息列与输入卡居中对齐。"""
+        super().resizeEvent(event)
+        side = self._column_side_margin(self.width())
+        margins = self._composer_layout.contentsMargins()
+        if margins.left() != side or margins.right() != side:
+            self._composer_layout.setContentsMargins(side, 4, side, 16)
+        self._sync_messages_host_width()
 
     def eventFilter(self, watched: Any, event: QEvent) -> bool:
         """监听滚动视口尺寸变化，实时锁定消息容器宽度。"""

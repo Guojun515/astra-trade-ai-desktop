@@ -329,6 +329,8 @@ def build_chat_tools(deps: ChatToolDeps) -> ToolRegistry:
             else []
         )
         chart_svg = str(args.get("chart_svg") or "")
+        custom_html = str(args.get("html") or "")
+        custom_markdown = str(args.get("markdown") or "")
         redact = bool(args.get("redact", True))
         try:
             res = await _offload(
@@ -341,6 +343,8 @@ def build_chat_tools(deps: ChatToolDeps) -> ToolRegistry:
                 metrics=metrics,
                 sections=sections,
                 chart_svg=chart_svg,
+                html=custom_html,
+                markdown=custom_markdown,
                 redact=redact,
             )
         except (ValueError, RuntimeError) as exc:
@@ -376,7 +380,9 @@ def build_chat_tools(deps: ChatToolDeps) -> ToolRegistry:
     registry.register(
         ToolDefinition(
             "export_report",
-            "导出结构化报告（HTML / PDF / DOCX / Markdown），内置交易复盘/信号归因/风控体检/策略说明书模板。",
+            "导出报告文件（HTML / PDF / DOCX / Markdown）。版式与内容可完全由 AI 自由决定："
+            "传入 html（自写 HTML/CSS，适合 html/pdf）或 markdown（适合 md，亦可自动转 html/pdf/docx）；"
+            "不传自定义内容时回退到内置模板（trade_review / signal_attribution / risk_check / strategy_brief）。",
             export_report,
             enabled_for=("chat",),
             schema={
@@ -385,18 +391,23 @@ def build_chat_tools(deps: ChatToolDeps) -> ToolRegistry:
                     "format": {"type": "string", "enum": ["html", "pdf", "docx", "md"]},
                     "template": {
                         "type": "string",
-                        "enum": [
-                            "trade_review",
-                            "signal_attribution",
-                            "risk_check",
-                            "strategy_brief",
-                        ],
+                        "description": "可选内置预设：trade_review / signal_attribution / risk_check / strategy_brief；"
+                        "仅决定默认标题与副标题，传入 html 或 markdown 时忽略。",
                     },
                     "title": {"type": "string"},
                     "summary": {"type": "string"},
                     "metrics": {"type": "object"},
                     "sections": {"type": "array", "items": {"type": "object"}},
                     "chart_svg": {"type": "string"},
+                    "html": {
+                        "type": "string",
+                        "description": "自由版式：完整 HTML 文档或 HTML 片段（可含内联 CSS、表格、图表），"
+                        "仅 html/pdf 格式生效；无 html 时可与 markdown 二选一。",
+                    },
+                    "markdown": {
+                        "type": "string",
+                        "description": "自由内容：完整 Markdown 正文；md 直接写盘，html/pdf 自动渲染，docx 自动转换。",
+                    },
                     "redact": {"type": "boolean"},
                 },
                 "required": ["format"],

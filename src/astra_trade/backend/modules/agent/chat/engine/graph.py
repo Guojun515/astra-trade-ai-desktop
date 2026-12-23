@@ -8,13 +8,18 @@ import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Annotated, Any, TypedDict
 
+import structlog
 from langgraph.graph import END, START, StateGraph
 
 from astra_trade.backend.modules.agent.tools.common import ToolError
 from astra_trade.backend.modules.agent.tools.service import ToolService
 from astra_trade.backend.modules.llm.adapters import ChatLlmClient, ToolCallRequest
+from astra_trade.backend.modules.llm.constants import TASK_CHAT
 
 EventEmitter = Callable[[dict[str, Any]], Awaitable[None]]
+ModelCallAudit = Callable[[dict[str, Any]], Awaitable[None]]
+
+logger = structlog.get_logger(__name__)
 
 
 def _append_messages(
@@ -127,6 +132,8 @@ class ReadonlyChatGraph:
         checkpointer: Any | None = None,
         emit: EventEmitter | None = None,
         cancel_event: asyncio.Event | None = None,
+        model_id: str = "",
+        on_model_call: ModelCallAudit | None = None,
     ) -> None:
         """创建对话图实例（默认 ``read_only`` 保持历史安全行为）。"""
         self._client = client
@@ -144,12 +151,65 @@ class ReadonlyChatGraph:
         self._supports_stream = supports_stream
         self._emit = emit
         self._cancel = cancel_event or asyncio.Event()
+        self._model_id = model_id
+        self._on_model_call = on_model_call
+        self._execution_id = ""
         self._openai_tools = _to_openai_tools(tool_service, allow_write=self._allow_write)
         self._compiled = self._build(checkpointer)
 
     async def _send(self, event: dict[str, Any]) -> None:
         if self._emit is not None:
             await self._emit(event)
+
+    async def _audit_model_call(
+        self,
+        *,
+        messages: Sequence[Mapping[str, Any]],
+        model_name: str,
+        response_text: str,
+        prompt_tokens: int,
+        completion_tokens: int,
+        latency_ms: int,
+        status: str = "ok",
+        error: str = "",
+        tools: Sequence[Mapping[str, Any]] | None = None,
+    ) -> None:
+        """持久化一次对话模型调用；审计失败只告警，不中断对话。"""
+        if self._on_model_call is None:
+            return
+        tool_names = [
+            str((item.get("function") or {}).get("name") or "")
+            for item in (tools or [])
+            if isinstance(item, Mapping)
+        ]
+        payload = {
+            "execution_id": self._execution_id,
+            "model_id": self._model_id,
+            "model": model_name or self._client.model,
+            "task": TASK_CHAT,
+            "status": status,
+            "request": {
+                "messages": list(messages),
+                "temperature": self._temperature,
+                "max_tokens": self._max_tokens,
+                "stream": self._supports_stream,
+                "tools": [name for name in tool_names if name],
+            },
+            "response": response_text,
+            "prompt_tokens": int(prompt_tokens or 0),
+            "completion_tokens": int(completion_tokens or 0),
+            "latency_ms": int(latency_ms or 0),
+            "error": error,
+        }
+        try:
+            await self._on_model_call(payload)
+        except Exception as exc:
+            logger.warning(
+                "chat.model_call_audit_failed",
+                execution_id=self._execution_id,
+                model=payload["model"],
+                error=str(exc),
+            )
 
     def _build(self, checkpointer: Any | None) -> Any:
         graph = StateGraph(ChatGraphState)
@@ -179,47 +239,56 @@ class ReadonlyChatGraph:
         if self._cancel.is_set():
             return {"pending_tool_calls": [], "cancelled": True}
 
+        started = time.perf_counter()
         content_parts: list[str] = []
         reasoning_parts: list[str] = []
         tool_calls: list[ToolCallRequest] = []
         pt = 0
         ct = 0
         model_name = self._client.model
+        cancelled = False
 
         safe_messages = _sanitize_messages_for_llm(state["messages"])
-        async for event in self._client.stream_chat(
-            safe_messages,
-            tools=self._openai_tools or None,
-            temperature=self._temperature,
-            max_tokens=self._max_tokens,
-            supports_tools=self._supports_tools,
-            supports_stream=self._supports_stream,
-        ):
-            if self._cancel.is_set():
-                return {
-                    "content": state.get("content", "") + "".join(content_parts),
-                    "reasoning": state.get("reasoning", "") + "".join(reasoning_parts),
-                    "pending_tool_calls": [],
-                    "prompt_tokens": state.get("prompt_tokens", 0) + pt,
-                    "completion_tokens": state.get("completion_tokens", 0) + ct,
-                    "model": model_name,
-                    "cancelled": True,
-                }
-            if event.model:
-                model_name = event.model
-            if event.type == "reasoning" and event.text:
-                reasoning_parts.append(event.text)
-                await self._send({"type": "reasoning", "text": event.text})
-            elif event.type == "delta" and event.text:
-                content_parts.append(event.text)
-                await self._send({"type": "delta", "text": event.text})
-            elif event.type == "tool_call" and event.tool_call is not None:
-                tool_calls.append(event.tool_call)
-            elif event.type in {"usage", "done"}:
-                if event.prompt_tokens:
-                    pt = event.prompt_tokens
-                if event.completion_tokens:
-                    ct = event.completion_tokens
+        try:
+            async for event in self._client.stream_chat(
+                safe_messages,
+                tools=self._openai_tools or None,
+                temperature=self._temperature,
+                max_tokens=self._max_tokens,
+                supports_tools=self._supports_tools,
+                supports_stream=self._supports_stream,
+            ):
+                if self._cancel.is_set():
+                    cancelled = True
+                    break
+                if event.model:
+                    model_name = event.model
+                if event.type == "reasoning" and event.text:
+                    reasoning_parts.append(event.text)
+                    await self._send({"type": "reasoning", "text": event.text})
+                elif event.type == "delta" and event.text:
+                    content_parts.append(event.text)
+                    await self._send({"type": "delta", "text": event.text})
+                elif event.type == "tool_call" and event.tool_call is not None:
+                    tool_calls.append(event.tool_call)
+                elif event.type in {"usage", "done"}:
+                    if event.prompt_tokens:
+                        pt = event.prompt_tokens
+                    if event.completion_tokens:
+                        ct = event.completion_tokens
+        except Exception as exc:
+            await self._audit_model_call(
+                messages=safe_messages,
+                model_name=model_name,
+                response_text="".join(content_parts),
+                prompt_tokens=pt,
+                completion_tokens=ct,
+                latency_ms=int((time.perf_counter() - started) * 1000),
+                status="error",
+                error=str(exc),
+                tools=self._openai_tools,
+            )
+            raise
 
         turn_content = "".join(content_parts)
         turn_reasoning = "".join(reasoning_parts)
@@ -232,6 +301,39 @@ class ReadonlyChatGraph:
             }
             for tc in tool_calls
         ]
+        response_text = turn_content
+        if pending:
+            tool_summary = json.dumps(
+                [{"name": item["name"], "arguments": item["arguments"]} for item in pending],
+                ensure_ascii=False,
+                default=str,
+            )
+            response_text = (
+                f"{turn_content}\n[tool_calls] {tool_summary}".strip()
+                if turn_content
+                else tool_summary
+            )
+        await self._audit_model_call(
+            messages=safe_messages,
+            model_name=model_name,
+            response_text=response_text,
+            prompt_tokens=pt,
+            completion_tokens=ct,
+            latency_ms=int((time.perf_counter() - started) * 1000),
+            status="cancelled" if cancelled else "ok",
+            tools=self._openai_tools,
+        )
+        if cancelled:
+            return {
+                "content": state.get("content", "") + turn_content,
+                "reasoning": state.get("reasoning", "") + turn_reasoning,
+                "pending_tool_calls": [],
+                "prompt_tokens": state.get("prompt_tokens", 0) + pt,
+                "completion_tokens": state.get("completion_tokens", 0) + ct,
+                "model": model_name,
+                "cancelled": True,
+            }
+
         assistant_msg: dict[str, Any] = {"role": "assistant", "content": turn_content}
         if pending and self._supports_tools:
             assistant_msg["tool_calls"] = [
@@ -399,42 +501,70 @@ class ReadonlyChatGraph:
             "content": reminder_text,
         }
         summary_messages = _sanitize_messages_for_llm([*state["messages"], reminder])
+        started = time.perf_counter()
         content_parts: list[str] = []
         reasoning_parts: list[str] = []
         pt = 0
         ct = 0
         model_name = state.get("model") or self._client.model
+        cancelled = False
 
-        async for event in self._client.stream_chat(
-            summary_messages,
-            tools=None,
-            temperature=self._temperature,
-            max_tokens=self._max_tokens,
-            supports_tools=False,
-            supports_stream=self._supports_stream,
-        ):
-            if self._cancel.is_set():
-                return {
-                    "content": state.get("content", "") + "".join(content_parts),
-                    "reasoning": state.get("reasoning", "") + "".join(reasoning_parts),
-                    "prompt_tokens": state.get("prompt_tokens", 0) + pt,
-                    "completion_tokens": state.get("completion_tokens", 0) + ct,
-                    "model": model_name,
-                    "cancelled": True,
-                }
-            if event.model:
-                model_name = event.model
-            if event.type == "reasoning" and event.text:
-                reasoning_parts.append(event.text)
-                await self._send({"type": "reasoning", "text": event.text})
-            elif event.type == "delta" and event.text:
-                content_parts.append(event.text)
-                await self._send({"type": "delta", "text": event.text})
-            elif event.type in {"usage", "done"}:
-                if event.prompt_tokens:
-                    pt = event.prompt_tokens
-                if event.completion_tokens:
-                    ct = event.completion_tokens
+        try:
+            async for event in self._client.stream_chat(
+                summary_messages,
+                tools=None,
+                temperature=self._temperature,
+                max_tokens=self._max_tokens,
+                supports_tools=False,
+                supports_stream=self._supports_stream,
+            ):
+                if self._cancel.is_set():
+                    cancelled = True
+                    break
+                if event.model:
+                    model_name = event.model
+                if event.type == "reasoning" and event.text:
+                    reasoning_parts.append(event.text)
+                    await self._send({"type": "reasoning", "text": event.text})
+                elif event.type == "delta" and event.text:
+                    content_parts.append(event.text)
+                    await self._send({"type": "delta", "text": event.text})
+                elif event.type in {"usage", "done"}:
+                    if event.prompt_tokens:
+                        pt = event.prompt_tokens
+                    if event.completion_tokens:
+                        ct = event.completion_tokens
+        except Exception as exc:
+            await self._audit_model_call(
+                messages=summary_messages,
+                model_name=model_name,
+                response_text="".join(content_parts),
+                prompt_tokens=pt,
+                completion_tokens=ct,
+                latency_ms=int((time.perf_counter() - started) * 1000),
+                status="error",
+                error=str(exc),
+            )
+            raise
+
+        await self._audit_model_call(
+            messages=summary_messages,
+            model_name=model_name,
+            response_text="".join(content_parts),
+            prompt_tokens=pt,
+            completion_tokens=ct,
+            latency_ms=int((time.perf_counter() - started) * 1000),
+            status="cancelled" if cancelled else "ok",
+        )
+        if cancelled:
+            return {
+                "content": state.get("content", "") + "".join(content_parts),
+                "reasoning": state.get("reasoning", "") + "".join(reasoning_parts),
+                "prompt_tokens": state.get("prompt_tokens", 0) + pt,
+                "completion_tokens": state.get("completion_tokens", 0) + ct,
+                "model": model_name,
+                "cancelled": True,
+            }
 
         summary_text = "".join(content_parts).strip()
         if not summary_text:
@@ -474,8 +604,10 @@ class ReadonlyChatGraph:
         messages: Sequence[Mapping[str, Any]],
         *,
         thread_id: str | None = None,
+        execution_id: str | None = None,
     ) -> dict[str, Any]:
         """运行一次只读对话轮次并返回聚合结果。"""
+        self._execution_id = str(execution_id or thread_id or "")
         initial: ChatGraphState = {
             "messages": [dict(m) for m in messages],
             "pending_tool_calls": [],

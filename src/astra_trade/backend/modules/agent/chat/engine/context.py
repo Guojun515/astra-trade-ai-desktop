@@ -41,7 +41,9 @@ def build_param_glossary(specs: Sequence[Mapping[str, Any]]) -> str:
                 grouped[label].append(f"{title}（{field}）")
                 break
     lines = [
-        "输出参数或配置项时，请统一使用「UI显示名（代码字段）」格式，便于用户直接对照界面查找与修改："
+        "以下是配置项/参数与代码字段对照（仅用于需要精确核对或修改配置时）："
+        "日常回答使用自然中文，不要逐项重复中英文名称；仅在用户询问、核对或修改具体配置项时，"
+        "在该项首次出现处附一次「中文名（代码字段）」。"
     ]
     for _, label in _GLOSSARY_GROUPS:
         entries = grouped.get(label) or []
@@ -49,7 +51,7 @@ def build_param_glossary(specs: Sequence[Mapping[str, Any]]) -> str:
             lines.append(f"- {label}：" + "、".join(entries) + "。")
     if len(lines) == 1:
         return ""
-    lines.append("表外字段若能明确含义，也按「中文名（字段名）」格式输出。")
+    lines.append("表外字段若能明确含义，需要时也按「中文名（字段名）」格式标注一次。")
     return "\n".join(lines)
 
 

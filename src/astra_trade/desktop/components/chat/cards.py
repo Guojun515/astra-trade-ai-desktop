@@ -25,6 +25,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from astra_trade.desktop.components.chat.markdown_renderer import render_markdown_html
+from astra_trade.desktop.styles.theme_manager import current_theme_tokens
+from astra_trade.desktop.styles.tokens import ThemeTokens
+
 
 class FlowLayout(QLayout):
     """轻量自适应换行布局，避免多枚附件/标签横向溢出产生滚动条。"""
@@ -382,10 +386,23 @@ def extract_market_report_data(
 
     price = _find_value(r"(?:当前价格|现价|最新价|价格)[：:\s]*(\$?\d[\d,]*(?:\.\d+)?)")
     chg = _find_value(r"([+-]\d+(?:\.\d+)?%)")
-    atr = _find_value(r"ATR[^0-9]{0,8}(\$?\d[\d,]*(?:\.\d+)?)")
+    atr = _find_value(
+        r"(?:1H|4H|1D)?\s*ATR(?!\s*(?:周期|倍数|period|timeframe|multiplier))"
+        r"[^0-9\n]{0,10}(\$?\d[\d,]*(?:\.\d+)?)"
+    )
     funding = _find_value(r"资金费率[：:\s]*([+-]?\d+(?:\.\d+)?%)")
     support = _find_value(r"支撑[位]?[：:\s]*(\$?\d[\d,]*(?:\.\d+)?)")
     resist = _find_value(r"阻力[位]?[：:\s]*(\$?\d[\d,]*(?:\.\d+)?)")
+    # 只有真正解析到至少两个市场数值（且包含价格/支撑阻力/资金费率之一）才转研判卡；
+    # 否则类似“账户/风控配置快照”提到 ATR、止损等词也会被误包装成全是 “—” 的报告卡。
+    has_market_value = any(
+        value != "—" for value in (price, funding, support, resist)
+    )
+    concrete_value_hits = sum(
+        value != "—" for value in (price, chg, atr, funding, support, resist)
+    )
+    if concrete_value_hits < 2 or not has_market_value:
+        return None
     sr_text = f"{support} / {resist}" if (support != "—" or resist != "—") else "—"
 
     metrics = [
@@ -454,16 +471,24 @@ class MarketReportCard(QFrame):
 
     action_requested = Signal(str, dict)
 
-    def __init__(self, data: dict[str, Any], parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        data: dict[str, Any],
+        parent: QWidget | None = None,
+        *,
+        tokens: ThemeTokens | None = None,
+    ) -> None:
         """创建研判报告卡片。"""
         super().__init__(parent)
         self._data = dict(data)
+        self._tokens = tokens
+        self._section_labels: list[tuple[QLabel, str]] = []
         self.setObjectName("ChatReportCard")
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
 
         root = QVBoxLayout(self)
         root.setContentsMargins(18, 16, 18, 14)
-        root.setSpacing(14)
+        root.setSpacing(12)
 
         # 头部：标题 + 更新时间 + 情绪徽章
         header = QHBoxLayout()
@@ -511,24 +536,32 @@ class MarketReportCard(QFrame):
             self.metric_grid = _ResponsiveMetricGrid(metric_widgets, self)
             root.addWidget(self.metric_grid)
 
-        # 分点研判正文
+        # 分点研判正文（统一走 Markdown 富文本排版，避免 Qt MarkdownText 行距过密）
         sections = list(data.get("sections") or [])
         for sec in sections:
             sec_box = QFrame(self)
             sec_box.setObjectName("ReportSectionBox")
             sb_layout = QVBoxLayout(sec_box)
-            sb_layout.setContentsMargins(12, 8, 12, 8)
+            sb_layout.setContentsMargins(0, 2, 0, 0)
             sb_layout.setSpacing(4)
             icon = str(sec.get("icon") or "•")
             stitle = str(sec.get("title") or "")
-            h_lbl = QLabel(f"{icon}  {stitle}", sec_box)
+            h_lbl = QLabel(f"{icon}  {stitle}" if icon else stitle, sec_box)
             h_lbl.setObjectName("ReportSectionTitle")
             b_lbl = QLabel(sec_box)
             b_lbl.setObjectName("ChatBody")
             b_lbl.setWordWrap(True)
-            b_lbl.setTextFormat(Qt.TextFormat.MarkdownText)
-            b_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            b_lbl.setText(str(sec.get("body") or ""))
+            b_lbl.setMinimumWidth(0)
+            b_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+            b_lbl.setTextFormat(Qt.TextFormat.RichText)
+            b_lbl.setTextInteractionFlags(
+                Qt.TextInteractionFlag.TextSelectableByMouse
+                | Qt.TextInteractionFlag.LinksAccessibleByMouse
+            )
+            b_lbl.setOpenExternalLinks(True)
+            body_text = str(sec.get("body") or "")
+            b_lbl.setText(render_markdown_html(body_text, self._resolve_tokens()))
+            self._section_labels.append((b_lbl, body_text))
             sb_layout.addWidget(h_lbl)
             sb_layout.addWidget(b_lbl)
             root.addWidget(sec_box)
@@ -553,6 +586,17 @@ class MarketReportCard(QFrame):
             footer.addWidget(btn)
         footer.addStretch(1)
         root.addLayout(footer)
+
+    def _resolve_tokens(self) -> ThemeTokens:
+        """返回当前渲染使用的主题令牌。"""
+        return self._tokens if self._tokens is not None else current_theme_tokens()
+
+    def apply_theme(self, tokens: ThemeTokens) -> None:
+        """主题切换后按新令牌重渲染各章节 Markdown 正文。"""
+        self._tokens = tokens
+        for label, body_text in self._section_labels:
+            if body_text:
+                label.setText(render_markdown_html(body_text, tokens))
 
 
 class TableCard(QFrame):

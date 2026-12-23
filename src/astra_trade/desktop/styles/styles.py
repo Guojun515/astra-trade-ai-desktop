@@ -1373,9 +1373,9 @@ QPushButton#HeaderActionBtn[tone="danger"]:hover {{
     border-color: {tokens.danger};
 }}
 QFrame#ChatUserBubble {{
-    background-color: {tokens.accent_soft};
-    border: 1px solid {_overlay_rgba(tokens.accent, 0.25)};
-    border-radius: 12px;
+    background-color: {tokens.surface_alt};
+    border: 1px solid {tokens.border};
+    border-radius: 18px;
 }}
 QFrame#ChatAssistantBubble {{
     background: transparent;
@@ -1405,12 +1405,12 @@ QLabel#ChatModelBadge {{
 }}
 QLabel#ChatUserBody {{
     color: {tokens.text};
-    font-size: 13px;
+    font-size: 14px;
     background: transparent;
 }}
 QLabel#ChatBody {{
     color: {tokens.text};
-    font-size: 13px;
+    font-size: 14px;
     font-family: "Microsoft YaHei UI", "PingFang SC", "Segoe UI", sans-serif;
     background: transparent;
 }}
@@ -1573,13 +1573,13 @@ QLabel#ReportMetricSub {{
     background: transparent;
 }}
 QFrame#ReportSectionBox {{
-    background-color: {tokens.elevated};
-    border: 1px solid {tokens.row_line};
-    border-radius: 8px;
+    background-color: transparent;
+    border: none;
+    border-radius: 0px;
 }}
 QLabel#ReportSectionTitle {{
     color: {tokens.text};
-    font-size: 13px;
+    font-size: 14px;
     font-weight: 600;
     background: transparent;
 }}

@@ -135,6 +135,21 @@ def test_chat_rest_and_ws_flow(tmp_path: Path, monkeypatch: Any) -> None:
             assert len(detail.json()["messages"]) == 2
             assert len(detail.json()["attachments"]) == 1
 
+            # 对话模型调用必须写入 agent_model_call，供「模型日志与审计」与 Token 统计使用
+            from astra_trade.backend.modules.agent.repository import AgentRepository
+
+            calls = asyncio.run(AgentRepository(factory).list_model_calls(limit=10))
+            assert len(calls) == 1
+            call = calls[0]
+            assert call["task"] == "chat"
+            assert call["status"] == "ok"
+            assert call["model_id"] == model_id
+            assert call["model"] == "mock-stream"
+            assert call["prompt_tokens"] == 11
+            assert call["completion_tokens"] == 9
+            assert "只读助手" in call["response"]
+            assert call["request"]["messages"]
+
             assert (
                 client.delete(f"/api/chat/sessions/{session_id}", headers=headers).status_code
                 == 200

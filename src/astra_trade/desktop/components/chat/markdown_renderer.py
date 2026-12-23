@@ -23,12 +23,13 @@ _BODY_FONT = "'Microsoft YaHei UI', 'PingFang SC', 'Segoe UI', sans-serif"
 
 _HEADING_STYLE: dict[str, tuple[int, int, int, bool]] = {
     # tag: (font_size_px, margin_top_px, margin_bottom_px, with_divider)
-    "h1": (16, 14, 6, True),
-    "h2": (15, 13, 6, True),
-    "h3": (13, 11, 4, False),
-    "h4": (13, 9, 3, False),
-    "h5": (12, 8, 3, False),
-    "h6": (12, 8, 3, False),
+    # 仿 ChatGPT 的轻盈标题层级：字号克制、段前留白适中，不再给每个标题加分割线。
+    "h1": (18, 14, 8, False),
+    "h2": (16, 14, 6, False),
+    "h3": (15, 11, 5, False),
+    "h4": (14, 10, 4, False),
+    "h5": (13, 8, 3, False),
+    "h6": (13, 8, 3, False),
 }
 
 
@@ -102,10 +103,11 @@ def _render_inline(children: list[Token] | None, pal: dict[str, str]) -> str:
                 f'<span style="background-color:{pal["code_bg"]};'
                 f"color:{pal['code_fg']};"
                 f"font-family:{_CODE_FONT};"
-                f'font-size:12px;">&nbsp;{escaped}&nbsp;</span>'
+                f'font-size:12.5px;">&nbsp;{escaped}&nbsp;</span>'
             )
         elif ttype == "strong_open":
-            out.append(f'<b style="color:{pal["heading"]};font-weight:600;">')
+            # 加粗保持与正文同色，仅略增字重，避免整段报告式文本变成“满屏黑体”。
+            out.append(f'<b style="color:{pal["text"]};font-weight:600;">')
         elif ttype == "strong_close":
             out.append("</b>")
         elif ttype == "em_open":
@@ -151,7 +153,7 @@ def _render_code_block(code: str, lang: str, pal: dict[str, str]) -> str:
         f'border:1px solid {pal["border"]};border-collapse:collapse;">'
         f"{header}"
         f'<tr><td style="background-color:{pal["pre_bg"]};'
-        f"color:{pal['pre_fg']};font-family:{_CODE_FONT};font-size:12px;"
+        f"color:{pal['pre_fg']};font-family:{_CODE_FONT};font-size:12.5px;"
         f'line-height:150%;padding:10px 14px;">{escaped}</td></tr>'
         f"</table>"
     )
@@ -207,7 +209,7 @@ def _render_table(tokens: list[Token], start: int, pal: dict[str, str]) -> tuple
                 f'<{cell_tag} align="{cell_align}" '
                 f'style="background-color:{bg};color:{fg};font-weight:{weight};'
                 f"border:1px solid {pal['border']};"
-                f'padding:6px 11px;font-size:12.5px;line-height:145%;">'
+                f'padding:7px 10px;font-size:13px;line-height:150%;">'
                 f"{inner}</{cell_tag}>"
             )
         i += 1
@@ -240,11 +242,11 @@ def _render_blockquote(tokens: list[Token], start: int, pal: dict[str, str]) -> 
     inner_html = _render_blocks(inner_tokens, pal, compact=True)
     block_html = (
         f'<table width="100%" cellspacing="0" cellpadding="0" '
-        f'style="margin-top:6px;margin-bottom:10px;border-collapse:collapse;">'
+        f'style="margin-top:8px;margin-bottom:10px;border-collapse:collapse;">'
         f'<tr><td width="3" style="background-color:{pal["accent"]};"></td>'
         f'<td style="background-color:{pal["quote_bg"]};'
-        f"color:{pal['muted']};padding:9px 14px;font-size:12.5px;"
-        f'line-height:155%;">{inner_html}</td></tr>'
+        f"color:{pal['muted']};padding:9px 13px;font-size:13.5px;"
+        f'line-height:160%;">{inner_html}</td></tr>'
         f"</table>"
     )
     return block_html, i
@@ -278,11 +280,11 @@ def _render_blocks(tokens: list[Token], pal: dict[str, str], *, compact: bool = 
                 i += 2  # skip inline + heading_close
             else:
                 i += 1
-            actual_mb = 4 if divider else mb
+            actual_mb = 5 if divider else mb
             parts.append(
                 f'<p style="margin-top:{mt}px;margin-bottom:{actual_mb}px;'
-                f"font-size:{size_px}px;font-weight:700;"
-                f'color:{pal["heading"]};line-height:140%;">{inline_html}</p>'
+                f"font-size:{size_px}px;font-weight:600;"
+                f'color:{pal["heading"]};line-height:145%;">{inline_html}</p>'
             )
             if divider:
                 parts.append(_render_divider(pal, mt=0, mb=6))
@@ -298,12 +300,12 @@ def _render_blocks(tokens: list[Token], pal: dict[str, str], *, compact: bool = 
             else:
                 parts.append(
                     f'<p style="margin-top:0px;margin-bottom:8px;'
-                    f'line-height:160%;color:{pal["text"]};">{inline_html}</p>'
+                    f'line-height:158%;color:{pal["text"]};">{inline_html}</p>'
                 )
         elif ttype in {"bullet_list_open", "ordered_list_open"}:
             list_tag = "ul" if ttype == "bullet_list_open" else "ol"
-            mt = 4 if list_depth > 0 else 2
-            mb = 4 if list_depth > 0 else 8
+            mt = 3
+            mb = 3 if list_depth > 0 else 8
             parts.append(
                 f'<{list_tag} style="margin-top:{mt}px;margin-bottom:{mb}px;'
                 f'margin-left:0px;-qt-list-indent:1;">'
@@ -316,8 +318,8 @@ def _render_blocks(tokens: list[Token], pal: dict[str, str], *, compact: bool = 
         elif ttype == "list_item_open":
             list_item_depth += 1
             parts.append(
-                f'<li style="margin-top:2px;margin-bottom:4px;'
-                f'line-height:160%;color:{pal["text"]};">'
+                f'<li style="margin-top:2px;margin-bottom:3px;'
+                f'line-height:158%;color:{pal["text"]};">'
             )
         elif ttype == "list_item_close":
             list_item_depth = max(0, list_item_depth - 1)
@@ -349,13 +351,13 @@ def render_markdown_html(text: str, tokens: ThemeTokens | None = None) -> str:
     if _MD_INSTANCE is None:
         safe = html.escape(text).replace("\n", "<br/>")
         return (
-            f'<div style="font-family:{_BODY_FONT};font-size:13px;'
+            f'<div style="font-family:{_BODY_FONT};font-size:14px;'
             f'line-height:160%;color:{pal["text"]};">{safe}</div>'
         )
     md_tokens: list[Token] = _MD_INSTANCE.parse(text)
     body = _render_blocks(md_tokens, pal)
     return (
-        f'<div style="font-family:{_BODY_FONT};font-size:13px;'
+        f'<div style="font-family:{_BODY_FONT};font-size:14px;'
         f'line-height:160%;color:{pal["text"]};">{body}</div>'
     )
 

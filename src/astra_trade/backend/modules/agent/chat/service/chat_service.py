@@ -440,11 +440,16 @@ class ChatRuntime:
 
     # ---------- 用户长期记忆（偏好/输出格式/交易习惯） ----------
 
+    _LEGACY_DEFAULT_FIELD_FORMAT = "系统字段输出格式：标题（字段）"
+    _DEFAULT_FIELD_FORMAT_MEMORY = (
+        "输出风格：以自然、简洁的中文叙述为主，避免把中英文代码字段名重复堆在同一句里；"
+        "仅在用户核对或修改具体配置项时，在对应项首次出现处标注一次「中文名（字段名）」。"
+    )
     _DEFAULT_MEMORIES: tuple[dict[str, Any], ...] = (
         {
             "memory_id": "mem_default_field_format",
             "category": "output_format",
-            "content": "系统字段输出格式：标题（字段）",
+            "content": _DEFAULT_FIELD_FORMAT_MEMORY,
             "scope": "global",
             "account_id": 0,
             "enabled": True,
@@ -479,6 +484,22 @@ class ChatRuntime:
             return
         if isinstance(data, list):
             self._memories = [dict(item) for item in data if isinstance(item, Mapping)]
+            # 旧版默认记忆强制每个字段都写「标题（字段）」，导致正文中英文重复；仅迁移默认词条本身。
+            migrated = False
+            now_ms = utc_now_ms()
+            for item in self._memories:
+                if (
+                    str(item.get("memory_id") or "") == "mem_default_field_format"
+                    and str(item.get("content") or "").strip() == self._LEGACY_DEFAULT_FIELD_FORMAT
+                ):
+                    item["content"] = self._DEFAULT_FIELD_FORMAT_MEMORY
+                    item["updated_at_ms"] = now_ms
+                    migrated = True
+            if migrated:
+                try:
+                    await self._persist_chat_memories()
+                except Exception as exc:
+                    logger.warning("chat.memories_migrate_failed", error=str(exc))
 
     async def _persist_chat_memories(self) -> None:
         await self._sys_config.set(
@@ -1461,6 +1482,20 @@ class ChatRuntime:
             async def _on_event(ev: dict[str, Any]) -> None:
                 await self._emit(session_id, run_id, ev)
 
+            agent_repo = AgentRepository(self._session_factory)
+            exchange_id = int(sess.exchange_id or 0)
+            account_id = int(sess.account_id or 0)
+            account_label = str(sess.account_label or "")
+
+            async def _on_model_call(payload: dict[str, Any]) -> None:
+                """持久化对话模型调用，供模型日志与 Token 统计统一展示。"""
+                await agent_repo.add_model_call(
+                    **payload,
+                    exchange_id=exchange_id,
+                    account_id=account_id,
+                    account_label=account_label,
+                )
+
             tool_cap = self.limits.max_tool_calls_per_turn
             graph = ReadonlyChatGraph(
                 client=client,
@@ -1475,8 +1510,14 @@ class ChatRuntime:
                 checkpointer=self._checkpointer,
                 emit=_on_event,
                 cancel_event=cancel_event,
+                model_id=model_cfg.model_id,
+                on_model_call=_on_model_call,
             )
-            result = await graph.run(llm_messages, thread_id=f"{session_id}:{run_id}")
+            result = await graph.run(
+                llm_messages,
+                thread_id=f"{session_id}:{run_id}",
+                execution_id=run_id,
+            )
             status = "cancelled" if result["cancelled"] else "done"
             saved = await self._repo.append_message(
                 session_id=session_id,

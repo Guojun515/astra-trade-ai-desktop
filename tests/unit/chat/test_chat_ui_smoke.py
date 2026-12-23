@@ -258,12 +258,33 @@ def test_chat_view_streaming_cards_and_theme_switch() -> None:
     assert report_data["symbol"] == "BTC/USDT"
     assert len(report_data["metrics"]) == 5
     report_card = MarketReportCard(report_data)
+    section_labels = [
+        lbl
+        for lbl in report_card.findChildren(QLabel)
+        if lbl.objectName() == "ChatBody"
+    ]
+    assert section_labels
+    assert all(lbl.textFormat() == Qt.TextFormat.RichText for lbl in section_labels)
+    assert "line-height:160%" in section_labels[0].text()
     assert report_card.metric_grid._cols_for_width(860) == 5
     assert report_card.metric_grid._cols_for_width(560) == 3
     assert report_card.metric_grid._cols_for_width(360) == 2
     fired: list[str] = []
     report_card.action_requested.connect(lambda k, _d: fired.append(k))
     report_card.deleteLater()
+
+    # 账户/风控配置快照即便提到 ATR、止损、止盈，也不能误判成行情研判报告卡
+    snapshot_md = (
+        "环境已就绪，以下是当前快照：\n"
+        "账户\n- 关联账户：测试账户（模拟盘）\n- 权益（equity）：500.00 USDT\n"
+        "持仓与策略\n- 当前持仓：无\n\n"
+        "**风控配置（risk）**\n"
+        "- 最大杠杆：10x；单品种最大名义仓位 1000 USDT\n"
+        "- ATR 周期（atr_timeframe）：1h；ATR 周期（atr_period）：14；ATR 倍数（atr_multiplier）：2.0\n"
+        "- 强制止损开关：开启；允许交易开关：开\n"
+        "- 止盈模式：AGENT；固定止盈距离：未设\n"
+    )
+    assert extract_market_report_data(snapshot_md) is None
 
     card = ActionCard(
         {
