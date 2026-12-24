@@ -83,6 +83,10 @@ class TradingEngine:
         """按本地订单 ID 读取最新订单快照。"""
         return await self._repository.get_order(local_order_id)
 
+    async def persist_order_fills(self, order: OrderSnapshot) -> int:
+        """从适配器拉取某笔订单的成交明细并幂等落库。"""
+        return await self._orders.persist_fills(order)
+
     async def refresh_account(
         self,
         *,
@@ -313,6 +317,9 @@ class TradingEngine:
         if order.is_uncertain:
             await self.pause(f"订单状态不明确: {order.local_order_id}")
             return
+        if order.status in {OrderStatus.FILLED, OrderStatus.PARTIALLY_FILLED}:
+            # 成交后立即落库 trade_fill，保证紧接着写入的 position_closed 能读取真实手续费与盈亏。
+            await self._orders.persist_fills(order)
         if order.status in {
             OrderStatus.FILLED,
             OrderStatus.PARTIALLY_FILLED,

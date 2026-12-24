@@ -212,3 +212,100 @@ def test_attribution_exit_cause_and_fallback_excursion_fields() -> None:
     assert fields["mae_r"] == "0.4000"
     empty = build_excursion_fields(None)
     assert empty["mfe_r"] is None and empty["mae_r"] is None
+
+
+@pytest.mark.asyncio
+async def test_stop_loss_close_persists_fills_before_position_closed(
+    session_factory: Any,
+) -> None:
+    """市价止损平仓返回前必须先落库 trade_fill，position_closed 不得出现 null 费用/盈亏。"""
+    from astra_trade.backend.modules.exchange.adapters.simulated.trading import (
+        SimulatedTradingAdapter,
+    )
+    from astra_trade.backend.modules.market.common.in_memory import InMemoryMarketData
+    from astra_trade.backend.modules.trading.engine.engine import TradingEngine
+    from astra_trade.backend.modules.trading.repository.trading_repository import TradingRepository
+    from astra_trade.backend.modules.trading.service.account_service import AccountManager
+    from astra_trade.backend.modules.trading.service.order_service import OrderManager
+    from astra_trade.backend.modules.trading.service.position_service import PositionManager
+    from astra_trade.common.domain.trading import OrderRequest, OrderType
+    from astra_trade.common.utils.money import clean_decimal
+
+    market = InMemoryMarketData(prices={"BTC-USDT": Decimal("100")})
+    adapter = SimulatedTradingAdapter(market, account_id=1, exchange_id=1)
+    repo = TradingRepository(session_factory, exchange_id=1, account_id=1)
+    engine = TradingEngine(
+        repo,
+        OrderManager(repo, adapter),
+        PositionManager(repo, adapter),
+        AccountManager(repo, adapter),
+    )
+
+    # 先开多单建立持仓。
+    await engine.open_position(
+        OrderRequest(
+            symbol="BTC-USDT",
+            side=OrderSide.BUY,
+            volume=Decimal("2"),
+            order_type=OrderType.MARKET,
+            position_side=PositionSide.LONG,
+            strategy_id="str_reg_1",
+            idempotency_key="open_str_reg_1",
+        )
+    )
+
+    # 行情跌破止损价，未经过 AccountRuntime._sync_fills 直接触发止损监控。
+    market.prices["BTC-USDT"] = Decimal("94")
+    prot = _make_protection(strategy_id="str_reg_1", side="long", entry="100", sl="95", tp="110")
+    events: list[dict[str, Any]] = []
+
+    class _FakeRisk:
+        async def active_protections(self) -> list[StopProtection]:
+            return [prot]
+
+        async def mark_protection(self, pid: str, status: Any, *, reason: str = "") -> None:
+            return None
+
+    class _FakePrices:
+        async def price(self, _symbol: str) -> Decimal:
+            return Decimal("94")
+
+    class _FakeStrategyRepo:
+        async def append_execution(
+            self,
+            strategy_id: str,
+            event_type: StrategyEventType,
+            *,
+            status: str,
+            message: str = "",
+            payload: dict[str, Any] | None = None,
+        ) -> None:
+            events.append({"event_type": event_type, "payload": payload or {}})
+
+        async def update_status(self, strategy_id: str, status: StrategyStatus) -> None:
+            return None
+
+    monitor = StopLossMonitor(
+        engine,
+        _FakeRisk(),  # type: ignore[arg-type]
+        _FakePrices(),
+        strategy_repository=_FakeStrategyRepo(),  # type: ignore[arg-type]
+        fill_lookup=repo.list_fills,
+    )
+    triggered = await monitor.check_once()
+    assert triggered == ["prot_1"]
+    assert len(events) == 1
+    pl = events[0]["payload"]
+    assert events[0]["event_type"] is StrategyEventType.POSITION_CLOSED
+    assert pl["fee"] is not None
+    assert pl["realized_pnl"] is not None
+    assert pl["realized_pnl_net"] is not None
+    fills = await repo.list_fills(pl["local_order_id"])
+    assert len(fills) == 1
+    expected_fee = clean_decimal(fills[0].fee)
+    expected_pnl = clean_decimal(fills[0].realized_pnl)
+    assert pl["fee"] == str(expected_fee)
+    assert pl["realized_pnl"] == str(expected_pnl)
+    assert pl["realized_pnl_net"] == str(clean_decimal(expected_pnl - expected_fee))
+    assert pl["slippage_abs"] == "1"
+    assert pl["slippage_pct"] == "0.010526"

@@ -341,7 +341,9 @@ class AccountRuntime:
             if local_order is None or local_order.status.is_terminal:
                 continue
             try:
-                await self.trading.apply_exchange_order(local_order.local_order_id, exchange_order)
+                updated = await self.trading.apply_exchange_order(
+                    local_order.local_order_id, exchange_order
+                )
             except Exception:
                 logger.exception(
                     "account.fill_apply_failed",
@@ -351,38 +353,12 @@ class AccountRuntime:
                 continue
             # 本系统下的单一旦成交，当轮就把成交明细写入本地库。
             if exchange_order.status in {OrderStatus.FILLED, OrderStatus.PARTIALLY_FILLED}:
-                await self._persist_order_fills(local_order)
+                await self._persist_order_fills(updated)
         await self._sync_order_fills()
 
     async def _persist_order_fills(self, order: Any) -> None:
         """从适配器拉取某笔订单的成交明细并幂等写入本地库。"""
-        loader = getattr(self.adapter, "get_fills", None)
-        if loader is None or not order.exchange_order_id:
-            return
-        # 已有成交就跳过：避免订单级回退与逐笔明细切换时重复计数。
-        if await self.trading_repository.list_fills(order.local_order_id):
-            return
-        try:
-            fills = await loader(symbol=order.symbol, order_id=order.exchange_order_id)
-        except Exception as exc:
-            logger.warning(
-                "account.fill_sync_failed",
-                account=self.key,
-                local_order_id=order.local_order_id,
-                error=str(exc),
-            )
-            return
-        for fill in fills:
-            try:
-                await self.trading_repository.add_fill(
-                    local_order_id=order.local_order_id, order=order, fill=fill
-                )
-            except Exception:
-                logger.exception(
-                    "account.fill_persist_failed",
-                    account=self.key,
-                    local_order_id=order.local_order_id,
-                )
+        await self.trading.persist_order_fills(order)
 
     async def _sync_order_fills(self) -> None:
         """把已成交订单的成交明细补录到 ``trade_fill``。

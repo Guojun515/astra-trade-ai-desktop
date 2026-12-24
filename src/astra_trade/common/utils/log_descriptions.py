@@ -11,9 +11,7 @@ from typing import Any
 EVENT_DESCRIPTIONS: dict[str, str] = {
     # 账户运行时：对账、成交同步、网格恢复与周期检查
     "account.fill_apply_failed": "将交易所订单状态同步到本地失败，本轮跳过该笔更新",
-    "account.fill_persist_failed": "本地订单成交记录落库失败，需检查数据库写入异常",
     "account.fill_poll_failed": "查询账户最近成交记录失败，本轮成交同步跳过",
-    "account.fill_sync_failed": "同步本地订单的成交明细与手续费失败",
     "account.fill_sync_query_failed": "查询待同步成交的本地订单失败",
     "account.grid_fill_failed": "处理网格策略成交回报并更新网格状态失败",
     "account.grid_restore_error": "恢复网格运行状态时发生异常，该策略暂未恢复交易",
@@ -172,6 +170,8 @@ EVENT_DESCRIPTIONS: dict[str, str] = {
     "manual_close.load_positions_failed": "手动平仓前加载账户持仓列表失败",
     # 订单提交、撤单与对账恢复
     "order.cancel_rejected": "撤销订单请求被交易所拒绝或撤单失败",
+    "order.fill_persist_failed": "本地订单成交记录落库失败，需检查数据库写入异常",
+    "order.fill_sync_failed": "同步本地订单的成交明细与手续费失败",
     "order.idempotent_hit": "命中订单幂等记录，复用已有本地订单而未重复提交",
     "order.read_leverage_failed": "读取交易对当前杠杆倍数失败",
     "order.reconcile_missing_price": "对账恢复远端限价单时缺少有效价格，跳过导入该订单",

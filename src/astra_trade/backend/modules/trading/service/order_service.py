@@ -339,6 +339,37 @@ class OrderManager:
         )
         return True
 
+    async def persist_fills(self, order: OrderSnapshot) -> int:
+        """从适配器拉取订单成交明细并幂等落库，返回本次新增笔数。"""
+        loader = getattr(self._adapter, "get_fills", None)
+        if loader is None or not order.exchange_order_id:
+            return 0
+        # 已有成交就跳过：避免订单级回退与逐笔明细切换时重复计数。
+        if await self._repository.list_fills(order.local_order_id):
+            return 0
+        try:
+            fills = await loader(symbol=order.symbol, order_id=order.exchange_order_id)
+        except Exception as exc:
+            logger.warning(
+                "order.fill_sync_failed",
+                local_order_id=order.local_order_id,
+                error=str(exc),
+            )
+            return 0
+        inserted = 0
+        for fill in fills:
+            try:
+                if await self._repository.add_fill(
+                    local_order_id=order.local_order_id, order=order, fill=fill
+                ):
+                    inserted += 1
+            except Exception:
+                logger.exception(
+                    "order.fill_persist_failed",
+                    local_order_id=order.local_order_id,
+                )
+        return inserted
+
     async def sync_order(self, local_order_id: str) -> OrderSnapshot:
         """从交易所同步单个订单。"""
         order = await self._require(local_order_id)
