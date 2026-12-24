@@ -16,11 +16,118 @@ from __future__ import annotations
 import logging
 import sys
 from logging.handlers import RotatingFileHandler
+from urllib.parse import parse_qs, urlsplit
 
 import structlog
 import structlog.typing
 
 from astra_trade.common.config.settings import Settings, get_settings
+
+_METHOD_NAMES = {
+    "GET": "查询",
+    "POST": "提交",
+    "PUT": "更新",
+    "PATCH": "部分更新",
+    "DELETE": "删除",
+}
+
+# 精确到 (HTTP 方法, 路径) 的业务描述；未列出的接口回退到通用方法描述。
+_ENDPOINT_DESCRIPTIONS = {
+    ("GET", "/api/status"): "查询后台运行状态",
+    ("GET", "/api/health"): "检查后台健康状态",
+    ("GET", "/api/exchange/status"): "查询交易所连接状态",
+    ("GET", "/api/accounts/selectable"): "查询可切换的交易账户",
+    ("GET", "/api/risk/config"): "查询账户风控配置",
+    ("PUT", "/api/risk/config"): "更新账户风控配置",
+    ("GET", "/api/intel/news"): "查询市场新闻列表",
+    ("GET", "/api/intel/snapshot"): "查询币种舆情快照",
+    ("GET", "/api/intel/history"): "查询历史舆情数据",
+    ("GET", "/api/market/derivatives"): "查询衍生品情绪与指标",
+    ("GET", "/api/market/tickers"): "查询市场行情列表",
+    ("GET", "/api/dashboard"): "查询仪表盘概览数据",
+    ("GET", "/api/positions"): "查询持仓列表",
+    ("POST", "/api/positions/close"): "提交平仓请求",
+    ("GET", "/api/orders"): "查询订单列表",
+    ("GET", "/api/strategies"): "查询策略列表",
+    ("GET", "/api/agent/status"): "查询智能体运行状态",
+    ("GET", "/api/agent/signals"): "查询交易信号",
+    ("POST", "/api/agent/run"): "触发智能体运行",
+    ("POST", "/api/risk/kill-switch"): "操作风控一键停止开关",
+}
+
+_PARAM_NAMES = {
+    "account_id": "账户 ID",
+    "symbol": "交易对",
+    "symbols": "币种",
+    "metric": "指标",
+    "limit": "条数上限",
+    "since_hours": "统计时长(小时)",
+    "min_importance": "最低重要度",
+}
+
+_METRIC_NAMES = {
+    "funding_rate": "资金费率",
+}
+
+
+def _access_result_description(status_code: int) -> str:
+    """把 HTTP 状态码转换为自然语言结果。"""
+    if 200 <= status_code < 300:
+        result = "请求成功"
+    elif 300 <= status_code < 400:
+        result = "请求已重定向"
+    elif 400 <= status_code < 500:
+        result = "请求被拒绝或参数有误"
+    elif status_code >= 500:
+        result = "服务端处理失败"
+    else:
+        result = "收到响应"
+    return f"{result}（HTTP {status_code}）"
+
+
+def describe_access_log(args: object) -> str | None:
+    """为 Uvicorn 访问日志参数生成中文说明；非标准参数返回 None。"""
+    if not isinstance(args, tuple) or len(args) != 5:
+        return None
+    client_addr, method_raw, full_path_raw, _http_version, status_raw = args
+    try:
+        status_code = int(str(status_raw))
+    except ValueError:
+        return None
+
+    method = str(method_raw).upper()
+    full_path = str(full_path_raw)
+    path = urlsplit(full_path).path
+    action = _ENDPOINT_DESCRIPTIONS.get((method, path))
+    if action is None:
+        method_name = _METHOD_NAMES.get(method, method)
+        action = f"{method_name}接口 {path}"
+
+    details: list[str] = []
+    query = parse_qs(urlsplit(full_path).query)
+    for key, label in _PARAM_NAMES.items():
+        values = query.get(key)
+        if values:
+            value = values[0]
+            if key == "metric":
+                value = _METRIC_NAMES.get(value, value)
+            details.append(f"{label}={value}")
+
+    source = "本机客户端" if str(client_addr).startswith("127.0.0.1:") else f"客户端 {client_addr}"
+    param_text = f"，参数：{'、'.join(details)}" if details else ""
+    return f"{source}发起{action}{param_text}，{_access_result_description(status_code)}"
+
+
+class AppLogFormatter(logging.Formatter):
+    """保留原始日志正文，并为 HTTP 访问日志追加自然语言说明。"""
+
+    def format(self, record: logging.LogRecord) -> str:
+        """格式化日志记录，访问日志额外追加中文业务说明。"""
+        message = super().format(record)
+        if record.name != "uvicorn.access":
+            return message
+        description = describe_access_log(record.args)
+        return f"{message} | {description}" if description else message
 
 
 def build_handlers(settings: Settings) -> list[logging.Handler]:
@@ -66,10 +173,13 @@ def configure_logging(level: str | None = None) -> None:
 
     # 标准库日志负责真正写文件；structlog 最终也走这里。
     # 开发环境的 stdout 就是 IDE 运行窗口，日志因此直接可见。
+    handlers = build_handlers(settings)
+    formatter = AppLogFormatter("%(message)s")
+    for handler in handlers:
+        handler.setFormatter(formatter)
     logging.basicConfig(
         level=log_level,
-        format="%(message)s",
-        handlers=build_handlers(settings),
+        handlers=handlers,
         force=True,  # 重复调用时重新配置，便于测试
     )
 
