@@ -65,6 +65,8 @@ def _model_payload(item: Any, *, provider_name: str = "") -> dict[str, Any]:
         "supports_vision": bool(getattr(item, "supports_vision", False)),
         "supports_stream": bool(getattr(item, "supports_stream", True)),
         "context_window": int(getattr(item, "context_window", 65536) or 65536),
+        "reasoning_efforts": list(getattr(item, "reasoning_efforts", ()) or ()),
+        "default_reasoning_effort": str(getattr(item, "default_reasoning_effort", "") or ""),
         "enabled": item.enabled,
         "is_default": item.is_default,
         "extra": item.extra,

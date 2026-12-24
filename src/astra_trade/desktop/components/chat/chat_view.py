@@ -169,6 +169,7 @@ class ChatView(QWidget):
         # 保持直连引用，方便外部与测试访问
         self.mode_combo = self.input_bar.mode_combo
         self.model_combo = self.input_bar.model_combo
+        self.effort_combo = self.input_bar.effort_combo
 
     @staticmethod
     def _column_side_margin(available_width: int) -> int:
@@ -379,6 +380,10 @@ class ChatView(QWidget):
     def selected_model_id(self) -> str:
         """读取当前选中的 ``model_id``。"""
         return self.input_bar.selected_model_id()
+
+    def selected_reasoning_effort(self) -> str:
+        """读取当前选中的思考强度（空串表示跟随模型默认）。"""
+        return self.input_bar.selected_reasoning_effort()
 
     def set_permission_mode(self, mode: str, *, trade_env: str | None = None) -> None:
         """同步底部权限下拉、提示文案与顶栏实盘自动警示徽章。"""

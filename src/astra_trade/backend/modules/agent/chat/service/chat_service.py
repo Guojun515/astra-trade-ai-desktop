@@ -1361,6 +1361,7 @@ class ChatRuntime:
         *,
         attachment_ids: list[str] | None = None,
         model_id: str | None = None,
+        reasoning_effort: str | None = None,
     ) -> dict[str, Any]:
         """写入用户消息并异步启动只读对话轮次，立即返回 ``run_id``。"""
         text = (content or "").strip()
@@ -1397,6 +1398,7 @@ class ChatRuntime:
                 session_id=session_id,
                 run_id=run_id,
                 preferred_model_id=model_id or sess.model_id,
+                reasoning_effort=str(reasoning_effort or "").strip().lower(),
                 active_skills=turn_active_skills,
                 cancel_event=cancel_event,
             ),
@@ -1429,6 +1431,7 @@ class ChatRuntime:
         session_id: str,
         run_id: str,
         preferred_model_id: str,
+        reasoning_effort: str = "",
         active_skills: tuple[str, ...] = (),
         cancel_event: asyncio.Event,
     ) -> None:
@@ -1496,6 +1499,13 @@ class ChatRuntime:
                     account_label=account_label,
                 )
 
+            from astra_trade.backend.modules.llm.constants import resolve_reasoning_effort
+
+            effective_effort = resolve_reasoning_effort(
+                reasoning_effort,
+                allowed=model_cfg.reasoning_efforts,
+                default=model_cfg.default_reasoning_effort,
+            )
             tool_cap = self.limits.max_tool_calls_per_turn
             graph = ReadonlyChatGraph(
                 client=client,
@@ -1507,6 +1517,7 @@ class ChatRuntime:
                 temperature=float(model_cfg.temperature),
                 supports_tools=bool(model_cfg.supports_tools),
                 supports_stream=bool(model_cfg.supports_stream),
+                reasoning_effort=effective_effort,
                 checkpointer=self._checkpointer,
                 emit=_on_event,
                 cancel_event=cancel_event,

@@ -96,11 +96,14 @@ class ChatApiClient:
         *,
         attachment_ids: list[str] | None = None,
         model_id: str | None = None,
+        reasoning_effort: str | None = None,
     ) -> dict[str, Any]:
         """发送消息并触发流式生成（返回 ``run_id``）。"""
         body: dict[str, Any] = {"content": content, "attachment_ids": attachment_ids or []}
         if model_id:
             body["model_id"] = model_id
+        if reasoning_effort:
+            body["reasoning_effort"] = reasoning_effort
         return dict(
             self._request("POST", f"/api/chat/sessions/{session_id}/messages", json_body=body)
         )

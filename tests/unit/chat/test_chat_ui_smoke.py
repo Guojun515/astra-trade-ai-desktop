@@ -897,3 +897,63 @@ def test_message_bubble_markdown_copy_default_and_selection() -> None:
 
     dialog.deleteLater()
     bubble.deleteLater()
+
+
+def test_model_dialog_and_chat_input_reasoning_effort() -> None:
+    """模型编辑弹窗可配置可用/默认思考强度；聊天栏按选中模型显隐并切换思考强度。"""
+    from astra_trade.desktop.components.chat.chat_input import ChatInput
+    from astra_trade.desktop.views.config.llm.ai_model_dialog import AIModelDialog
+
+    _ensure_app()
+    dlg = AIModelDialog(
+        provider_id="prov_1",
+        provider_name="OpenAI",
+        model={
+            "model_id": "m_r1",
+            "model_name": "gpt-5",
+            "reasoning_efforts": ["low", "medium", "high"],
+            "default_reasoning_effort": "medium",
+        },
+    )
+    p = dlg.payload()
+    assert p["reasoning_efforts"] == ["low", "medium", "high"]
+    assert p["default_reasoning_effort"] == "medium"
+    assert p["extra"]["reasoning_efforts"] == ["low", "medium", "high"]
+
+    # 取消勾选 medium 后，默认思考强度自动回落为“不传”
+    dlg.effort_checks["medium"].setChecked(False)
+    p2 = dlg.payload()
+    assert p2["reasoning_efforts"] == ["low", "high"]
+    assert p2["default_reasoning_effort"] == ""
+    dlg.deleteLater()
+
+    composer = ChatInput()
+    models = [
+        {
+            "model_id": "m_plain",
+            "model_name": "deepseek-chat",
+            "enabled": True,
+            "is_default": False,
+        },
+        {
+            "model_id": "m_think",
+            "model_name": "gpt-5",
+            "enabled": True,
+            "is_default": True,
+            "reasoning_efforts": ["low", "medium", "high"],
+            "default_reasoning_effort": "medium",
+        },
+    ]
+    composer.set_models(models, selected_id="")
+    assert composer.effort_combo.isHidden() is False
+    assert composer.selected_reasoning_effort() == ""
+    idx_high = composer.effort_combo.findData("high")
+    assert idx_high >= 0
+    composer.effort_combo.setCurrentIndex(idx_high)
+    assert composer.selected_reasoning_effort() == "high"
+
+    # 切换到无思考强度配置的模型 -> 下拉自动隐藏且返回空串
+    composer.set_selected_model("m_plain")
+    assert composer.effort_combo.isHidden() is True
+    assert composer.selected_reasoning_effort() == ""
+    composer.deleteLater()

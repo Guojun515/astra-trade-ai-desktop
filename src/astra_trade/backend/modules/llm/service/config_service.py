@@ -58,6 +58,32 @@ async def list_ai_models(provider_id: str | None = None) -> list[dict[str, Any]]
 
 async def save_ai_model(body: Mapping[str, Any]) -> dict[str, Any]:
     """创建或更新模型。"""
+    from astra_trade.backend.modules.llm.constants import (
+        normalize_reasoning_effort,
+        normalize_reasoning_efforts,
+        resolve_reasoning_effort,
+    )
+
+    extra = dict(body["extra"]) if isinstance(body.get("extra"), dict) else {}
+    if "reasoning_efforts" in body:
+        extra["reasoning_efforts"] = normalize_reasoning_efforts(body.get("reasoning_efforts"))
+    elif "reasoning_efforts" in extra:
+        extra["reasoning_efforts"] = normalize_reasoning_efforts(extra.get("reasoning_efforts"))
+    if "default_reasoning_effort" in body:
+        raw_default = normalize_reasoning_effort(body.get("default_reasoning_effort"))
+        extra["default_reasoning_effort"] = resolve_reasoning_effort(
+            raw_default,
+            allowed=extra.get("reasoning_efforts") or (),
+            default=raw_default,
+        )
+    elif "default_reasoning_effort" in extra:
+        raw_default = normalize_reasoning_effort(extra.get("default_reasoning_effort"))
+        extra["default_reasoning_effort"] = resolve_reasoning_effort(
+            raw_default,
+            allowed=extra.get("reasoning_efforts") or (),
+            default=raw_default,
+        )
+
     model = await _model_service._ai_model_repository().save(
         model_id=body.get("model_id"),
         provider_id=str(body.get("provider_id") or ""),
@@ -70,7 +96,7 @@ async def save_ai_model(body: Mapping[str, Any]) -> dict[str, Any]:
         supports_vision=bool(body.get("supports_vision", False)),
         supports_stream=bool(body.get("supports_stream", True)),
         context_window=int(body.get("context_window") or 65536),
-        extra=body.get("extra") if isinstance(body.get("extra"), dict) else {},
+        extra=extra,
         enabled=bool(body.get("enabled", True)),
         is_default=bool(body.get("is_default", False)),
     )

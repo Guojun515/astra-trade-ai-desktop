@@ -6,10 +6,12 @@ from typing import Any
 
 from PySide6.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QDialog,
     QDoubleSpinBox,
     QFormLayout,
     QHBoxLayout,
+    QLabel,
     QLineEdit,
     QSpinBox,
     QVBoxLayout,
@@ -96,6 +98,55 @@ class AIModelDialog(QDialog):
         caps_row.addWidget(self.supports_vision)
         caps_row.addStretch(1)
 
+        # 思考强度配置：可选档位多选 + 默认档位下拉（自动任务使用默认，对话可自由切换）
+        extra = self._model.get("extra") if isinstance(self._model.get("extra"), dict) else {}
+        raw_efforts = self._model.get("reasoning_efforts")
+        if raw_efforts is None:
+            raw_efforts = extra.get("reasoning_efforts")
+        init_efforts = {
+            str(v).strip().lower()
+            for v in (raw_efforts if isinstance(raw_efforts, (list, tuple)) else ())
+            if str(v).strip()
+        }
+        init_default_effort = str(
+            self._model.get("default_reasoning_effort")
+            or extra.get("default_reasoning_effort")
+            or ""
+        ).strip().lower()
+        self._effort_options: tuple[tuple[str, str], ...] = (
+            ("none", "关闭"),
+            ("minimal", "极低"),
+            ("low", "低"),
+            ("medium", "中"),
+            ("high", "高"),
+            ("xhigh", "极高"),
+        )
+        self.effort_checks: dict[str, QCheckBox] = {}
+        effort_row = QHBoxLayout()
+        effort_row.setContentsMargins(0, 0, 0, 0)
+        effort_row.setSpacing(10)
+        for code, label in self._effort_options:
+            cb = QCheckBox(f"{label}", self)
+            cb.setToolTip(f"reasoning_effort = {code}")
+            cb.setChecked(code in init_efforts)
+            cb.toggled.connect(self._refresh_default_effort_options)
+            self.effort_checks[code] = cb
+            effort_row.addWidget(cb)
+        effort_row.addStretch(1)
+
+        self.default_effort_combo = QComboBox(self)
+        self.default_effort_combo.setToolTip(
+            "自动任务及对话未手动切换时使用此档位；选择“不传”则不发送 reasoning_effort"
+        )
+        self._refresh_default_effort_options(initial_value=init_default_effort)
+
+        effort_hint = QLabel(
+            "不勾选表示该模型不传 reasoning_effort；勾选后对话界面可切换，自动任务使用默认。",
+            self,
+        )
+        effort_hint.setWordWrap(True)
+        effort_hint.setStyleSheet("color: #8b949e; font-size: 11px;")
+
         self.enabled = QCheckBox("启用", self)
         self.enabled.setChecked(bool(self._model.get("enabled", True)))
         self.is_default = QCheckBox("设为默认模型", self)
@@ -107,6 +158,9 @@ class AIModelDialog(QDialog):
         form.addRow("上下文窗口", self.context_window)
         form.addRow("采样温度", self.temperature)
         form.addRow("模型能力", caps_row)
+        form.addRow("可用思考强度", effort_row)
+        form.addRow("默认思考强度", self.default_effort_combo)
+        form.addRow("", effort_hint)
         form.addRow("", self.enabled)
         form.addRow("", self.is_default)
         style_form(form)
@@ -124,9 +178,40 @@ class AIModelDialog(QDialog):
             self.model_name.setText(str(model.get("model_name", "")))
             self.display_name.setText(str(model.get("display_name", "")))
 
+    def _refresh_default_effort_options(
+        self,
+        _checked: bool = False,
+        *,
+        initial_value: str | None = None,
+    ) -> None:
+        current = (
+            initial_value
+            if initial_value is not None
+            else str(self.default_effort_combo.currentData() or "")
+        )
+        self.default_effort_combo.blockSignals(True)
+        try:
+            self.default_effort_combo.clear()
+            self.default_effort_combo.addItem("默认（不传）", "")
+            for code, label in self._effort_options:
+                if self.effort_checks[code].isChecked():
+                    self.default_effort_combo.addItem(f"{label} ({code})", code)
+            idx = self.default_effort_combo.findData(current)
+            self.default_effort_combo.setCurrentIndex(idx if idx >= 0 else 0)
+        finally:
+            self.default_effort_combo.blockSignals(False)
+
     def payload(self) -> dict[str, Any]:
         """生成 API 请求体。"""
-        extra = self._model.get("extra")
+        extra = dict(self._model["extra"]) if isinstance(self._model.get("extra"), dict) else {}
+        efforts = [
+            code for code, _ in self._effort_options if self.effort_checks[code].isChecked()
+        ]
+        default_effort = str(self.default_effort_combo.currentData() or "")
+        if default_effort and default_effort not in efforts:
+            default_effort = ""
+        extra["reasoning_efforts"] = efforts
+        extra["default_reasoning_effort"] = default_effort
         payload: dict[str, Any] = {
             "provider_id": self._provider_id,
             "model_name": self.model_name.text().strip(),
@@ -137,9 +222,11 @@ class AIModelDialog(QDialog):
             "supports_tools": self.supports_tools.isChecked(),
             "supports_stream": self.supports_stream.isChecked(),
             "supports_vision": self.supports_vision.isChecked(),
+            "reasoning_efforts": efforts,
+            "default_reasoning_effort": default_effort,
             "enabled": self.enabled.isChecked(),
             "is_default": self.is_default.isChecked(),
-            "extra": dict(extra) if isinstance(extra, dict) else {},
+            "extra": extra,
         }
         if self._model.get("model_id"):
             payload["model_id"] = self._model["model_id"]

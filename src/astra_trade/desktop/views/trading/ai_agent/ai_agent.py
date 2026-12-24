@@ -1398,11 +1398,13 @@ class AiAgentPage(BasePage):
             self.chat_view.update()
         try:
             selected_model = self.chat_view.selected_model_id() or None
+            selected_effort = self.chat_view.selected_reasoning_effort() or None
             res = self._chat_client.send_message(
                 self._active_chat_session_id,
                 text,
                 attachment_ids=att_ids,
                 model_id=selected_model,
+                reasoning_effort=selected_effort,
             )
             self._active_chat_run_id = str(res.get("run_id") or "")
         except Exception as exc:

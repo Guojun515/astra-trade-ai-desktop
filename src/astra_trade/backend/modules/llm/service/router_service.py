@@ -22,6 +22,7 @@ class TaskRoute:
     temperature: float = 0.2
     max_tokens: int = 4096
     model_id: str = ""
+    reasoning_effort: str = ""
 
     @property
     def model_name(self) -> str:
@@ -50,6 +51,7 @@ class LlmRouter:
         temperature: float = 0.2,
         max_tokens: int = 4096,
         model_id: str = "",
+        reasoning_effort: str = "",
     ) -> LlmRouter:
         """所有任务共用同一个客户端。"""
         route = TaskRoute(
@@ -57,6 +59,7 @@ class LlmRouter:
             temperature=temperature,
             max_tokens=max_tokens,
             model_id=model_id,
+            reasoning_effort=reasoning_effort,
         )
         return cls({}, default=route)
 
@@ -90,10 +93,12 @@ class LlmRouter:
         """按任务调用模型，并带上该模型的采样参数。"""
         route = self.route_for(task)
         effective_max_tokens = route.max_tokens if max_tokens is None else max_tokens
+        kwargs = {"reasoning_effort": route.reasoning_effort} if route.reasoning_effort else {}
         response = await route.client.complete(
             messages,
             temperature=route.temperature,
             max_tokens=effective_max_tokens,
+            **kwargs,
         )
         return replace(response, model_id=route.model_id)
 

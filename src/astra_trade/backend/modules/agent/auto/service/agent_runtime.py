@@ -287,6 +287,7 @@ class AgentRuntime:
                 temperature=float(model.temperature),
                 max_tokens=model.max_tokens,
                 model_id=model.model_id,
+                reasoning_effort=model.default_reasoning_effort,
             )
             cache[model.model_id] = route
             return route

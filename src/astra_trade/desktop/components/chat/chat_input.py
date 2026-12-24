@@ -56,6 +56,15 @@ _MODE_HINTS: dict[str, tuple[str, str]] = {
     "auto": ("⚠ 自动执行（受风控约束）", "danger"),
 }
 
+_REASONING_EFFORT_LABELS: dict[str, str] = {
+    "none": "关闭",
+    "minimal": "极低",
+    "low": "低",
+    "medium": "中",
+    "high": "高",
+    "xhigh": "极高",
+}
+
 
 class _PromptEdit(QPlainTextEdit):
     """处理 Enter/Shift+Enter/Esc、↑↓ 历史回填、/ Skill 补全、中文 IME 与拖放的输入框。"""
@@ -345,6 +354,7 @@ class ChatInput(QFrame):
         self._available_plugins: list[dict[str, Any]] = []
         self._active_skills: list[str] = []
         self._selected_model_id = ""
+        self._models_cache: list[dict[str, Any]] = []
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(12, 8, 12, 10)
@@ -385,6 +395,15 @@ class ChatInput(QFrame):
         self.model_combo.addItem("跟随默认模型", "")
         self.model_combo.currentIndexChanged.connect(self._on_model_changed)
         top_bar.addWidget(self.model_combo)
+
+        self.effort_combo = ComboBox(self)
+        self.effort_combo.setObjectName("ComposerCombo")
+        self.effort_combo.setFixedHeight(26)
+        self.effort_combo.setMinimumWidth(88)
+        self.effort_combo.setToolTip("切换当前对话的思考强度（自动任务始终使用模型默认）")
+        self.effort_combo.addItem("思考: 默认", "")
+        self.effort_combo.hide()
+        top_bar.addWidget(self.effort_combo)
 
         self.skill_btn = QPushButton("Skill ▾", self)
         self.skill_btn.setObjectName("ComposerToolBtn")
@@ -498,6 +517,7 @@ class ChatInput(QFrame):
     def set_models(self, models: list[dict[str, Any]], *, selected_id: str | None = None) -> None:
         """填充可用模型列表，并保留当前选中项。"""
         target_id = self._selected_model_id if selected_id is None else str(selected_id or "")
+        self._models_cache = [dict(item) for item in models if isinstance(item, dict)]
         self._applying_model = True
         try:
             self.model_combo.clear()
@@ -533,6 +553,7 @@ class ChatInput(QFrame):
             match_idx = self.model_combo.findData(target_id)
             self.model_combo.setCurrentIndex(match_idx if match_idx >= 0 else 0)
             self._selected_model_id = str(self.model_combo.currentData() or "")
+            self._refresh_effort_combo()
         finally:
             self._applying_model = False
 
@@ -547,8 +568,68 @@ class ChatInput(QFrame):
                 idx = self.model_combo.findData(target)
             self.model_combo.setCurrentIndex(idx if idx >= 0 else 0)
             self._selected_model_id = str(self.model_combo.currentData() or "")
+            self._refresh_effort_combo()
         finally:
             self._applying_model = False
+
+    def _active_model_item(self) -> dict[str, Any] | None:
+        mid = str(self._selected_model_id or "")
+        if mid:
+            for item in self._models_cache:
+                if str(item.get("model_id") or "") == mid:
+                    return item
+        for item in self._models_cache:
+            if item.get("enabled", True) and item.get("is_default"):
+                return item
+        for item in self._models_cache:
+            if item.get("enabled", True):
+                return item
+        return None
+
+    def _refresh_effort_combo(self) -> None:
+        prev = str(self.effort_combo.currentData() or "")
+        model = self._active_model_item() or {}
+        extra = model.get("extra") if isinstance(model.get("extra"), dict) else {}
+        raw_efforts = model.get("reasoning_efforts")
+        if raw_efforts is None:
+            raw_efforts = extra.get("reasoning_efforts")
+        efforts = [
+            str(v).strip().lower()
+            for v in (raw_efforts if isinstance(raw_efforts, (list, tuple)) else ())
+            if str(v).strip().lower() in _REASONING_EFFORT_LABELS
+        ]
+        default_effort = str(
+            model.get("default_reasoning_effort") or extra.get("default_reasoning_effort") or ""
+        ).strip().lower()
+
+        self.effort_combo.blockSignals(True)
+        try:
+            self.effort_combo.clear()
+            if not efforts:
+                self.effort_combo.addItem("思考: 默认", "")
+                self.effort_combo.hide()
+                return
+            default_label = (
+                f"默认 ({_REASONING_EFFORT_LABELS.get(default_effort, default_effort)})"
+                if default_effort
+                else "默认"
+            )
+            self.effort_combo.addItem(f"思考: {default_label}", "")
+            for code in efforts:
+                self.effort_combo.addItem(
+                    f"思考: {_REASONING_EFFORT_LABELS.get(code, code)}", code
+                )
+            idx = self.effort_combo.findData(prev)
+            self.effort_combo.setCurrentIndex(idx if idx >= 0 else 0)
+            self.effort_combo.show()
+        finally:
+            self.effort_combo.blockSignals(False)
+
+    def selected_reasoning_effort(self) -> str:
+        """返回当前选中的思考强度（空串表示跟随模型默认）。"""
+        if self.effort_combo.isHidden():
+            return ""
+        return str(self.effort_combo.currentData() or "")
 
     def selected_model_id(self) -> str:
         """返回当前选中的 ``model_id``（空串表示跟随默认模型）。"""
@@ -730,6 +811,7 @@ class ChatInput(QFrame):
             return
         model_id = str(self.model_combo.itemData(index) or "")
         self._selected_model_id = model_id
+        self._refresh_effort_combo()
         self.model_changed.emit(model_id)
 
     def set_history(self, items: list[Any]) -> None:

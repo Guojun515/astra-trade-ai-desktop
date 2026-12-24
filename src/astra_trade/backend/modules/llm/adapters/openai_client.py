@@ -64,6 +64,7 @@ class OpenAIClient:
         max_tokens: int = 4096,
         response_format: bool = True,
         allow_empty: bool = False,
+        reasoning_effort: str | None = None,
     ) -> ModelResponse:
         """调用 ``/chat/completions``。
 
@@ -93,6 +94,8 @@ class OpenAIClient:
         }
         if response_format:
             payload["response_format"] = {"type": "json_object"}
+        if reasoning_effort:
+            payload["reasoning_effort"] = reasoning_effort
         started = time.perf_counter()
         try:
             if self._client is not None:
@@ -291,6 +294,7 @@ class OpenAIChatClient:
         max_tokens: int = 4096,
         supports_tools: bool = True,
         supports_stream: bool = True,
+        reasoning_effort: str | None = None,
     ) -> AsyncIterator[ChatStreamEvent]:
         """流式调用 ``/chat/completions`` 并产出标准化事件。"""
         if not self.api_key:
@@ -312,6 +316,8 @@ class OpenAIChatClient:
         if native_tools:
             payload["tools"] = native_tools
             payload["tool_choice"] = "auto"
+        if reasoning_effort:
+            payload["reasoning_effort"] = reasoning_effort
 
         headers = {"Authorization": f"Bearer {self.api_key}"}
         if not supports_stream:
