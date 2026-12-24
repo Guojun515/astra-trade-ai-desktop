@@ -431,20 +431,30 @@ class AgentRepository(BaseRepository[AgentExecution]):
             "monthly": sorted(monthly.values(), key=lambda item: item["month"], reverse=True),
         }
 
-    async def latest_decision(self, *, strategy_id: str, symbol: str) -> dict[str, Any] | None:
-        """读取策略或交易对最近一条 AI 决策。"""
+    async def latest_decision(
+        self,
+        *,
+        strategy_id: str,
+        symbol: str,
+        fallback_by_symbol: bool = False,
+    ) -> dict[str, Any] | None:
+        """读取归属指定策略的最近一条 AI 决策；仅在显式开启时按交易对回退。"""
         async with self._session_factory() as session:
-            row = await session.scalar(
-                select(AgentDecision)
-                .where(
-                    or_(
-                        AgentDecision.strategy_id == strategy_id,
-                        AgentDecision.symbol == symbol.upper(),
-                    )
+            row = None
+            if strategy_id:
+                row = await session.scalar(
+                    select(AgentDecision)
+                    .where(AgentDecision.strategy_id == strategy_id)
+                    .order_by(AgentDecision.created_at_ms.desc(), AgentDecision.id.desc())
+                    .limit(1)
                 )
-                .order_by(AgentDecision.created_at_ms.desc(), AgentDecision.id.desc())
-                .limit(1)
-            )
+            if row is None and fallback_by_symbol and symbol:
+                row = await session.scalar(
+                    select(AgentDecision)
+                    .where(AgentDecision.symbol == symbol.upper())
+                    .order_by(AgentDecision.created_at_ms.desc(), AgentDecision.id.desc())
+                    .limit(1)
+                )
             return _decision_dict(row) if row is not None else None
 
     async def latest_reverse_decision(
@@ -567,9 +577,7 @@ class AgentRepository(BaseRepository[AgentExecution]):
                         AgentExecution.error,
                     ).where(AgentExecution.execution_id.in_(exec_ids))
                 )
-                exec_map = {
-                    str(eid): (str(st or ""), str(err or "")) for eid, st, err in exec_rows
-                }
+                exec_map = {str(eid): (str(st or ""), str(err or "")) for eid, st, err in exec_rows}
             result: list[dict[str, Any]] = []
             for row in rows:
                 item = _decision_dict(row)

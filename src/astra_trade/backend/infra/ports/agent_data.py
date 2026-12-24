@@ -13,8 +13,14 @@ from typing import Any, Protocol
 class AgentDecisionLookup(Protocol):
     """AI 决策只读查询端口。"""
 
-    async def latest_decision(self, *, strategy_id: str, symbol: str) -> dict[str, Any] | None:
-        """查询策略与交易对的最新一条 AI 决策。"""
+    async def latest_decision(
+        self,
+        *,
+        strategy_id: str,
+        symbol: str,
+        fallback_by_symbol: bool = False,
+    ) -> dict[str, Any] | None:
+        """查询归属指定策略的最新一条 AI 决策（默认不跨策略按交易对回退）。"""
         ...
 
     async def list_strategy_decisions(

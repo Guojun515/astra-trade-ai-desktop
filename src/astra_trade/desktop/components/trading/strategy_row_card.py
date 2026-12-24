@@ -140,11 +140,28 @@ class StrategyRowCard(QFrame):
         self.time_label.setToolTip(
             f"创建 {time_text(created_at)} · 更新 {time_text(self._item.get('updated_at_ms'))}"
         )
+        self.time_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.time_label.setFixedWidth(116)
         row.addWidget(self.time_label, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        dir_info = _strategy_direction(self._item)
+        if dir_info is not None:
+            dir_label, dir_tone = dir_info
+            self.dir_badge = StatusBadge(dir_label, dir_tone, bar)
+            self.dir_badge.setFixedWidth(58)
+            self.dir_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            row.addWidget(self.dir_badge)
+        else:
+            self.dir_badge = StatusBadge("--", "neutral", bar)
+            self.dir_badge.setFixedWidth(58)
+            self.dir_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.dir_badge.hide()
 
         status = str(self._item.get("status") or "")
         status_label, status_tone = STRATEGY_STATUS.get(status, (status or "--", "neutral"))
         self.status_badge = StatusBadge(status_label, status_tone, bar, dot=True)
+        self.status_badge.setFixedWidth(100)
+        self.status_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
         row.addWidget(self.status_badge)
 
         health = str(self._item.get("health") or "")
@@ -153,6 +170,8 @@ class StrategyRowCard(QFrame):
             health, "neutral"
         )
         self.health_badge = StatusBadge(health_label, health_tone, bar)
+        self.health_badge.setFixedWidth(78)
+        self.health_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
         row.addWidget(self.health_badge)
         return bar
 
@@ -197,10 +216,17 @@ class StrategyRowCard(QFrame):
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(1)
         decision = self._item.get("ai_decision")
-        text, trend, confidence = _decision_text(decision)
+        status = str(self._item.get("status") or "")
+        text, trend, confidence = _decision_text(decision, strategy_status=status)
         self.decision_label = QLabel(text, box)
         self.decision_label.setObjectName("StrategyRowDecision")
         self.decision_label.setProperty("trend", trend)
+        if (
+            status in {"stopped", "expired"}
+            and isinstance(decision, dict)
+            and str(decision.get("action") or "") == "hold"
+        ):
+            self.decision_label.setToolTip(f"策略已结束；末次 AI 决策为“持有”（{confidence}）")
         self.confidence_label = QLabel(confidence, box)
         self.confidence_label.setObjectName("StrategyRowMeta")
         column.addWidget(self.decision_label)
@@ -232,16 +258,18 @@ class StrategyRowCard(QFrame):
         chips.setContentsMargins(0, 0, 0, 0)
         chips.setSpacing(6)
         stop_enabled = bool(self._item.get("stop_loss_enabled"))
-        self.stop_chip = QLabel(f"止损: {'已启用' if stop_enabled else '缺失'}", box)
+        status = str(self._item.get("status") or "")
+        halted = status in {"stopped", "stopping"}
+        ended = status in {"stopped", "expired"}
+        stop_text = "止损: 已结束" if ended else f"止损: {'已启用' if stop_enabled else '缺失'}"
+        self.stop_chip = QLabel(stop_text, box)
         self.stop_chip.setObjectName("MiniChip")
         self.stop_chip.setFixedHeight(18)
-        if stop_enabled:
+        if stop_enabled and not ended:
             self.stop_chip.setProperty("tone", "accent")
         chips.addWidget(self.stop_chip)
 
         monitored = _agent_monitored(self._item)
-        status = str(self._item.get("status") or "")
-        halted = status in {"stopped", "stopping"}
         # 已停止的策略不再进入 Agent 监控轮次，仅在展示层标识，不改 Worker 语义。
         text = "止盈: Agent 已停止" if halted else f"止盈: {'监控中' if monitored else '未监控'}"
         self.take_profit_chip = QLabel(text, box)
@@ -321,6 +349,29 @@ def _short_time(value: object) -> str:
     return text.rsplit(":", 1)[0] if ":" in text else text
 
 
+def _strategy_direction(item: dict[str, Any]) -> tuple[str, str] | None:
+    """解析策略交易方向徽章（做多/做空/中性/AI 决定）。"""
+    direct = item.get("direct")
+    raw = ""
+    if isinstance(direct, dict):
+        raw = str(direct.get("direction") or "").strip().lower()
+    if not raw:
+        grid = item.get("grid")
+        if isinstance(grid, dict):
+            raw = str(grid.get("grid_mode") or "").strip().lower()
+    if not raw:
+        raw = str(item.get("direction") or "").strip().lower()
+    if raw == "long":
+        return "做多", "success"
+    if raw == "short":
+        return "做空", "danger"
+    if raw == "neutral":
+        return "中性", "info"
+    if raw == "ai":
+        return "AI 决定", "info"
+    return None
+
+
 def _agent_monitored(item: dict[str, Any]) -> bool:
     """判断策略是否纳入 Agent 监控；优先使用 Worker 显式字段。"""
     explicit = item.get("agent_monitored")
@@ -331,15 +382,22 @@ def _agent_monitored(item: dict[str, Any]) -> bool:
     return bool(mode) and mode != "NONE"
 
 
-def _decision_text(decision: Any) -> tuple[str, str, str]:
+def _decision_text(decision: Any, *, strategy_status: str = "") -> tuple[str, str, str]:
     """生成 AI 决策两行文本、方向语义色与置信度。"""
     if not isinstance(decision, dict):
         return "暂无决策", "flat", "置信度 --"
-    action = AGENT_ACTION.get(str(decision.get("action") or ""), "观察")
+    action_code = str(decision.get("action") or "")
+    action = AGENT_ACTION.get(action_code, "观察")
     direction = decision.get("direction")
     trend = "up" if direction == "long" else "down" if direction == "short" else "flat"
+    if strategy_status in {"stopped", "expired"} and action_code == "hold":
+        # 策略已结束但末次巡检仍为 hold（如止损/追踪止损直接平仓），明确标注避免误读为“仍在持有”。
+        action = "已结束（末次：持有）"
+        trend = "flat"
     parts = [action]
-    if direction in DIRECTION:
+    if direction in DIRECTION and not (
+        strategy_status in {"stopped", "expired"} and action_code == "hold"
+    ):
         parts.append(DIRECTION[str(direction)])
     try:
         confidence = float(decision.get("confidence") or 0) * 100

@@ -582,6 +582,8 @@ def _occupied_notional(item: Any, snapshot: dict[str, Any]) -> tuple[Decimal, st
     Returns:
         ``(名义占用, 来源)``；来源为 ``position`` / ``plan`` / ``config`` / ``none``。
     """
+    if item.status in {StrategyStatus.STOPPED, StrategyStatus.EXPIRED}:
+        return Decimal("0"), "none"
     if item.mode is StrategyMode.GRID:
         plan = snapshot["plans"].get(item.strategy_id)
         if plan is not None:

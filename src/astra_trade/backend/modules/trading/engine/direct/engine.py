@@ -160,7 +160,9 @@ class DirectStrategyEngine:
             if self._agent_repository is None:
                 raise StrategyValidationError("AI 决策审计未配置，无法解析策略方向")
             decision = await self._agent_repository.latest_decision(
-                strategy_id=strategy.strategy_id, symbol=strategy.symbol
+                strategy_id=strategy.strategy_id,
+                symbol=strategy.symbol,
+                fallback_by_symbol=True,
             )
             if (
                 decision is None
