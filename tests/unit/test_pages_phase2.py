@@ -388,9 +388,11 @@ def test_strategy_row_card_marks_halted_take_profit() -> None:
                 "mode": "DIRECT",
                 "status": status,
                 "agent_monitored": True,
+                "direct": {"direction": "long"},
             },
             LIGHT_TOKENS,
         )
+        assert card.dir_badge.text() == "做多"
         assert card.take_profit_chip.text() == "止盈: Agent 已停止"
         assert card.take_profit_chip.property("tone") != "accent"
         card.deleteLater()
