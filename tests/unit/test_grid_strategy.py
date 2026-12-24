@@ -6,16 +6,26 @@ from decimal import Decimal
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from astra_trade.libs.common.time import utc_now_ms
-from astra_trade.libs.domain.risk import RiskConfig
-from astra_trade.libs.domain.strategy import (
+from astra_trade.backend.modules.market.common.in_memory import InMemoryMarketData
+from astra_trade.backend.modules.trading.engine.grid import EngineGridPort, GridOrderRef
+from astra_trade.backend.modules.trading.engine.grid.calculator import (
+    calculate_grid,
+    margin_requirement,
+)
+from astra_trade.backend.modules.trading.engine.grid.engine import GridStrategyEngine
+from astra_trade.backend.modules.trading.repository.risk_repository import RiskRepository
+from astra_trade.backend.modules.trading.repository.strategy_repository import StrategyRepository
+from astra_trade.backend.modules.trading.repository.trading_repository import TradingRepository
+from astra_trade.backend.modules.trading.service.risk_service import RiskManager
+from astra_trade.common.domain.risk import RiskConfig
+from astra_trade.common.domain.strategy import (
     GridConfig,
     GridMode,
     StrategyDefinition,
     StrategyMode,
     StrategyStatus,
 )
-from astra_trade.libs.domain.trading import (
+from astra_trade.common.domain.trading import (
     OrderRequest,
     OrderSide,
     OrderSnapshot,
@@ -25,14 +35,7 @@ from astra_trade.libs.domain.trading import (
     PositionSnapshot,
     TimeInForce,
 )
-from astra_trade.libs.market.in_memory import InMemoryMarketData
-from astra_trade.libs.storage.repositories.risk import RiskRepository
-from astra_trade.libs.storage.repositories.strategy import StrategyRepository
-from astra_trade.libs.storage.repositories.trading import TradingRepository
-from astra_trade.libs.strategy.grid.calculator import calculate_grid, margin_requirement
-from astra_trade.libs.strategy.grid.engine import GridStrategyEngine
-from astra_trade.libs.strategy.grid.port import EngineGridPort, GridOrderRef
-from astra_trade.libs.trading.risk.manager import RiskManager
+from astra_trade.common.utils.time import utc_now_ms
 
 
 def grid_config(mode: GridMode = GridMode.NEUTRAL) -> GridConfig:
@@ -467,6 +470,84 @@ async def test_grid_port_keeps_overall_stop_out_of_order_request() -> None:
     )
 
 
+async def test_manual_close_full_grid_position_stops_grid_and_closes_signal(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """手动全平网格持仓应撤销挂单、停止策略并收口关联信号。"""
+    from types import SimpleNamespace
+
+    import astra_trade.backend.modules.trading.service.query_service as query_service
+    from astra_trade.backend.modules.trading.engine.dispatcher import StrategyEngine
+
+    strategies, engine, port = await build_grid(session_factory)
+
+    class _Signals:
+        def __init__(self) -> None:
+            self.closed_strategies: list[tuple[str, str]] = []
+
+        async def transition_status(self, *_args: object, **_kwargs: object) -> bool:
+            return True
+
+        async def close_signals_for_strategy(
+            self, strategy_id: str, *, new_status: str = "closed"
+        ) -> int:
+            self.closed_strategies.append((strategy_id, new_status))
+            return 1
+
+    signals = _Signals()
+    engine._signal_status = signals  # type: ignore[assignment]
+    strategy = await strategies.create(grid_strategy(GridMode.LONG))
+    await engine.start(strategy)
+
+    class _TradingView:
+        async def positions(self) -> list[PositionSnapshot]:
+            return [
+                PositionSnapshot(
+                    symbol="BTC-USDT",
+                    position_side=PositionSide.LONG,
+                    margin_mode="cross",
+                    volume=Decimal("1"),
+                    available=Decimal("1"),
+                    entry_price=Decimal("100"),
+                    mark_price=Decimal("100"),
+                    unrealized_pnl=Decimal("0"),
+                    leverage=2,
+                )
+            ]
+
+        async def close_position(self, **_kwargs: object) -> object:
+            raise AssertionError("全平应走策略退出链路而非裸平仓单")
+
+    dispatcher = StrategyEngine(strategies, None, engine, None, None)  # type: ignore[arg-type]
+    account = SimpleNamespace(
+        trading=_TradingView(),
+        strategy_repository=strategies,
+        strategies=dispatcher,
+        risk=SimpleNamespace(),
+        grid=engine,
+        signal_status=signals,
+    )
+    runtime = SimpleNamespace(account=lambda _key=None: account)
+    result = await query_service.close_position(  # type: ignore[attr-defined]
+        runtime,
+        None,
+        {"symbol": "BTC-USDT", "position_side": "long", "volume": "1"},
+    )
+
+    assert result["strategy_ids"] == [strategy.strategy_id]
+    assert "close:manual_ui" in port.closed
+    assert port.cancelled
+    latest = await strategies.get(strategy.strategy_id)
+    assert latest is not None and latest.status is StrategyStatus.STOPPED
+    assert (strategy.strategy_id, "closed") in signals.closed_strategies
+    events = await strategies.list_executions(strategy.strategy_id)
+    closed_ev = next(item for item in events if item["event_type"] == "position_closed")
+    payload = closed_ev["payload"]
+    assert payload["exit_cause"] == "manual"
+    assert payload["mfe_r"] is not None
+    assert payload["mae_r"] is not None
+
+
 async def test_grid_overall_stop_cancels_and_exits(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
@@ -529,3 +610,180 @@ async def test_neutral_grid_overall_stop_above_midpoint_uses_short_side(
     latest = await strategies.get(strategy.strategy_id)
     assert latest is not None
     assert latest.status is StrategyStatus.STOPPED
+
+
+async def test_grid_stop_and_exit_records_real_fill_pnl_and_fee(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """网格退出必须从 trade_fill 汇总真实手续费与盈亏，不再硬编码为 None。"""
+    from dataclasses import replace
+
+    from astra_trade.common.domain.trading import FillSnapshot
+
+    strategies = StrategyRepository(session_factory)
+    trading_repo = TradingRepository(session_factory)
+    risk_repository = RiskRepository(session_factory)
+    await risk_repository.save_config(
+        RiskConfig(
+            enable_trading=True,
+            max_position_amount=Decimal("10000"),
+            max_total_position_amount=Decimal("10000"),
+            atr_timeframe="1h",
+            atr_period=14,
+        )
+    )
+    risk = RiskManager(risk_repository)
+    market = InMemoryMarketData(
+        prices={"BTC-USDT": Decimal("100")},
+        atrs={("BTC-USDT", "1h", 14): Decimal("5")},
+    )
+    close_order_1 = replace(
+        _empty_order("ord_grid_close_1"),
+        status=OrderStatus.FILLED,
+        avg_price=Decimal("92"),
+        filled_volume=Decimal("1"),
+    )
+    close_order_2 = replace(
+        _empty_order("ord_grid_close_2"),
+        status=OrderStatus.FILLED,
+        avg_price=Decimal("91"),
+        filled_volume=Decimal("2"),
+    )
+
+    class _ClosingGridPort(FakeGridPort):
+        async def close_all(
+            self, strategy: StrategyDefinition, *, reason: str
+        ) -> list[OrderSnapshot]:
+            self.closed.append(reason)
+            return [close_order_1, close_order_2]
+
+    engine = GridStrategyEngine(strategies, _ClosingGridPort(), risk, market, trading_repo)
+    strategy = await strategies.create(grid_strategy(GridMode.LONG))
+    await engine.start(strategy)
+    await trading_repo.insert_order(
+        OrderRequest(
+            symbol="BTC-USDT",
+            side=OrderSide.SELL,
+            volume=Decimal("1"),
+            order_type=OrderType.MARKET,
+            position_side=PositionSide.LONG,
+            reduce_only=True,
+            strategy_id=strategy.strategy_id,
+            idempotency_key="grid_close_1",
+        ),
+        local_order_id="ord_grid_close_1",
+        request_id="req_gc_1",
+        idempotency_key="grid_close_1",
+        client_order_id="gc1",
+        now_ms=1000,
+    )
+    await trading_repo.insert_order(
+        OrderRequest(
+            symbol="BTC-USDT",
+            side=OrderSide.SELL,
+            volume=Decimal("2"),
+            order_type=OrderType.MARKET,
+            position_side=PositionSide.LONG,
+            reduce_only=True,
+            strategy_id=strategy.strategy_id,
+            idempotency_key="grid_close_2",
+        ),
+        local_order_id="ord_grid_close_2",
+        request_id="req_gc_2",
+        idempotency_key="grid_close_2",
+        client_order_id="gc2",
+        now_ms=1001,
+    )
+    open_order = replace(
+        _empty_order("ord_grid_open_1"),
+        status=OrderStatus.FILLED,
+        strategy_id=strategy.strategy_id,
+        avg_price=Decimal("95"),
+        filled_volume=Decimal("3"),
+    )
+    await trading_repo.insert_order(
+        OrderRequest(
+            symbol="BTC-USDT",
+            side=OrderSide.BUY,
+            volume=Decimal("3"),
+            order_type=OrderType.LIMIT,
+            price=Decimal("95"),
+            position_side=PositionSide.LONG,
+            strategy_id=strategy.strategy_id,
+            idempotency_key="grid_open_1",
+        ),
+        local_order_id="ord_grid_open_1",
+        request_id="req_go_1",
+        idempotency_key="grid_open_1",
+        client_order_id="go1",
+        now_ms=900,
+    )
+    await trading_repo.add_fill(
+        local_order_id="ord_grid_open_1",
+        order=open_order,
+        fill=FillSnapshot(
+            exchange_trade_id="t_go_1",
+            exchange_order_id="eo_go_1",
+            symbol="BTC-USDT",
+            side=OrderSide.BUY,
+            position_side=PositionSide.LONG,
+            price=Decimal("95"),
+            volume=Decimal("3"),
+            fee=Decimal("0.1"),
+            fee_currency="USDT",
+            realized_pnl=Decimal("0"),
+            strategy_id=strategy.strategy_id,
+            created_at_ms=900,
+        ),
+    )
+    await trading_repo.add_fill(
+        local_order_id="ord_grid_close_1",
+        order=replace(close_order_1, strategy_id=strategy.strategy_id),
+        fill=FillSnapshot(
+            exchange_trade_id="t_gc_1",
+            exchange_order_id="eo_gc_1",
+            symbol="BTC-USDT",
+            side=OrderSide.SELL,
+            position_side=PositionSide.LONG,
+            price=Decimal("92"),
+            volume=Decimal("1"),
+            fee=Decimal("0.15"),
+            fee_currency="USDT",
+            realized_pnl=Decimal("-1.2"),
+            strategy_id=strategy.strategy_id,
+            created_at_ms=1000,
+        ),
+    )
+    await trading_repo.add_fill(
+        local_order_id="ord_grid_close_2",
+        order=replace(close_order_2, strategy_id=strategy.strategy_id),
+        fill=FillSnapshot(
+            exchange_trade_id="t_gc_2",
+            exchange_order_id="eo_gc_2",
+            symbol="BTC-USDT",
+            side=OrderSide.SELL,
+            position_side=PositionSide.LONG,
+            price=Decimal("91"),
+            volume=Decimal("2"),
+            fee=Decimal("0.25"),
+            fee_currency="USDT",
+            realized_pnl=Decimal("-2.8"),
+            strategy_id=strategy.strategy_id,
+            created_at_ms=1001,
+        ),
+    )
+
+    await engine.stop_and_exit(strategy, reason="grid_overall_stop@91")
+
+    events = await strategies.list_executions(strategy.strategy_id)
+    closed_ev = next(item for item in events if item["event_type"] == "position_closed")
+    pl = closed_ev["payload"]
+    # 离场单口径：仅汇总平仓单 ord_grid_close_1 与 ord_grid_close_2。
+    assert pl["fee"] == "0.4"
+    assert pl["fee_currency"] == "USDT"
+    assert pl["realized_pnl"] == "-4"
+    assert pl["realized_pnl_net"] == "-4.4"
+    # 策略全生命周期口径：包含开仓手续费 0.1。
+    assert pl["total_fee"] == "0.5"
+    assert pl["net_pnl"] == "-4.5"
+    assert pl["exit_qty"] == "3"

@@ -19,8 +19,9 @@ data/*.db-*
 data/*.db-wal
 data/*.db-shm
 data/.secret.key
-data/supervisor.token
+data/*.token
 data/demo/
+data/chat/
 logs/*.log*
 *.pid
 

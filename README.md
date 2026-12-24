@@ -34,7 +34,7 @@ Windows（默认安装核心 + UI + AI + 开发工具）：
 .\init.bat --minimal
 ```
 
-只安装 UI 或 AI：
+仅安装桌面 UI，或仅安装 AI 相关依赖（含 chat/report 与 factors）：
 
 ```powershell
 .\init.bat --ui
@@ -70,29 +70,29 @@ uv run python -m astra_trade --version
 ## 后台进程
 
 ```powershell
-# 启动后台（Supervisor 会自动拉起 Agent Runtime、Trading Worker 与 Intel Worker）
-uv run python -m astra_trade.apps.supervisor.main
+# 启动后台（单后台进程内运行各业务模块与运行时）
+uv run python -m astra_trade.backend.main
 
-# 或通过 Launcher：自动执行迁移、连接/启动 Supervisor，并打开桌面 UI
-uv run python -m astra_trade.apps.launcher.main
+# 或通过 Launcher：自动执行迁移、连接/启动后台服务，并打开桌面 UI
+uv run python -m astra_trade.launcher.main
 
 # 只启动后台，不打开 UI
-uv run python -m astra_trade.apps.launcher.main --no-ui
+uv run python -m astra_trade.launcher.main --no-ui
 
-# 先停止已在运行的 Supervisor（含 Agent/Worker/Intel），再拉起全新后端；
+# 先停止已在运行的 后台服务，再拉起全新后端；
 # IDE 调试时用，保证控制台能看到完整日志
-uv run python -m astra_trade.apps.launcher.main --restart
+uv run python -m astra_trade.launcher.main --restart
 
 # 开机自启动管理（Windows）
-uv run python -m astra_trade.apps.launcher.main --install-autostart
-uv run python -m astra_trade.apps.launcher.main --autostart-status
-uv run python -m astra_trade.apps.launcher.main --uninstall-autostart
+uv run python -m astra_trade.launcher.main --install-autostart
+uv run python -m astra_trade.launcher.main --autostart-status
+uv run python -m astra_trade.launcher.main --uninstall-autostart
 ```
 
-Supervisor 监听 `127.0.0.1:8765`，Agent/Worker/Intel API 分别使用 `8766/8767/8768`（Intel 默认开启，可通过 `ASTRA_INTEL_ENABLED=false` 关闭）。
-管理接口需要 `X-Astra-Token`，令牌文件为 `data/supervisor.token`。
+后台服务监听 `127.0.0.1:8765`，全部业务 API 与 WebSocket 均由该单端口提供服务（Intel 默认开启，可通过 `ASTRA_INTEL_ENABLED=false` 关闭）。
+管理接口需要 `X-Astra-Token`，令牌文件为 `data/backend.token`。
 
-开发环境下 Supervisor/Agent/Worker 的日志直接汇入启动它们的控制台，
+开发环境下后台服务的日志直接汇入启动它们的控制台，
 Launcher 拉起后端后会常驻（提示「Launcher 已常驻转发控制台日志」），
 保证 IDE 运行会话持续接收输出；Ctrl+C 只退出 Launcher，后台仍在运行，
 希望拉起后立即返回可设 `ASTRA_LOG_CONSOLE=false`。IDE 中再次运行会复用
@@ -100,19 +100,19 @@ Launcher 拉起后端后会常驻（提示「Launcher 已常驻转发控制台�
 打包版拉起后即返回，行为不变。也可手动优雅停止：
 
 ```powershell
-$token = (Get-Content data\supervisor.token -Raw).Trim()
+$token = (Get-Content data\backend.token -Raw).Trim()
 Invoke-RestMethod -Uri http://127.0.0.1:8765/api/shutdown -Method Post -Headers @{ "X-Astra-Token" = $token }
 ```
 
 ## 数据库备份
 
 ```powershell
-uv run python -m astra_trade.libs.storage.backup --status
-uv run python -m astra_trade.libs.storage.backup --backup
-uv run python -m astra_trade.libs.storage.backup --restore data/backups/astra_trade_xxx.db --force
+uv run python -m astra_trade.backend.infra.db.backup --status
+uv run python -m astra_trade.backend.infra.db.backup --backup
+uv run python -m astra_trade.backend.infra.db.backup --restore data/backups/astra_trade_xxx.db --force
 ```
 
-恢复前必须先停止 Supervisor 与全部子进程。
+恢复前必须先停止后台服务。
 
 ## 打包
 
@@ -121,7 +121,7 @@ uv sync --extra ui
 uv run pyinstaller packaging/astra_trade.spec --clean --noconfirm
 ```
 
-输出 `dist/AstraTrade/AstraTrade.exe`（onedir）。打包版按 `--role` 启动 Supervisor/Agent/Worker/Intel/Desktop。
+输出 `dist/AstraTrade/AstraTrade.exe`（onedir）。打包版按 `--role` 启动 `backend` / `desktop`（默认 `launcher`）。
 
 
 ## 可选依赖

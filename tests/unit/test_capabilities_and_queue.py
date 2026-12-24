@@ -5,19 +5,20 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 
-from astra_trade.apps.agent.capabilities import (
+from astra_trade.backend.modules.agent.auto.service.capabilities.base import (
     AiTaskSpec,
     Capability,
-    CapabilityRegistry,
     ContextProvider,
 )
-from astra_trade.apps.agent.runtime.request_queue import (
+from astra_trade.backend.modules.agent.auto.service.capabilities.registry import CapabilityRegistry
+from astra_trade.backend.modules.agent.common.request_queue import (
     AnalysisRequest,
     AnalysisRequestQueue,
 )
-from astra_trade.libs.common.config.settings import Settings
-from astra_trade.libs.domain.ai_tasks import get_ai_task_codes
-from astra_trade.libs.prompts import PromptKind, PromptRegistry, PromptSection
+from astra_trade.backend.modules.agent.prompts.registry import PromptRegistry
+from astra_trade.backend.modules.agent.prompts.section import PromptKind, PromptSection
+from astra_trade.common.config.settings import Settings
+from astra_trade.common.domain.ai_tasks import get_ai_task_codes
 
 
 async def test_capability_registry_collects_sections_with_timeout_degradation(
@@ -87,7 +88,7 @@ async def test_capability_registry_collects_sections_with_timeout_degradation(
         assert isinstance(slow_val, dict)
         assert slow_val["available"] is False
     finally:
-        from astra_trade.libs.domain import ai_tasks as mod
+        from astra_trade.common.domain import ai_tasks as mod
 
         mod._TASK_REGISTRY.pop("demo_cap_task", None)
 

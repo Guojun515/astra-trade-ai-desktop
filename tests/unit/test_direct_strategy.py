@@ -8,10 +8,25 @@ import pytest
 from fakes import FakeTradingAdapter
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from astra_trade.apps.worker.backend import WorkerToolBackend
-from astra_trade.libs.common.time import utc_now_ms
-from astra_trade.libs.domain.risk import RiskConfig, RiskRecordType, TakeProfitMode
-from astra_trade.libs.domain.strategy import (
+from astra_trade.backend.modules.agent.repository.agent_repository import AgentRepository
+from astra_trade.backend.modules.exchange.repository.leverage_repository import LeverageRepository
+from astra_trade.backend.modules.market.common.freshness import MarketFreshnessGuard
+from astra_trade.backend.modules.market.common.in_memory import InMemoryMarketData
+from astra_trade.backend.modules.trading.engine.direct.engine import DirectStrategyEngine
+from astra_trade.backend.modules.trading.engine.dispatcher import StrategyEngine
+from astra_trade.backend.modules.trading.engine.engine import TradingEngine
+from astra_trade.backend.modules.trading.engine.grid import EngineGridPort
+from astra_trade.backend.modules.trading.engine.grid.engine import GridStrategyEngine
+from astra_trade.backend.modules.trading.repository.risk_repository import RiskRepository
+from astra_trade.backend.modules.trading.repository.strategy_repository import StrategyRepository
+from astra_trade.backend.modules.trading.repository.trading_repository import TradingRepository
+from astra_trade.backend.modules.trading.service import TradingAccountService
+from astra_trade.backend.modules.trading.service.account_service import AccountManager
+from astra_trade.backend.modules.trading.service.order_service import OrderManager
+from astra_trade.backend.modules.trading.service.position_service import PositionManager
+from astra_trade.backend.modules.trading.service.risk_service import RiskManager
+from astra_trade.common.domain.risk import RiskConfig, RiskRecordType, TakeProfitMode
+from astra_trade.common.domain.strategy import (
     DirectConfig,
     GridConfig,
     GridMode,
@@ -20,26 +35,11 @@ from astra_trade.libs.domain.strategy import (
     StrategyStatus,
     StrategyValidationError,
 )
-from astra_trade.libs.domain.trading import (
+from astra_trade.common.domain.trading import (
     PositionSide,
     PositionSnapshot,
 )
-from astra_trade.libs.market.freshness import MarketFreshnessGuard
-from astra_trade.libs.market.in_memory import InMemoryMarketData
-from astra_trade.libs.storage.repositories.agent import AgentRepository
-from astra_trade.libs.storage.repositories.leverage import LeverageRepository
-from astra_trade.libs.storage.repositories.risk import RiskRepository
-from astra_trade.libs.storage.repositories.strategy import StrategyRepository
-from astra_trade.libs.storage.repositories.trading import TradingRepository
-from astra_trade.libs.strategy.direct.engine import DirectStrategyEngine
-from astra_trade.libs.strategy.dispatcher import StrategyEngine
-from astra_trade.libs.strategy.grid.engine import GridStrategyEngine
-from astra_trade.libs.strategy.grid.port import EngineGridPort
-from astra_trade.libs.trading.account.manager import AccountManager
-from astra_trade.libs.trading.engine.engine import TradingEngine
-from astra_trade.libs.trading.order.manager import OrderManager
-from astra_trade.libs.trading.position.manager import PositionManager
-from astra_trade.libs.trading.risk.manager import RiskManager
+from astra_trade.common.utils.time import utc_now_ms
 
 
 async def build_services(
@@ -207,7 +207,7 @@ async def test_direct_stop_loss_executes_without_agent(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     """验证 Agent 不在线时本地止损仍可平仓。"""
-    from astra_trade.libs.trading.risk.manager import StopLossMonitor
+    from astra_trade.backend.modules.trading.service.risk_service import StopLossMonitor
 
     strategies, trading_repo, risk, trading, market = await build_services(session_factory)
     strategy = await strategies.create(direct_strategy())
@@ -391,7 +391,7 @@ async def test_worker_create_strategy_keeps_account_scope(
     direct = DirectStrategyEngine(strategies, trading, risk, market)
     grid = GridStrategyEngine(strategies, EngineGridPort(trading), risk, market)
     dispatcher = StrategyEngine(strategies, direct, grid, risk, market)
-    backend = WorkerToolBackend(
+    backend = TradingAccountService(
         market=market,
         trading=trading,
         strategies=dispatcher,
@@ -431,7 +431,7 @@ async def test_worker_preflight_reports_margin_limits(
     direct = DirectStrategyEngine(strategies, trading, risk, market)
     grid = GridStrategyEngine(strategies, EngineGridPort(trading), risk, market)
     dispatcher = StrategyEngine(strategies, direct, grid, risk, market)
-    backend = WorkerToolBackend(
+    backend = TradingAccountService(
         market=market,
         trading=trading,
         strategies=dispatcher,
@@ -580,7 +580,7 @@ async def test_worker_create_strategy_budget_follows_risk_limit(
     direct = DirectStrategyEngine(strategies, trading, risk, market)
     grid = GridStrategyEngine(strategies, EngineGridPort(trading), risk, market)
     dispatcher = StrategyEngine(strategies, direct, grid, risk, market)
-    backend = WorkerToolBackend(
+    backend = TradingAccountService(
         market=market,
         trading=trading,
         strategies=dispatcher,
@@ -612,12 +612,12 @@ def _worker_backend(
     trading: TradingEngine,
     strategies: StrategyRepository,
     trading_repo: TradingRepository,
-) -> WorkerToolBackend:
-    """构造只读工具测试用的 Worker 后端。"""
+) -> TradingAccountService:
+    """构造只读工具测试用的交易账户服务。"""
     direct = DirectStrategyEngine(strategies, trading, risk, market)
     grid = GridStrategyEngine(strategies, EngineGridPort(trading), risk, market)
     dispatcher = StrategyEngine(strategies, direct, grid, risk, market)
-    return WorkerToolBackend(
+    return TradingAccountService(
         market=market,
         trading=trading,
         strategies=dispatcher,
@@ -979,7 +979,7 @@ async def test_worker_edit_strategy_updates_direct_parameters(
     # 杠杆由账户-合约配置统一维护，策略编辑不再接受请求里的杠杆值。
     leverage = LeverageRepository(session_factory, account_id=1)
     await leverage.save([{"symbol": "BTC-USDT", "lever_rate": 4}])
-    backend = WorkerToolBackend(
+    backend = TradingAccountService(
         market=market,
         trading=trading,
         strategies=dispatcher,
@@ -1038,7 +1038,7 @@ async def test_worker_edit_strategy_updates_grid_parameters(
     direct = DirectStrategyEngine(strategies, trading, risk, market)
     grid = GridStrategyEngine(strategies, EngineGridPort(trading), risk, market)
     dispatcher = StrategyEngine(strategies, direct, grid, risk, market)
-    backend = WorkerToolBackend(
+    backend = TradingAccountService(
         market=market,
         trading=trading,
         strategies=dispatcher,
@@ -1117,7 +1117,7 @@ async def test_worker_edit_strategy_rejects_active_statuses(
     direct = DirectStrategyEngine(strategies, trading, risk, market)
     grid = GridStrategyEngine(strategies, EngineGridPort(trading), risk, market)
     dispatcher = StrategyEngine(strategies, direct, grid, risk, market)
-    backend = WorkerToolBackend(
+    backend = TradingAccountService(
         market=market,
         trading=trading,
         strategies=dispatcher,
@@ -1155,7 +1155,7 @@ async def test_worker_edit_strategy_rejects_open_position(
     direct = DirectStrategyEngine(strategies, trading, risk, market)
     grid = GridStrategyEngine(strategies, EngineGridPort(trading), risk, market)
     dispatcher = StrategyEngine(strategies, direct, grid, risk, market)
-    backend = WorkerToolBackend(
+    backend = TradingAccountService(
         market=market,
         trading=trading,
         strategies=dispatcher,
@@ -1234,6 +1234,249 @@ async def test_grid_close_all_avoids_idempotency_conflict_across_closes(
     assert len(second_orders) == 1
     assert second_orders[0].local_order_id != first_orders[0].local_order_id
     assert second_orders[0].volume == Decimal("3")
+
+
+class _RecordingSignalUpdater:
+    """记录信号状态回写的测试替身。"""
+
+    def __init__(self) -> None:
+        self.transitions: list[tuple[str, str]] = []
+        self.closed_strategies: list[tuple[str, str]] = []
+
+    async def transition_status(
+        self,
+        signal_id: str,
+        *,
+        new_status: str,
+        expected_statuses: object = None,
+        reject_code: object = None,
+    ) -> bool:
+        self.transitions.append((signal_id, new_status))
+        return True
+
+    async def close_signals_for_strategy(
+        self,
+        strategy_id: str,
+        *,
+        new_status: str = "closed",
+    ) -> int:
+        self.closed_strategies.append((strategy_id, new_status))
+        return 1
+
+
+async def _manual_close_direct_fixture(
+    session_factory: async_sessionmaker[AsyncSession],
+    *,
+    volume: str,
+) -> tuple[StrategyRepository, StrategyDefinition, TradingRepository, _RecordingSignalUpdater, dict[str, object]]:
+    """构造 DIRECT 策略已开仓并带本地持仓的手动平仓环境。"""
+    from types import SimpleNamespace
+
+    import astra_trade.backend.modules.trading.service.query_service as query_service
+
+    strategies, trading_repo, risk, trading, market = await build_services(session_factory)
+    strategy = await strategies.create(
+        StrategyDefinition(
+            strategy_id="str_direct_manual",
+            name="手动平仓联动",
+            symbol="BTC-USDT",
+            mode=StrategyMode.DIRECT,
+            status=StrategyStatus.DRAFT,
+            direct=DirectConfig(
+                direction="long",
+                amount=Decimal("100"),
+                leverage=2,
+                contract_size=Decimal("1"),
+                price_tick=Decimal("0.01"),
+                signal_id="sig_manual_1",
+            ),
+            created_at_ms=utc_now_ms(),
+            updated_at_ms=utc_now_ms(),
+        )
+    )
+    signals = _RecordingSignalUpdater()
+    direct = DirectStrategyEngine(
+        strategies, trading, risk, market, signal_status=signals  # type: ignore[arg-type]
+    )
+    grid = GridStrategyEngine(strategies, EngineGridPort(trading), risk, market)
+    dispatcher = StrategyEngine(strategies, direct, grid, risk, market)
+    await direct.start(strategy)
+    await trading_repo.replace_positions(
+        [
+            PositionSnapshot(
+                symbol="BTC-USDT",
+                position_side=PositionSide.LONG,
+                margin_mode="cross",
+                volume=Decimal("2"),
+                available=Decimal("2"),
+                entry_price=Decimal("100"),
+                mark_price=Decimal("100"),
+                unrealized_pnl=Decimal("0"),
+                leverage=2,
+            )
+        ]
+    )
+    account = SimpleNamespace(
+        trading=trading,
+        strategy_repository=strategies,
+        strategies=dispatcher,
+        risk=risk,
+        grid=grid,
+        signal_status=signals,
+    )
+    runtime = SimpleNamespace(account=lambda _key=None: account)
+    return strategies, strategy, trading_repo, signals, {
+        "runtime": runtime,
+        "query_service": query_service,
+        "volume": volume,
+    }
+
+
+async def test_manual_close_full_position_stops_direct_strategy_and_closes_signal(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """手动全平持仓应联动把 DIRECT 策略置为 STOPPED 并收口关联信号。"""
+    strategies, strategy, _, signals, env = await _manual_close_direct_fixture(
+        session_factory, volume="2"
+    )
+    query_service = env["query_service"]
+    result = await query_service.close_position(  # type: ignore[attr-defined]
+        env["runtime"],
+        None,
+        {"symbol": "BTC-USDT", "position_side": "long", "volume": "2"},
+    )
+
+    assert result["strategy_ids"] == [strategy.strategy_id]
+    assert result["local_order_id"]
+    latest = await strategies.get(strategy.strategy_id)
+    assert latest is not None and latest.status is StrategyStatus.STOPPED
+    assert ("sig_manual_1", "closed") in signals.transitions
+    assert (strategy.strategy_id, "closed") in signals.closed_strategies
+    events = await strategies.list_executions(strategy.strategy_id)
+    closed_ev = next(item for item in events if item["event_type"] == "position_closed")
+    closed_payload = closed_ev["payload"]
+    assert closed_payload["exit_cause"] == "manual"
+    assert closed_payload["mfe_r"] is not None
+    assert closed_payload["mae_r"] is not None
+
+
+async def test_direct_stop_writes_attribution_fields(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """停止策略的 STOPPED 事件也必须写入 exit_cause / mfe_r / mae_r。"""
+    strategies, _, risk, trading, market = await build_services(session_factory)
+    strategy = await strategies.create(direct_strategy())
+    engine = DirectStrategyEngine(strategies, trading, risk, market)
+    await engine.start(strategy)
+    await engine.stop(
+        await strategies.get(strategy.strategy_id),
+        reason="手工停止",
+        exit_kind="manual_stop",
+    )
+    events = await strategies.list_executions(strategy.strategy_id)
+    stopped = next(item for item in events if item["event_type"] == "stopped")
+    payload = stopped["payload"]
+    assert payload["exit_cause"] == "manual"
+    assert payload["exit_kind"] == "manual_stop"
+    assert payload["mfe_r"] is not None
+    assert payload["mae_r"] is not None
+
+
+def test_direct_plan_rejects_structure_stop_wider_than_max_atr() -> None:
+    """显式结构止损距离超过 2.0×ATR 时必须拒绝，恰好等于 2.0×ATR 时应放行。"""
+    from astra_trade.backend.modules.trading.engine.direct.planner import build_direct_plan
+
+    def _config(stop: Decimal | None) -> DirectConfig:
+        return DirectConfig(
+            direction="long",
+            amount=Decimal("100"),
+            leverage=2,
+            contract_size=Decimal("1"),
+            price_tick=Decimal("0.01"),
+            min_volume=Decimal("1"),
+            entry_type="limit",
+            entry_price=Decimal("100"),
+            stop_loss_price=stop,
+        )
+
+    # 1) 2.0×ATR + 最小步长（100 - 89.99 = 10.01 = 2.002×ATR）-> 拒绝
+    with pytest.raises(StrategyValidationError, match=r"2\.0"):
+        build_direct_plan(
+            strategy_id="str_wide",
+            symbol="BTC-USDT",
+            config=_config(Decimal("89.99")),
+            entry_price=Decimal("100"),
+            atr=Decimal("5"),
+            atr_multiplier=Decimal("2"),
+        )
+    # 2) 恰好等于 2.0×ATR（100 - 90 = 10 = 2.0×ATR）-> 放行
+    exact = build_direct_plan(
+        strategy_id="str_exact",
+        symbol="BTC-USDT",
+        config=_config(Decimal("90")),
+        entry_price=Decimal("100"),
+        atr=Decimal("5"),
+        atr_multiplier=Decimal("2"),
+    )
+    assert exact.stop_loss_price == Decimal("90")
+    # 3) 结构止损窄于兜底（1.2×ATR < 2.0×ATR）-> 采用结构止损
+    ok = build_direct_plan(
+        strategy_id="str_ok",
+        symbol="BTC-USDT",
+        config=_config(Decimal("94")),
+        entry_price=Decimal("100"),
+        atr=Decimal("5"),
+        atr_multiplier=Decimal("2"),
+    )
+    assert ok.stop_loss_price == Decimal("94")
+
+
+async def test_worker_preflight_rejects_wide_structure_stop(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """策略风险预检对超过 2.0×ATR 的止损返回结构化拒绝而非抛异常。"""
+    strategies, trading_repo, risk, trading, market = await build_services(session_factory)
+    backend = _worker_backend(market, risk, trading, strategies, trading_repo)
+    await trading.refresh_account()
+
+    result = await backend.check_strategy_risk(
+        {
+            "symbol": "BTC-USDT",
+            "mode": "DIRECT",
+            "direction": "long",
+            "amount": "100",
+            "leverage": 2,
+            "entry_type": "limit",
+            "entry_price": "100",
+            "stop_loss_price": "89.9",
+        }
+    )
+
+    assert result["approved"] is False
+    assert result["checks"]["stop_distance_cap"] is False
+    assert "2.0" in result["reason"]
+
+
+async def test_manual_close_partial_keeps_direct_strategy_running(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """手动部分减仓不应停止策略或收口信号。"""
+    strategies, strategy, _, signals, env = await _manual_close_direct_fixture(
+        session_factory, volume="1"
+    )
+    query_service = env["query_service"]
+    result = await query_service.close_position(  # type: ignore[attr-defined]
+        env["runtime"],
+        None,
+        {"symbol": "BTC-USDT", "position_side": "long", "volume": "1"},
+    )
+
+    assert "strategy_ids" not in result
+    assert result["local_order_id"]
+    latest = await strategies.get(strategy.strategy_id)
+    assert latest is not None and latest.status is StrategyStatus.RUNNING
+    assert signals.transitions == []
+    assert signals.closed_strategies == []
 
 
 async def test_direct_close_avoids_idempotency_conflict_across_closes(

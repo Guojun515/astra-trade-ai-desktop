@@ -22,9 +22,9 @@ def _app() -> Any:
 
 def _build_client(handler: Any) -> Any:
     """构造指向 MockTransport 的 API 客户端，用于断言真实请求参数。"""
-    from astra_trade.apps.desktop.services.api_client import SupervisorApiClient
+    from astra_trade.desktop.api.api_client import BackendApiClient
 
-    client = SupervisorApiClient("http://astra.test", "token")
+    client = BackendApiClient("http://astra.test", "token")
     client._client.close()
     client._client = httpx.Client(
         base_url="http://astra.test",
@@ -83,7 +83,7 @@ def test_client_passes_account_id_on_write_requests() -> None:
 
 def test_context_scope_text_tracks_account() -> None:
     """上下文把账户信息拼成交易所 · 类型 · 名称 的作用域文案。"""
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
+    from astra_trade.desktop.stores.context import DesktopContext
 
     context = DesktopContext()
     assert context.account_scope() == "未配置账户"
@@ -105,8 +105,8 @@ def test_context_scope_text_tracks_account() -> None:
 
 def test_base_page_account_args_and_scope_text() -> None:
     """页面基类只在选中账户时生成参数，并把作用域追加到页头说明。"""
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.base import BasePage
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.views.base import BasePage
 
     app = _app()
     context = DesktopContext()
@@ -123,8 +123,8 @@ def test_base_page_account_args_and_scope_text() -> None:
 
 def test_global_page_ignores_account_scope() -> None:
     """全局配置页（account_scoped = False）不跟随账户联动。"""
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.base import BasePage
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.views.base import BasePage
 
     class _GlobalPage(BasePage):
         account_scoped = False
@@ -142,10 +142,10 @@ def test_global_page_ignores_account_scope() -> None:
 
 def test_business_pages_show_empty_state_without_account() -> None:
     """没有交易所账户时，业务页整页空态且不改后台取数。"""
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.dashboard import DashboardPage
-    from astra_trade.apps.desktop.views.exchange import ExchangePage
-    from astra_trade.apps.desktop.views.strategy import StrategyPage
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.views.config.exchange.exchange import ExchangePage
+    from astra_trade.desktop.views.overview.dashboard.dashboard import DashboardPage
+    from astra_trade.desktop.views.trading.strategy.strategy import StrategyPage
 
     app = _app()
     context = DesktopContext()
@@ -182,8 +182,8 @@ def test_business_pages_show_empty_state_without_account() -> None:
 
 def test_top_status_bar_exposes_current_account() -> None:
     """顶部栏保留账户明细，支持按 ID 回选并广播切换信号。"""
-    from astra_trade.apps.desktop.theme.tokens import LIGHT_TOKENS
-    from astra_trade.apps.desktop.widgets.top_status_bar import TopStatusBar
+    from astra_trade.desktop.components.layout.top_status_bar import TopStatusBar
+    from astra_trade.desktop.styles.tokens import LIGHT_TOKENS
 
     app = _app()
     bar = TopStatusBar(LIGHT_TOKENS)
@@ -230,7 +230,7 @@ def test_top_status_bar_exposes_current_account() -> None:
 
 def test_context_scope_marks_demo_and_hides_duplicated_name() -> None:
     """模拟账户加「模拟」前缀；名称与编码相同时只展示类型。"""
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
+    from astra_trade.desktop.stores.context import DesktopContext
 
     context = DesktopContext()
     context.apply_account(
@@ -266,8 +266,8 @@ def test_top_status_bar_demo_account_label() -> None:
     """下拉项只显示类型，完整编码放进悬浮提示。"""
     from PySide6.QtCore import Qt
 
-    from astra_trade.apps.desktop.theme.tokens import LIGHT_TOKENS
-    from astra_trade.apps.desktop.widgets.top_status_bar import TopStatusBar
+    from astra_trade.desktop.components.layout.top_status_bar import TopStatusBar
+    from astra_trade.desktop.styles.tokens import LIGHT_TOKENS
 
     app = _app()
     bar = TopStatusBar(LIGHT_TOKENS)
@@ -300,7 +300,7 @@ def test_top_status_bar_demo_account_label() -> None:
 
 def test_account_label_prefers_custom_name() -> None:
     """自定义名称参与展示，编码永远保留在悬浮提示中。"""
-    from astra_trade.apps.desktop.widgets.top_status_bar import TopStatusBar
+    from astra_trade.desktop.components.layout.top_status_bar import TopStatusBar
 
     label, tip = TopStatusBar._account_label(
         {
@@ -323,8 +323,8 @@ def test_account_label_prefers_custom_name() -> None:
 )
 def test_market_page_resets_cache_on_account_scope_change() -> None:
     """切换账户后行情页清空缓存、重置 K 线键并更新交易所徽章。"""
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.market import MarketPage
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.views.overview.market.market import MarketPage
 
     app = _app()
     context = DesktopContext()

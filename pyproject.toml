@@ -1,6 +1,6 @@
 [project]
 name = "astra-trade-ai"
-version = "0.2.1"
+version = "0.2.2"
 description = "AstraTrade AI — local AI automated trading system"
 license = "Apache-2.0"
 readme = "README.md"
@@ -32,6 +32,16 @@ ai = [
   "langchain-deepseek>=1.2.1",
   "mcp>=2.3.0",
 ]
+chat = [
+  "trafilatura>=2.0.0",
+  "pypdf>=5.0.0",
+  "python-docx>=1.1.0",
+  "openpyxl>=3.1.0",
+  "markdown-it-py>=3.0.0",
+  "jinja2>=3.1.0",
+  "langgraph-checkpoint-sqlite>=2.0.0",
+  "xhtml2pdf>=0.2.16",
+]
 factors = [
   "pandas>=2.2.0",
 ]
@@ -46,12 +56,9 @@ dev = [
 ]
 
 [project.scripts]
-astra-trade = "astra_trade.apps.launcher.main:main"
-astra-supervisor = "astra_trade.apps.supervisor.main:main"
-astra-agent = "astra_trade.apps.agent.main:main"
-astra-worker = "astra_trade.apps.worker.main:main"
-astra-intel = "astra_trade.apps.intel.main:main"
-astra-desktop = "astra_trade.apps.desktop.app:main"
+astra-trade = "astra_trade.launcher.main:main"
+astra-backend = "astra_trade.backend.main:main"
+astra-desktop = "astra_trade.desktop.main:main"
 
 [build-system]
 requires = ["hatchling"]
@@ -64,7 +71,7 @@ packages = ["src/astra_trade"]
 target-version = "py311"
 line-length = 100
 src = ["src", "tests"]
-extend-exclude = ["src/astra_trade/libs/storage/migrations/versions", ".astra_tmp"]
+extend-exclude = ["src/astra_trade/backend/infra/db/migrations/versions", ".astra_tmp"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM", "RUF", "D"]
@@ -76,11 +83,16 @@ convention = "google"
 
 [tool.ruff.lint.per-file-ignores]
 # FastAPI 依赖注入惯用 `Body(...)`，B008 在此不适用。
-"src/astra_trade/apps/supervisor/api.py" = ["B008"]
-"src/astra_trade/apps/worker/api/app.py" = ["B008"]
-"src/astra_trade/apps/intel/api/app.py" = ["B008"]
+"src/astra_trade/backend/app.py" = ["B008"]
+"src/astra_trade/backend/modules/*/api/*.py" = ["B008"]
+"src/astra_trade/backend/modules/*/api/__init__.py" = ["B008"]
 # 测试替身与测试函数不强制完整 docstring；`pytest.raises(Exception)` 用于验证 schema 拒绝。
 "tests/**" = ["D101", "D102", "D107", "B017", "B009"]
+# 迁移自旧 libs/ 的遗留端口文件（历史 docstring 缺口，逐步补齐）
+"src/astra_trade/backend/modules/trading/engine/grid/engine_port.py" = ["D102", "D103", "D107"]
+"src/astra_trade/backend/modules/trading/engine/grid/trading_port.py" = ["D102", "D103", "D107"]
+"src/astra_trade/backend/modules/trading/job/stop_loss_monitor.py" = ["D102", "D103", "D107"]
+"src/astra_trade/backend/modules/trading/common/risk_helpers.py" = ["D102", "D103", "D107"]
 
 [tool.ruff.format]
 quote-style = "double"
@@ -93,17 +105,16 @@ show_error_codes = true
 plugins = ["pydantic.mypy"]
 
 [[tool.mypy.overrides]]
-module = ["PySide6.*", "shiboken6.*", "alembic.*", "langgraph.*", "pyqtgraph.*", "talib", "talib.*", "pandas", "pandas.*"]
+module = ["PySide6.*", "shiboken6.*", "alembic.*", "langgraph.*", "pyqtgraph.*", "talib", "talib.*", "pandas", "openpyxl", "reportlab.*", "xhtml2pdf"]
 ignore_missing_imports = true
 
 # PySide6 在无 UI 依赖的开发环境中不可用；这些模块由可选 UI 冒烟测试覆盖。
 [[tool.mypy.overrides]]
 module = [
-  "astra_trade.apps.desktop.views.*",
-  "astra_trade.apps.desktop.widgets.*",
-  "astra_trade.apps.desktop.charts.*",
-  "astra_trade.apps.desktop.main_window",
-  "astra_trade.apps.desktop.app",
+  "astra_trade.desktop.views.*",
+  "astra_trade.desktop.components.*",
+  "astra_trade.desktop.layouts.*",
+  "astra_trade.desktop.main",
 ]
 ignore_errors = true
 

@@ -7,8 +7,10 @@ from decimal import Decimal
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from astra_trade.libs.domain.errors import RiskRejectedError
-from astra_trade.libs.domain.risk import (
+from astra_trade.backend.modules.trading.repository.risk_repository import RiskRepository
+from astra_trade.backend.modules.trading.service.risk_service import RiskManager, StopLossMonitor
+from astra_trade.common.domain.errors import RiskRejectedError
+from astra_trade.common.domain.risk import (
     ProtectionSource,
     ProtectionStatus,
     RiskConfig,
@@ -16,7 +18,7 @@ from astra_trade.libs.domain.risk import (
     RiskRecordType,
     TakeProfitMode,
 )
-from astra_trade.libs.domain.trading import (
+from astra_trade.common.domain.trading import (
     AccountSnapshot,
     OrderRequest,
     OrderSide,
@@ -24,8 +26,6 @@ from astra_trade.libs.domain.trading import (
     PositionSide,
     PositionSnapshot,
 )
-from astra_trade.libs.storage.repositories.risk import RiskRepository
-from astra_trade.libs.trading.risk.manager import RiskManager, StopLossMonitor
 
 
 def open_request(**overrides: object) -> OrderRequest:
@@ -775,4 +775,6 @@ async def test_risk_config_trailing_stop_roundtrip(
     assert abs(loaded.breakeven_trigger_atr - Decimal("1.5")) < Decimal("1e-9")
     assert abs(loaded.breakeven_fee_buffer - Decimal("0.002")) < Decimal("1e-9")
     assert abs(loaded.trailing_stop_atr - Decimal("0.8")) < Decimal("1e-9")
-    assert abs((loaded.take_profit_atr_multiplier or Decimal("0")) - Decimal("4.0")) < Decimal("1e-9")
+    assert abs((loaded.take_profit_atr_multiplier or Decimal("0")) - Decimal("4.0")) < Decimal(
+        "1e-9"
+    )

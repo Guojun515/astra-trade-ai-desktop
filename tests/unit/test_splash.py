@@ -17,7 +17,7 @@ def test_splash_geometry_and_module_status() -> None:
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QApplication, QLabel
 
-    from astra_trade.apps.desktop.startup_loading import AstraSplashScreen
+    from astra_trade.desktop.layouts.startup_loading import AstraSplashScreen
 
     app = QApplication.instance() or QApplication([])
     splash = AstraSplashScreen()
@@ -27,12 +27,12 @@ def test_splash_geometry_and_module_status() -> None:
     assert splash.findChildren(QLabel) == []
     assert splash._version.startswith("v")
 
-    splash.set_module_status("supervisor", "ready")
+    splash.set_module_status("backend", "ready")
     splash.set_module_status("agent", "ready")
     splash.set_module_status("worker", "loading")
     app.processEvents()
     assert splash.module_states == {
-        "supervisor": "ready",
+        "backend": "ready",
         "agent": "ready",
         "worker": "loading",
     }
@@ -45,16 +45,16 @@ def test_splash_legacy_status_and_finish_callback() -> None:
     """验证 launcher 文案映射、进度与淡出回调。"""
     from PySide6.QtWidgets import QApplication
 
-    from astra_trade.apps.desktop.startup_loading import StartupLoading
+    from astra_trade.desktop.layouts.startup_loading import StartupLoading
 
     app = QApplication.instance() or QApplication([])
     loading = StartupLoading()
     loading.show()
     loading.set_status("正在启动后台服务…")
-    assert loading.module_states["supervisor"] == "loading"
+    assert loading.module_states["backend"] == "loading"
     loading.set_status("正在等待 Agent / Trading Worker 就绪…")
     assert loading.module_states == {
-        "supervisor": "ready",
+        "backend": "ready",
         "agent": "ready",
         "worker": "loading",
     }

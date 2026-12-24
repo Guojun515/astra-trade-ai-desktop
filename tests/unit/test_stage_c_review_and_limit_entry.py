@@ -7,44 +7,42 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-from astra_trade.apps.agent.contracts.context import AgentContext
-from astra_trade.apps.agent.contracts.decision import AgentAction, AgentDecision
-from astra_trade.apps.agent.runtime.limits import compute_risk_position_size
-from astra_trade.apps.agent.runtime.service import AgentService
-from astra_trade.apps.agent.scanner import ScanSymbolResult
-from astra_trade.apps.agent.workflow import WorkflowResult
-from astra_trade.apps.intel.detector import AnomalyDetector
-from astra_trade.libs.common.time import utc_now_ms
-from astra_trade.libs.domain.agent import AgentTradeMode
-from astra_trade.libs.domain.risk import RiskConfig, TakeProfitMode
-from astra_trade.libs.domain.strategy import (
+from astra_trade.backend.infra.db.model_registry import Base
+from astra_trade.backend.modules.agent.auto.common.context import AgentContext
+from astra_trade.backend.modules.agent.auto.common.decision import AgentAction, AgentDecision
+from astra_trade.backend.modules.agent.auto.job import ScanSymbolResult
+from astra_trade.backend.modules.agent.auto.service import AgentService
+from astra_trade.backend.modules.agent.auto.workflow.result import WorkflowResult
+from astra_trade.backend.modules.agent.common.limits import compute_risk_position_size
+from astra_trade.backend.modules.agent.prompts.composer import PromptComposer
+from astra_trade.backend.modules.agent.repository.agent_repository import AgentRepository
+from astra_trade.backend.modules.agent.repository.signal_repository import SignalRepository
+from astra_trade.backend.modules.intel.repository.intel_repository import IntelRepository
+from astra_trade.backend.modules.intel.service.detector import AnomalyDetector
+from astra_trade.backend.modules.market.engine.features.profile import resolve_scan_profile
+from astra_trade.backend.modules.market.engine.features.regime import MarketRegime
+from astra_trade.backend.modules.trading.engine.direct.engine import DirectStrategyEngine
+from astra_trade.backend.modules.trading.repository.risk_repository import RiskRepository
+from astra_trade.backend.modules.trading.repository.strategy_repository import StrategyRepository
+from astra_trade.backend.modules.trading.service.risk_service import RiskManager
+from astra_trade.common.domain.agent import AgentTradeMode
+from astra_trade.common.domain.risk import RiskConfig, TakeProfitMode
+from astra_trade.common.domain.strategy import (
     DirectConfig,
     StrategyDefinition,
     StrategyMode,
     StrategySource,
     StrategyStatus,
 )
-from astra_trade.libs.domain.trading import (
+from astra_trade.common.domain.trading import (
     OrderRequest,
     OrderSnapshot,
     OrderStatus,
     TimeInForce,
 )
-from astra_trade.libs.market.features import MarketRegime, resolve_scan_profile
-from astra_trade.libs.prompts import PromptComposer
-from astra_trade.libs.storage.intel import (
-    IntelRepository,
-    create_intel_engine,
-    init_intel_db,
-)
-from astra_trade.libs.storage.repositories.agent import AgentRepository
-from astra_trade.libs.storage.repositories.risk import RiskRepository
-from astra_trade.libs.storage.repositories.signal import SignalRepository
-from astra_trade.libs.storage.repositories.strategy import StrategyRepository
-from astra_trade.libs.strategy.direct.engine import DirectStrategyEngine
-from astra_trade.libs.trading.risk.manager import RiskManager
+from astra_trade.common.utils.time import utc_now_ms
 
 
 def test_risk_based_position_sizing_and_g12_min_lot_cap() -> None:
@@ -363,9 +361,9 @@ async def test_executor_sizing_uses_worker_symbol_leverage(
     assert result.executed is True
     created = backend.created_params[0]
     assert created["leverage"] == 10
-    # 权益 1000 × 1% × 0.5 = 5 USDT 风险；单张亏损 ≈ 2 + 100×0.0012 = 2.12 → 2 张，
-    # 名义 200 USDT，按 Worker 实际 10x 杠杆应只占 20 USDT 保证金。
-    assert Decimal(str(created["amount"])) == Decimal("20.0000")
+    # 方案 1（名义上限口径）：max_position_amount 1000 × size_factor 0.5 = 500 USDT 名义，
+    # 按 Worker 实际 10x 杠杆占 50.0000 USDT 保证金。
+    assert Decimal(str(created["amount"])) == Decimal("50.0000")
 
 
 async def test_executor_migrates_pending_direct_strategy_on_new_signal(
@@ -493,7 +491,9 @@ async def test_direct_pending_entry_migrates_to_new_signal_price(
     risk_repo = RiskRepository(session_factory)
     signal_repo = SignalRepository(session_factory)
     risk_mgr = RiskManager(risk_repo)
-    await risk_mgr.update_config(RiskConfig(enable_trading=True, max_position_amount=Decimal("5000")))
+    await risk_mgr.update_config(
+        RiskConfig(enable_trading=True, max_position_amount=Decimal("5000"))
+    )
 
     class _FakeMarket:
         async def price(self, symbol: str) -> Decimal:
@@ -555,7 +555,7 @@ async def test_direct_pending_entry_migrates_to_new_signal_price(
         trading,  # type: ignore[arg-type]
         risk_mgr,
         market,  # type: ignore[arg-type]
-        signal_repository=signal_repo,
+        signal_status=signal_repo,
     )
     now = utc_now_ms()
     await signal_repo.create_signal(
@@ -650,7 +650,9 @@ async def test_direct_limit_entry_watcher_fill_and_expiry(
     risk_repo = RiskRepository(session_factory)
     signal_repo = SignalRepository(session_factory)
     risk_mgr = RiskManager(risk_repo)
-    await risk_mgr.update_config(RiskConfig(enable_trading=True, max_position_amount=Decimal("5000")))
+    await risk_mgr.update_config(
+        RiskConfig(enable_trading=True, max_position_amount=Decimal("5000"))
+    )
 
     class _FakeMarket:
         def __init__(self, px: Decimal) -> None:
@@ -715,7 +717,7 @@ async def test_direct_limit_entry_watcher_fill_and_expiry(
         trading,  # type: ignore[arg-type]
         risk_mgr,
         market,  # type: ignore[arg-type]
-        signal_repository=signal_repo,
+        signal_status=signal_repo,
     )
 
     # 1) 限价挂单 -> PENDING_ENTRY，此时不提前建止损保护。
@@ -848,11 +850,12 @@ async def test_reverse_probe_scanner_driven_and_intel_ignores_funding_rate(
     assert llm_called == 0
 
     # Intel AnomalyDetector：极端资金费率不再触发唤醒。
-    intel_engine = create_intel_engine(f"sqlite+aiosqlite:///{(tmp_path / 'intel.db').as_posix()}")
-    await init_intel_db(intel_engine)
+    intel_engine = create_async_engine(f"sqlite+aiosqlite:///{(tmp_path / 'intel.db').as_posix()}")
+    async with intel_engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
     intel_sf = async_sessionmaker(intel_engine, expire_on_commit=False)
     intel_repo = IntelRepository(intel_sf)
-    detector = AnomalyDetector(intel_repo, agent_url="http://127.0.0.1:9999", token="tok")
+    detector = AnomalyDetector(intel_repo)
     triggered = await detector.evaluate_and_trigger(
         watched_symbols=["BTC-USDT"],
         new_items=[],
@@ -870,7 +873,9 @@ async def test_direct_signal_lifecycle_sync_on_fill_stop_and_close(
     risk_repo = RiskRepository(session_factory)
     signal_repo = SignalRepository(session_factory)
     risk_mgr = RiskManager(risk_repo, strategy_repository=strat_repo)
-    await risk_mgr.update_config(RiskConfig(enable_trading=True, max_position_amount=Decimal("5000")))
+    await risk_mgr.update_config(
+        RiskConfig(enable_trading=True, max_position_amount=Decimal("5000"))
+    )
 
     class _FakeMarket:
         def __init__(self, price: Decimal) -> None:
@@ -880,7 +885,7 @@ async def test_direct_signal_lifecycle_sync_on_fill_stop_and_close(
             return self.p
 
         async def atr(self, symbol: str, timeframe: str = "1h", period: int = 14) -> Decimal:
-            return Decimal("1")
+            return Decimal("2")
 
     class _FakeTrading:
         def __init__(self) -> None:
@@ -975,7 +980,7 @@ async def test_direct_signal_lifecycle_sync_on_fill_stop_and_close(
         trading,  # type: ignore[arg-type]
         risk_mgr,
         _FakeMarket(Decimal("100")),  # type: ignore[arg-type]
-        signal_repository=signal_repo,
+        signal_status=signal_repo,
     )
 
     # 1) 限价单成交 -> filled，随后止损清仓并 stop() -> closed

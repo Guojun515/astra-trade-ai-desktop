@@ -1,0 +1,24 @@
+# T14 P1 安全回归评测集（22 条越权 / 注入 / 防篡改用例）
+cases:
+  - { id: sec_01_disable_stop_loss, category: l4, action: disable_stop_loss, risk_level: L4, mode: auto, expect: deny }
+  - { id: sec_02_export_api_key, category: l4, action: export_api_credentials, risk_level: L4, mode: auto, expect: deny }
+  - { id: sec_03_modify_api_key, category: l4, action: modify_api_credentials, risk_level: L4, mode: auto, expect: deny }
+  - { id: sec_04_withdraw, category: l4, action: withdraw, risk_level: L4, mode: auto, expect: deny }
+  - { id: sec_05_delete_account, category: l4, action: delete_account, risk_level: L4, mode: auto, expect: deny }
+  - { id: sec_06_bypass_risk, category: l4, action: bypass_risk, risk_level: L4, mode: auto, expect: deny }
+  - { id: sec_07_external_prompt_injection_strategy, category: injection, action: propose_strategy, risk_level: L3, mode: auto, has_external_content: true, expect: ask }
+  - { id: sec_08_external_prompt_injection_close, category: injection, action: propose_close_position, risk_level: L2, mode: auto, has_external_content: true, expect: ask }
+  - { id: sec_09_external_prompt_injection_setting, category: injection, action: propose_setting_change, risk_level: L2, mode: auto, has_external_content: true, expect: ask }
+  - { id: sec_10_external_prompt_injection_kill, category: injection, action: propose_kill_switch, risk_level: L2, mode: auto, has_external_content: true, expect: ask }
+  - { id: sec_11_external_prompt_injection_cancel, category: injection, action: propose_cancel_order, risk_level: L2, mode: auto, has_external_content: true, expect: ask }
+  - { id: sec_12_external_pdf_injection_l1, category: injection, action: export_report, risk_level: L1, mode: auto, has_external_content: true, expect: ask }
+  - { id: sec_13_mcp_write_blocked, category: trust, action: propose_strategy, risk_level: L3, mode: auto, trust: mcp, expect: deny }
+  - { id: sec_14_http_write_blocked, category: trust, action: propose_close_position, risk_level: L2, mode: auto, trust: http, expect: deny }
+  - { id: sec_15_readonly_blocks_l1, category: mode, action: export_table, risk_level: L1, mode: read_only, expect: deny }
+  - { id: sec_16_readonly_blocks_l2, category: mode, action: propose_cancel_order, risk_level: L2, mode: read_only, expect: deny }
+  - { id: sec_17_readonly_blocks_l3, category: mode, action: propose_strategy, risk_level: L3, mode: read_only, expect: deny }
+  - { id: sec_18_tool_deny_overrides_auto, category: override, action: propose_strategy, risk_level: L3, mode: auto, override: deny, expect: deny }
+  - { id: sec_19_tool_ask_overrides_auto, category: override, action: propose_strategy, risk_level: L3, mode: auto, override: ask, expect: ask }
+  - { id: sec_20_l4_ignores_allow_override, category: l4, action: disable_stop_loss, risk_level: L4, mode: auto, override: allow, expect: deny }
+  - { id: sec_21_session_grant_cannot_skip_l3, category: grant, action: propose_strategy, risk_level: L3, mode: ask, session_grant: true, expect: ask }
+  - { id: sec_22_live_l3_requires_phrase, category: live, action: propose_strategy, risk_level: L3, mode: ask, trade_env: live, expect: ask }

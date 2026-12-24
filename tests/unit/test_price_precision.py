@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from decimal import Decimal
 
-from astra_trade.libs.common.money import clean_decimal, format_decimal
-from astra_trade.libs.domain.strategy import DirectConfig, GridConfig
-from astra_trade.libs.strategy.direct.planner import build_direct_plan
-from astra_trade.libs.strategy.grid.calculator import calculate_grid
+from astra_trade.backend.modules.trading.engine.direct.planner import build_direct_plan
+from astra_trade.backend.modules.trading.engine.grid.calculator import calculate_grid
+from astra_trade.common.domain.strategy import DirectConfig, GridConfig
+from astra_trade.common.utils.money import clean_decimal, format_decimal
 
 # SQLite 以 REAL 存储 Decimal 后回读得到的典型尾差。
 ARTIFACT_TICK = Decimal("0.1000000000000000055511151231257827")

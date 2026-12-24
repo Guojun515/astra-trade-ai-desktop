@@ -5,14 +5,14 @@ from __future__ import annotations
 import pytest
 
 from astra_trade import __version__
-from astra_trade.libs.common.ids import new_request_id
-from astra_trade.libs.common.money import format_decimal, quantize, to_decimal
-from astra_trade.libs.common.time import from_utc_ms, utc_now_ms
+from astra_trade.common.utils.ids import new_request_id
+from astra_trade.common.utils.money import format_decimal, quantize, to_decimal
+from astra_trade.common.utils.time import from_utc_ms, utc_now_ms
 
 
 def test_version() -> None:
     """验证包版本号与当前发布版本一致。"""
-    assert __version__ == "0.2.1"
+    assert __version__ == "0.2.2"
 
 
 def test_decimal_arithmetic() -> None:

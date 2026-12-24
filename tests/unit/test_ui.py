@@ -6,9 +6,9 @@ import importlib.util
 
 import pytest
 
-from astra_trade.apps.desktop.theme.styles import build_stylesheet
-from astra_trade.apps.desktop.theme.theme_manager import ThemeManager, ThemeName
-from astra_trade.apps.desktop.theme.tokens import DARK_TOKENS, LIGHT_TOKENS
+from astra_trade.desktop.styles.styles import build_stylesheet
+from astra_trade.desktop.styles.theme_manager import ThemeManager, ThemeName
+from astra_trade.desktop.styles.tokens import DARK_TOKENS, LIGHT_TOKENS
 
 
 def test_theme_tokens_are_red_up_green_down() -> None:
@@ -48,9 +48,10 @@ def test_theme_switch_applies_qss_before_listeners() -> None:
     """传入 app 时先发布新主题 QSS 再通知监听器，避免标题栏与页面错位切换。"""
     from PySide6.QtWidgets import QApplication
 
-    from astra_trade.apps.desktop.theme.theme_manager import current_stylesheet
+    from astra_trade.desktop.styles.theme_manager import current_stylesheet
 
     app = QApplication.instance() or QApplication([])
+    app.setStyleSheet("")
     manager = ThemeManager()
     observed: list[str] = []
     manager.add_listener(lambda _tokens: observed.append(current_stylesheet()))
@@ -70,8 +71,8 @@ def test_theme_qss_is_scoped_to_visible_page() -> None:
     """主题切换只刷新可见页面，隐藏页保留旧样式并在切回时补刷新。"""
     from PySide6.QtWidgets import QApplication
 
-    from astra_trade.apps.desktop.main_window import create_main_window
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
+    from astra_trade.desktop.layouts.main_window import create_main_window
+    from astra_trade.desktop.stores.context import DesktopContext
 
     app = QApplication.instance() or QApplication([])
     context = DesktopContext()
@@ -126,7 +127,7 @@ def test_main_window_smoke() -> None:
     """安装了 PySide6 时创建主窗口并切换页面。"""
     from PySide6.QtWidgets import QApplication, QLabel
 
-    from astra_trade.apps.desktop.main_window import create_main_window
+    from astra_trade.desktop.layouts.main_window import create_main_window
 
     app = QApplication.instance() or QApplication([])
     window = create_main_window()
@@ -160,7 +161,7 @@ def test_sidebar_supports_collapse() -> None:
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication
 
-    from astra_trade.apps.desktop.widgets.sidebar import Sidebar
+    from astra_trade.desktop.components.layout.sidebar import Sidebar
 
     app = QApplication.instance() or QApplication([])
     sidebar = Sidebar([("dashboard", "仪表盘"), ("market", "行情中心")], LIGHT_TOKENS)
@@ -218,7 +219,7 @@ def test_close_dialog_defaults_to_saved_action() -> None:
     """验证关闭对话框预选上次选择。"""
     from PySide6.QtWidgets import QApplication
 
-    from astra_trade.apps.desktop.widgets.close_dialog import CloseDialog
+    from astra_trade.desktop.components.layout.close_dialog import CloseDialog
 
     app = QApplication.instance() or QApplication([])
     dialog = CloseDialog(None, can_background=True, default_action="exit")
@@ -237,7 +238,7 @@ def test_combo_popup_uses_rounded_delegate() -> None:
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QApplication
 
-    from astra_trade.apps.desktop.widgets.combo import ComboBox, ComboItemDelegate
+    from astra_trade.desktop.components.common.combo import ComboBox, ComboItemDelegate
 
     app = QApplication.instance() or QApplication([])
     combo = ComboBox()
@@ -266,8 +267,8 @@ def test_risk_form_switches_with_take_profit_mode() -> None:
     """验证风控表单默认值、交易开关与止盈模式联动。"""
     from PySide6.QtWidgets import QApplication
 
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.risk import RiskPage
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.views.config.risk.risk import RiskPage
 
     app = QApplication.instance() or QApplication([])
     context = DesktopContext()
@@ -310,8 +311,8 @@ def test_risk_form_keeps_unsaved_edits_on_auto_refresh() -> None:
     """自动刷新不得覆盖未保存的编辑，只有重置才放弃修改。"""
     from PySide6.QtWidgets import QApplication
 
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.risk import RiskPage
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.views.config.risk.risk import RiskPage
 
     app = QApplication.instance() or QApplication([])
     context = DesktopContext()
@@ -368,8 +369,8 @@ def test_risk_form_drops_response_started_before_save() -> None:
     """保存前发起的迟到响应不得把刚保存的内容改回旧值。"""
     from PySide6.QtWidgets import QApplication
 
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.risk import RiskPage
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.views.config.risk.risk import RiskPage
 
     app = QApplication.instance() or QApplication([])
     context = DesktopContext()
@@ -419,8 +420,8 @@ def test_market_page_formats_quote_and_klines() -> None:
     """验证行情摘要与 K 线写入图表。"""
     from PySide6.QtWidgets import QApplication
 
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.market import MarketPage
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.views.overview.market.market import MarketPage
 
     app = QApplication.instance() or QApplication([])
     context = DesktopContext()
@@ -482,8 +483,8 @@ def test_market_page_header_follows_kline_push() -> None:
     """页头 OHLC 与 24H 高低必须跟随形成中的 K 线更新。"""
     from PySide6.QtWidgets import QApplication
 
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.market import _HTX_PERIODS, MarketPage
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.views.overview.market.market import _HTX_PERIODS, MarketPage
 
     app = QApplication.instance() or QApplication([])
     context = DesktopContext()
@@ -571,9 +572,9 @@ def test_market_page_rest_poll_resumes_when_klines_stale(
     """实时流健康但 K 线缓存过期时，仍必须回到 REST 轮询。"""
     from PySide6.QtWidgets import QApplication
 
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.base import BasePage
-    from astra_trade.apps.desktop.views.market import _KLINE_REFRESH_MS, MarketPage
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.views.base import BasePage
+    from astra_trade.desktop.views.overview.market.market import _KLINE_REFRESH_MS, MarketPage
 
     app = QApplication.instance() or QApplication([])
     context = DesktopContext()
@@ -619,8 +620,8 @@ def test_market_page_demo_account_uses_stream(monkeypatch: pytest.MonkeyPatch) -
     """模拟账户的行情仍走实时流，不退化成慢速轮询。"""
     from PySide6.QtWidgets import QApplication
 
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.market import MarketPage
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.views.overview.market.market import MarketPage
 
     app = QApplication.instance() or QApplication([])
     context = DesktopContext()
@@ -659,8 +660,8 @@ def test_market_page_account_scope_starts_stream(monkeypatch: pytest.MonkeyPatch
     """
     from PySide6.QtWidgets import QApplication
 
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.market import MarketPage
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.views.overview.market.market import MarketPage
 
     app = QApplication.instance() or QApplication([])
     context = DesktopContext()
@@ -692,8 +693,8 @@ def test_market_page_depth_push_fills_panel() -> None:
     """盘口推送必须落到档位标签；否则 WS 通了界面仍全是占位。"""
     from PySide6.QtWidgets import QApplication
 
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.market import MarketPage
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.views.overview.market.market import MarketPage
 
     app = QApplication.instance() or QApplication([])
     context = DesktopContext()
@@ -752,8 +753,8 @@ def test_market_page_side_panel_collapsible_and_adaptive() -> None:
     """盘口面板可收起/展开：按钮状态同步、窄屏自动收起且尊重手动偏好。"""
     from PySide6.QtWidgets import QApplication
 
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.market import (
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.views.overview.market.market import (
         _CHART_MIN_WIDTH,
         _MARKET_LIST_WIDTH,
         _PAGE_HORIZONTAL_MARGINS,
@@ -839,8 +840,8 @@ def test_market_page_header_wraps_actions_when_narrow() -> None:
     """页头变窄时操作按钮换行到独立一行，避免「盘口/UTC」等文字被压缩裁切。"""
     from PySide6.QtWidgets import QApplication
 
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.market import MarketPage
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.views.overview.market.market import MarketPage
 
     app = QApplication.instance() or QApplication([])
     context = DesktopContext()
@@ -888,8 +889,8 @@ def test_market_page_side_tabs_switch_between_depth_and_trades() -> None:
     """盘口/实时成交 Tab 必须把文本信号映射为页面索引，并正常渲染成交数据。"""
     from PySide6.QtWidgets import QApplication
 
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.market import MarketPage
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.views.overview.market.market import MarketPage
 
     app = QApplication.instance() or QApplication([])
     context = DesktopContext()
@@ -935,8 +936,8 @@ def test_event_log_panel_keeps_recent_lines() -> None:
     """动态流只保留最近 100 条，并跟随行情通道状态与折叠状态。"""
     from PySide6.QtWidgets import QApplication
 
-    from astra_trade.apps.desktop.theme.tokens import LIGHT_TOKENS
-    from astra_trade.apps.desktop.widgets.event_log import EventLogPanel
+    from astra_trade.desktop.components.common.event_log import EventLogPanel
+    from astra_trade.desktop.styles.tokens import LIGHT_TOKENS
 
     app = QApplication.instance() or QApplication([])
     panel = EventLogPanel(LIGHT_TOKENS)
@@ -970,8 +971,8 @@ def test_event_log_collapsed_height_fits_filter_tabs() -> None:
     """收起态高度要容得下分段页签，否则 tab 文字会被裁掉一半。"""
     from PySide6.QtWidgets import QApplication
 
-    from astra_trade.apps.desktop.theme.tokens import LIGHT_TOKENS
-    from astra_trade.apps.desktop.widgets.event_log import EventLogPanel
+    from astra_trade.desktop.components.common.event_log import EventLogPanel
+    from astra_trade.desktop.styles.tokens import LIGHT_TOKENS
 
     app = QApplication.instance() or QApplication([])
     panel = EventLogPanel(LIGHT_TOKENS)
@@ -992,8 +993,8 @@ def test_event_log_summary_stays_single_line() -> None:
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QApplication
 
-    from astra_trade.apps.desktop.theme.tokens import LIGHT_TOKENS
-    from astra_trade.apps.desktop.widgets.event_log import ElidedSummaryLabel, EventLogPanel
+    from astra_trade.desktop.components.common.event_log import ElidedSummaryLabel, EventLogPanel
+    from astra_trade.desktop.styles.tokens import LIGHT_TOKENS
 
     app = QApplication.instance() or QApplication([])
     panel = EventLogPanel(LIGHT_TOKENS)
@@ -1029,8 +1030,8 @@ def test_event_log_filter_tabs() -> None:
     """动态流按「全部 / 行情 / AI / 系统」筛选，切页签只影响展示。"""
     from PySide6.QtWidgets import QApplication
 
-    from astra_trade.apps.desktop.theme.tokens import LIGHT_TOKENS
-    from astra_trade.apps.desktop.widgets.event_log import EventLogPanel
+    from astra_trade.desktop.components.common.event_log import EventLogPanel
+    from astra_trade.desktop.styles.tokens import LIGHT_TOKENS
 
     app = QApplication.instance() or QApplication([])
     panel = EventLogPanel(LIGHT_TOKENS)
@@ -1083,8 +1084,8 @@ def test_market_chart_latest_label_shows_close_countdown() -> None:
 
     from PySide6.QtWidgets import QApplication
 
-    from astra_trade.apps.desktop.charts.market_chart import MarketChart
-    from astra_trade.apps.desktop.theme.tokens import LIGHT_TOKENS
+    from astra_trade.desktop.components.charts.market_chart import MarketChart
+    from astra_trade.desktop.styles.tokens import LIGHT_TOKENS
 
     app = QApplication.instance() or QApplication([])
     chart = MarketChart(LIGHT_TOKENS)
@@ -1154,9 +1155,9 @@ def test_market_chart_labels_use_rounded_background() -> None:
     """十字光标与最新价价签都改用圆角背景。"""
     from PySide6.QtWidgets import QApplication
 
-    from astra_trade.apps.desktop.charts.market_chart import MarketChart
-    from astra_trade.apps.desktop.charts.plot import RoundedInfLineLabel
-    from astra_trade.apps.desktop.theme.tokens import LIGHT_TOKENS
+    from astra_trade.desktop.components.charts.market_chart import MarketChart
+    from astra_trade.desktop.components.charts.plot import RoundedInfLineLabel
+    from astra_trade.desktop.styles.tokens import LIGHT_TOKENS
 
     app = QApplication.instance() or QApplication([])
     chart = MarketChart(LIGHT_TOKENS)
@@ -1185,9 +1186,9 @@ def test_market_page_defers_theme_apply_until_visible() -> None:
     """隐藏页面的图表主题刷新应延后到重新显示，避免切主题时阻塞界面。"""
     from PySide6.QtWidgets import QApplication
 
-    from astra_trade.apps.desktop.theme.theme_manager import ThemeName
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.market import MarketPage
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.styles.theme_manager import ThemeName
+    from astra_trade.desktop.views.overview.market.market import MarketPage
 
     app = QApplication.instance() or QApplication([])
     context = DesktopContext()
@@ -1220,8 +1221,8 @@ def test_base_page_scope_callback_sees_fresh_availability() -> None:
     """作用域回调必须读到刷新后的 ``_blocked``，而不是上一个账户的旧值。"""
     from PySide6.QtWidgets import QApplication
 
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.base import BasePage
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.views.base import BasePage
 
     app = QApplication.instance() or QApplication([])
     context = DesktopContext()

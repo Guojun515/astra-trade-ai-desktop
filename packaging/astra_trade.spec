@@ -16,15 +16,15 @@ from PyInstaller.utils.hooks import collect_submodules
 # SPECPATH 是 spec 文件所在目录（packaging/），其父目录才是仓库根目录。
 ROOT = Path(SPECPATH).resolve().parent
 SRC = ROOT / "src"
-ASSETS = SRC / "astra_trade" / "apps" / "desktop" / "assets"
+ASSETS = SRC / "astra_trade" / "desktop" / "assets"
 # 多尺寸（16-256）应用图标，同时用于 exe 资源与运行期窗口/托盘。
 APP_ICON = ASSETS / "app_icon.ico"
 
 datas = [
     (str(ROOT / "alembic.ini"), "."),
-    (str(SRC / "astra_trade" / "libs" / "storage" / "migrations"), "src/astra_trade/libs/storage/migrations"),
-    (str(SRC / "astra_trade" / "libs" / "prompts" / "builtin"), "src/astra_trade/libs/prompts/builtin"),
-    (str(ASSETS), "src/astra_trade/apps/desktop/assets"),
+    (str(SRC / "astra_trade" / "backend" / "infra" / "db" / "migrations"), "src/astra_trade/backend/infra/db/migrations"),
+    (str(SRC / "astra_trade" / "backend" / "modules" / "agent" / "prompts" / "builtin"), "src/astra_trade/backend/modules/agent/prompts/builtin"),
+    (str(ASSETS), "src/astra_trade/desktop/assets"),
 ]
 
 hiddenimports = collect_submodules("astra_trade") + collect_submodules("talib") + [
@@ -35,6 +35,15 @@ hiddenimports = collect_submodules("astra_trade") + collect_submodules("talib") 
     "uvicorn.lifespan.on",
     "aiosqlite",
     "sqlalchemy.dialects.sqlite.aiosqlite",
+    # 对话模式（chat extra，可选依赖按需打包）
+    "trafilatura",
+    "pypdf",
+    "docx",
+    "openpyxl",
+    "markdown_it",
+    "jinja2",
+    "langgraph.checkpoint.sqlite",
+    "langgraph.checkpoint.sqlite.aio",
 ]
 
 a = Analysis(
@@ -61,7 +70,7 @@ exe = EXE(
     strip=False,
     upx=False,
     console=False,
-    # 窗口版无控制台：异常不弹对话框，退出码与崩溃由 Supervisor 日志记录。
+    # 窗口版无控制台：异常不弹对话框，退出码与崩溃由后台服务日志记录。
     disable_windowed_traceback=True,
     icon=str(APP_ICON),
 )

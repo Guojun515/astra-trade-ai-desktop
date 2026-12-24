@@ -41,8 +41,10 @@ def _payload() -> dict[str, Any]:
 
 def test_leverage_dialog_collects_items_and_bulk_apply() -> None:
     """表格展示状态，统一设置会写入每一行。"""
-    from astra_trade.apps.desktop.theme.tokens import LIGHT_TOKENS
-    from astra_trade.apps.desktop.views.account_leverage_dialog import AccountLeverageDialog
+    from astra_trade.desktop.styles.tokens import LIGHT_TOKENS
+    from astra_trade.desktop.views.config.exchange.account_leverage_dialog import (
+        AccountLeverageDialog,
+    )
 
     app = _app()
     dialog = AccountLeverageDialog({"account_name": "测试账户"}, _payload(), LIGHT_TOKENS)
@@ -58,8 +60,10 @@ def test_leverage_dialog_collects_items_and_bulk_apply() -> None:
 
 def test_leverage_dialog_marks_sync_and_force() -> None:
     """「保存并同步」会带上强制标记，供父页面二次确认。"""
-    from astra_trade.apps.desktop.theme.tokens import LIGHT_TOKENS
-    from astra_trade.apps.desktop.views.account_leverage_dialog import AccountLeverageDialog
+    from astra_trade.desktop.styles.tokens import LIGHT_TOKENS
+    from astra_trade.desktop.views.config.exchange.account_leverage_dialog import (
+        AccountLeverageDialog,
+    )
 
     app = _app()
     dialog = AccountLeverageDialog({"account_name": "测试账户"}, _payload(), LIGHT_TOKENS)
@@ -76,8 +80,10 @@ def test_leverage_dialog_marks_sync_and_force() -> None:
 
 def test_leverage_dialog_applies_actual_rates_in_background() -> None:
     """交易所实际值异步回填时只更新对应列，并提示刷新结果。"""
-    from astra_trade.apps.desktop.theme.tokens import LIGHT_TOKENS
-    from astra_trade.apps.desktop.views.account_leverage_dialog import AccountLeverageDialog
+    from astra_trade.desktop.styles.tokens import LIGHT_TOKENS
+    from astra_trade.desktop.views.config.exchange.account_leverage_dialog import (
+        AccountLeverageDialog,
+    )
 
     app = _app()
     dialog = AccountLeverageDialog({"account_name": "测试账户"}, _payload(), LIGHT_TOKENS)
@@ -101,8 +107,10 @@ def test_leverage_dialog_applies_actual_rates_in_background() -> None:
 
 def test_leverage_dialog_empty_items_disables_buttons() -> None:
     """没有币种时禁用保存与同步，避免提交空配置。"""
-    from astra_trade.apps.desktop.theme.tokens import LIGHT_TOKENS
-    from astra_trade.apps.desktop.views.account_leverage_dialog import AccountLeverageDialog
+    from astra_trade.desktop.styles.tokens import LIGHT_TOKENS
+    from astra_trade.desktop.views.config.exchange.account_leverage_dialog import (
+        AccountLeverageDialog,
+    )
 
     app = _app()
     dialog = AccountLeverageDialog({"account_name": "空账户"}, {"items": []}, LIGHT_TOKENS)

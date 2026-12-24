@@ -6,21 +6,24 @@ import json
 from pathlib import Path
 from typing import Any
 
-import httpx
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-from astra_trade.apps.agent.capabilities import build_sentiment_capability
-from astra_trade.apps.agent.runtime.service import AgentService
-from astra_trade.apps.agent.tools import build_tool_registry
-from astra_trade.apps.agent.workflow import AgentWorkflow
-from astra_trade.apps.intel.detector import AnomalyDetector
-from astra_trade.libs.common.config.settings import Settings
-from astra_trade.libs.llm.model_response import ModelResponse
-from astra_trade.libs.prompts import PromptComposer
-from astra_trade.libs.storage.intel import IntelRepository, init_intel_db
-from astra_trade.libs.storage.models.agent import AgentExecution
-from astra_trade.libs.storage.repositories.agent import AgentRepository
+from astra_trade.backend.infra.db.model_registry import Base
+from astra_trade.backend.modules.agent.auto.service import AgentService
+from astra_trade.backend.modules.agent.auto.service.capabilities.registry import CapabilityRegistry
+from astra_trade.backend.modules.agent.auto.service.capabilities.sentiment import (
+    build_sentiment_capability,
+)
+from astra_trade.backend.modules.agent.auto.workflow.agent_workflow import AgentWorkflow
+from astra_trade.backend.modules.agent.models.entity.agent import AgentExecution
+from astra_trade.backend.modules.agent.prompts.composer import PromptComposer
+from astra_trade.backend.modules.agent.repository.agent_repository import AgentRepository
+from astra_trade.backend.modules.agent.tools.builtin.builder import build_tool_registry
+from astra_trade.backend.modules.intel.repository.intel_repository import IntelRepository
+from astra_trade.backend.modules.intel.service.detector import AnomalyDetector
+from astra_trade.backend.modules.llm.models.dto.model_response import ModelResponse
+from astra_trade.common.config.settings import Settings
 
 
 class _HoldLlmClient:
@@ -63,57 +66,60 @@ class _DummyBackend:
         return []
 
     async def get_risk_config(self) -> dict[str, Any]:
-        return {"max_position_amount": "500", "max_total_position_amount": "1000", "max_leverage": 5}
+        return {
+            "max_position_amount": "500",
+            "max_total_position_amount": "1000",
+            "max_leverage": 5,
+        }
 
     def __getattr__(self, name: str) -> Any:
         raise NotImplementedError(name)
 
 
 async def test_anomaly_detector_triggers_agent_with_cooldown(tmp_path: Path) -> None:
-    """高重要度新闻触发 Agent 唤醒并记录日志，冷却期内不再重复触发。"""
-    db_path = tmp_path / "astra_intel.db"
+    """高重要度新闻通过进程内回调唤醒 Agent 并记录日志，冷却期内不再重复触发。"""
+    db_path = tmp_path / "intel.db"
     engine = create_async_engine(f"sqlite+aiosqlite:///{db_path.as_posix()}", future=True)
-    await init_intel_db(engine)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
     sf = async_sessionmaker(bind=engine, expire_on_commit=False, autoflush=False)
     trigger_calls: list[dict[str, Any]] = []
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        trigger_calls.append(json.loads(request.content.decode("utf-8")))
-        return httpx.Response(200, json={"accepted": True, "merged": False, "reject_reason": ""})
+    async def fake_trigger(payload: dict[str, Any]) -> dict[str, Any]:
+        """记录触发请求并返回已接收。"""
+        trigger_calls.append(payload)
+        return {"accepted": True, "merged": False, "reject_reason": ""}
 
     try:
         repo = IntelRepository(sf)
-        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-            detector = AnomalyDetector(
-                repo,
-                agent_url="http://127.0.0.1:8766",
-                token="tok",
-                cooldown_seconds=600.0,
-                client=client,
-            )
-            now_ms = 1_700_000_000_000
-            news = [
-                {
-                    "item_id": "n_sec",
-                    "importance": 5,
-                    "symbols": ["BTC-USDT"],
-                }
-            ]
-            ok1 = await detector.evaluate_and_trigger(
-                watched_symbols=["BTC-USDT"],
-                new_items=news,
-                now_ms=now_ms,
-            )
-            ok2 = await detector.evaluate_and_trigger(
-                watched_symbols=["BTC-USDT"],
-                new_items=news,
-                now_ms=now_ms + 60_000,
-            )
-            assert ok1 is True
-            assert ok2 is False
-            assert len(trigger_calls) == 1
-            assert trigger_calls[0]["reason"] == "sentiment_event"
-            assert trigger_calls[0]["symbols"] == ["BTC-USDT"]
+        detector = AnomalyDetector(
+            repo,
+            trigger_callback=fake_trigger,
+            cooldown_seconds=600.0,
+        )
+        now_ms = 1_700_000_000_000
+        news = [
+            {
+                "item_id": "n_sec",
+                "importance": 5,
+                "symbols": ["BTC-USDT"],
+            }
+        ]
+        ok1 = await detector.evaluate_and_trigger(
+            watched_symbols=["BTC-USDT"],
+            new_items=news,
+            now_ms=now_ms,
+        )
+        ok2 = await detector.evaluate_and_trigger(
+            watched_symbols=["BTC-USDT"],
+            new_items=news,
+            now_ms=now_ms + 60_000,
+        )
+        assert ok1 is True
+        assert ok2 is False
+        assert len(trigger_calls) == 1
+        assert trigger_calls[0]["reason"] == "sentiment_event"
+        assert trigger_calls[0]["symbols"] == ["BTC-USDT"]
     finally:
         await engine.dispose()
 
@@ -143,7 +149,7 @@ async def test_agent_execution_persists_sentiment_refs_snapshot(
         logs_dir=tmp_path / "logs",
         intel_enabled=True,
     )
-    cap = build_sentiment_capability(settings, "tok")
+    cap = build_sentiment_capability(settings)
     assert cap.is_enabled(settings) is True
 
     async def fake_collector(symbols: list[str]) -> dict[str, object]:
@@ -192,7 +198,7 @@ async def test_agent_execution_persists_sentiment_refs_snapshot(
 
 def test_compact_event_includes_published_at_and_age_hours() -> None:
     """舆情事件摘要应附带 published_at 与 age_hours，便于识别滞后旧闻。"""
-    from astra_trade.apps.agent.capabilities.sentiment import _compact_event
+    from astra_trade.backend.modules.agent.auto.service.capabilities.sentiment import _compact_event
 
     now_ms = 1_700_000_000_000
     ev = _compact_event(
@@ -213,3 +219,49 @@ def test_compact_event_includes_published_at_and_age_hours() -> None:
     no_ts = _compact_event({"item_id": "n_no_ts", "title": "No ts"}, now_ms)
     assert "age_hours" not in no_ts
     assert "published_at" not in no_ts
+
+
+async def test_sentiment_capability_uses_injected_in_process_backend(tmp_path: Path) -> None:
+    """注入进程内舆情后端时，舆情能力直接拉取快照并裁剪为精简上下文。"""
+    settings = Settings(
+        data_dir=tmp_path / "data",
+        logs_dir=tmp_path / "logs",
+        intel_enabled=True,
+    )
+    snapshot = {
+        "composite_score": "-0.35",
+        "label": "恐惧",
+        "narrative": "监管传闻压制短线情绪。",
+        "components": {"funding_rate": "0.0001", "fng": 25},
+        "top_events": [
+            {
+                "item_id": "n_1",
+                "title": "SEC 推迟 ETF 审批",
+                "importance": 4,
+                "sentiment": "-0.6",
+                "published_at_ms": 1_700_000_000_000,
+            }
+        ],
+        "freshness": {"news_age_minutes": 5},
+    }
+    seen: list[str] = []
+
+    class _Backend:
+        async def get_sentiment_snapshot(self, symbol: str) -> dict[str, Any]:
+            """记录请求的交易对并返回预设快照。"""
+            seen.append(symbol)
+            return snapshot
+
+    capability = build_sentiment_capability(settings, intel_provider=lambda: _Backend())
+    registry = CapabilityRegistry()
+    registry.register(capability)
+    sections = await registry.collect_sections(["BTC-USDT"], settings)
+
+    assert seen == ["BTC-USDT"]
+    section = sections["sentiment"]
+    assert isinstance(section, dict)
+    snap = section["BTC-USDT"]
+    assert snap["composite_score"] == "-0.35"
+    assert snap["funding_rate"] == "0.0001"
+    assert snap["top_events"][0]["id"] == "n_1"
+    assert snap["freshness"] == {"news_age_minutes": 5}

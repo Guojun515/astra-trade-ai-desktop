@@ -20,7 +20,7 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
-from astra_trade.libs.market.features import (
+from astra_trade.backend.modules.market.engine.features import (
     BarFrame,
     DataBundle,
     FeatureRegistry,

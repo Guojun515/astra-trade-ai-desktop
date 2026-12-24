@@ -13,28 +13,28 @@ import pytest
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from astra_trade.apps.agent.contracts.context import AgentContext
-from astra_trade.apps.agent.contracts.decision import (
+from astra_trade.backend.modules.agent.auto.common.context import AgentContext
+from astra_trade.backend.modules.agent.auto.common.decision import (
     AgentAction,
     AgentDecision,
     format_decision_error,
 )
-from astra_trade.apps.agent.runtime.service import AgentService
-from astra_trade.apps.agent.tools import build_tool_registry
-from astra_trade.libs.common.tools import ToolError
-from astra_trade.apps.agent.workflow import (
-    AgentWorkflow,
-    WorkflowError,
-    WorkflowResult,
+from astra_trade.backend.modules.agent.auto.service import AgentService
+from astra_trade.backend.modules.agent.auto.workflow.agent_workflow import AgentWorkflow
+from astra_trade.backend.modules.agent.auto.workflow.error import WorkflowError
+from astra_trade.backend.modules.agent.auto.workflow.json_parser import (
     parse_json_object,
     parse_json_objects,
 )
-from astra_trade.apps.worker.backend import WorkerToolBackend
-from astra_trade.libs.llm.errors import LlmInvalidResponse, LlmUnavailable
-from astra_trade.libs.llm.model_response import ModelResponse
-from astra_trade.libs.llm.openai_client import OpenAIClient
-from astra_trade.libs.llm.router import LlmRouter, TaskRoute
-from astra_trade.libs.storage.repositories.agent import AgentRepository
+from astra_trade.backend.modules.agent.auto.workflow.result import WorkflowResult
+from astra_trade.backend.modules.agent.repository.agent_repository import AgentRepository
+from astra_trade.backend.modules.agent.tools.builtin.builder import build_tool_registry
+from astra_trade.backend.modules.agent.tools.common.definition import ToolError
+from astra_trade.backend.modules.llm.adapters.openai_client import OpenAIClient
+from astra_trade.backend.modules.llm.errors import LlmInvalidResponse, LlmUnavailable
+from astra_trade.backend.modules.llm.models.dto.model_response import ModelResponse
+from astra_trade.backend.modules.llm.service.router_service import LlmRouter, TaskRoute
+from astra_trade.backend.modules.trading.service import TradingAccountService
 
 
 class FakeLlm:
@@ -140,7 +140,11 @@ class LeverageBackend(FakeBackend):
     """风控最大杠杆为 20 的后端替身。"""
 
     async def get_risk_config(self) -> dict[str, Any]:
-        return {"max_position_amount": "400", "max_total_position_amount": "600", "max_leverage": 20}
+        return {
+            "max_position_amount": "400",
+            "max_total_position_amount": "600",
+            "max_leverage": 20,
+        }
 
 
 def _direct_decision_json() -> str:
@@ -482,31 +486,28 @@ def test_calculate_grid_tool_schema_exposes_grid_params() -> None:
     assert "suggested_quantity_per_grid" in spec["description"]
 
 
-def test_scope_from_status_extracts_primary_account() -> None:
-    """Worker 状态摘要能还原主账户归属（交易所编号 + 账户名）。"""
-    from astra_trade.apps.agent.tools.remote import _scope_from_status
+async def test_scope_from_status_extracts_primary_account() -> None:
+    """交易服务返回的账户归属能被 Agent 正确读取。"""
+    from astra_trade.backend.modules.trading.service import TradingAccountService
 
-    scope = _scope_from_status(
-        {
-            "primary_exchange_id": 2,
-            "primary_account_id": 21,
-            "primary_account": "htx-2-futures",
-            "accounts": [
-                {"account_id": 21, "exchange_no": "HTXG001", "account_name": "guojun-futures"},
-                {"account_id": 11, "exchange_no": "HTXT001", "account_name": "htx-1-futures"},
-            ],
-        }
+    backend = TradingAccountService(
+        market=None,  # type: ignore[arg-type]
+        trading=None,  # type: ignore[arg-type]
+        strategies=None,  # type: ignore[arg-type]
+        strategy_repository=None,  # type: ignore[arg-type]
+        trading_repository=None,  # type: ignore[arg-type]
+        risk=None,  # type: ignore[arg-type]
+        exchange_id=2,
+        account_id=21,
+        account_code="HTXG001 · guojun-futures",
     )
+
+    scope = await backend.get_account_scope()
     assert scope == {
         "exchange_id": 2,
         "account_id": 21,
         "account_label": "HTXG001 · guojun-futures",
     }
-    # 缺账户明细时回退到 primary_account，不会抛错。
-    assert _scope_from_status({"primary_account": "htx-2-futures"})["account_label"] == (
-        "htx-2-futures"
-    )
-    assert _scope_from_status({}) == {"exchange_id": 0, "account_id": 0, "account_label": ""}
 
 
 async def test_workflow_rejects_invalid_schema() -> None:
@@ -780,7 +781,7 @@ async def test_agent_context_suggested_leverage_follows_max_leverage(
 
 def test_position_notional_prefers_exchange_fields() -> None:
     """持仓名义优先用交易所口径，退路依次是保证金反推、张数乘面值。"""
-    from astra_trade.apps.agent.runtime.limits import _position_notional
+    from astra_trade.backend.modules.agent.common.limits import _position_notional
 
     base = {"symbol": "BTC-USDT", "volume": "8", "mark_price": "47749.1", "leverage": 20}
     # 交易所口径最可信
@@ -802,7 +803,7 @@ def test_margin_limits_not_zeroed_by_contract_size() -> None:
     于是每一档 ``max_margin_by_leverage`` 都返回 0，模型据此误判
     「额度已耗尽」并平掉健康持仓。
     """
-    from astra_trade.apps.agent.runtime.limits import _margin_limits_context
+    from astra_trade.backend.modules.agent.common.limits import _margin_limits_context
 
     risk_config = {
         "max_leverage": 20,
@@ -841,7 +842,7 @@ async def test_worker_get_position_exposes_notional() -> None:
     只返回 ``volume`` 与 ``mark_price`` 时，调用方无法还原名义金额，
     只能退回漏乘合约面值的估算。
     """
-    from astra_trade.libs.domain.trading import PositionSide, PositionSnapshot
+    from astra_trade.common.domain.trading import PositionSide, PositionSnapshot
 
     position = PositionSnapshot(
         symbol="BTC-USDT",
@@ -861,7 +862,7 @@ async def test_worker_get_position_exposes_notional() -> None:
         async def positions(self) -> list[PositionSnapshot]:
             return [position]
 
-    backend = WorkerToolBackend.__new__(WorkerToolBackend)
+    backend = TradingAccountService.__new__(TradingAccountService)
     backend._trading = _Trading()  # type: ignore[attr-defined]
 
     items = await backend.get_position("BTC-USDT")
@@ -1138,7 +1139,7 @@ async def test_deepseek_client_http_error_is_readable() -> None:
 
 def test_describe_http_error_keeps_short_detail() -> None:
     """验证可读的错误说明会被保留并限制长度。"""
-    from astra_trade.libs.llm.http_errors import describe_http_error
+    from astra_trade.backend.modules.llm.http_errors import describe_http_error
 
     readable = describe_http_error(404, '{"error":{"message":"model not found"}}')
     assert "HTTP 404" in readable
@@ -2183,14 +2184,14 @@ async def test_agent_runtime_allows_manual_run_when_auto_schedule_disabled(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """自动调度关闭但模型可用时，后台不启动周期循环，手动 run_once 仍可执行。"""
-    import astra_trade.apps.agent.runtime.agent_runtime as runtime_api
-    from astra_trade.apps.agent.runtime.agent_runtime import AgentRuntime
-    from astra_trade.libs.common.security.secrets import SecretBox, generate_fernet_key
-    from astra_trade.libs.domain.agent import AgentRuntimeConfig
-    from astra_trade.libs.storage.repositories.ai import AIProviderRepository
+    import astra_trade.backend.modules.agent.auto.service.agent_runtime as runtime_api
+    from astra_trade.backend.infra.security.secrets import SecretBox, generate_fernet_key
+    from astra_trade.backend.modules.agent.auto.service.agent_runtime import AgentRuntime
+    from astra_trade.backend.modules.llm.repository.llm_repository import AIProviderRepository
+    from astra_trade.common.domain.agent import AgentRuntimeConfig
 
     class _RemoteBackendStub(FakeBackend):
-        """适配 AgentRuntime 构造参数的工具后端替身。"""
+        """适配 AgentRuntime 注入参数的工具后端替身。"""
 
         def __init__(self, *args: Any, **kwargs: Any) -> None:
             super().__init__()
@@ -2210,10 +2211,13 @@ async def test_agent_runtime_allows_manual_run_when_auto_schedule_disabled(
 
     monkeypatch.setattr(runtime_api, "get_sessionmaker", lambda: session_factory)
     monkeypatch.setattr(runtime_api, "create_llm_client", lambda *_args, **_kwargs: llm)
-    monkeypatch.setattr(runtime_api, "RemoteToolBackend", _RemoteBackendStub)
     monkeypatch.setattr(AgentRuntime, "_publish_event", _noop_publish)
 
     runtime = AgentRuntime()
+    runtime.attach_services(
+        trading_service=_RemoteBackendStub(),
+        intel_runtime=_RemoteBackendStub(),
+    )
     runtime.provider_repository = AIProviderRepository(
         session_factory, secret_box=SecretBox(generate_fernet_key())
     )
@@ -2258,10 +2262,11 @@ async def test_agent_runtime_start_reconciles_stale_executions(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """启动对账：遗留的 running 僵尸运行在 start 时被标记为 failed。"""
-    from astra_trade.apps.agent.runtime.agent_runtime import AgentRuntime
+    from astra_trade.backend.modules.agent.auto.service.agent_runtime import AgentRuntime
 
     monkeypatch.setattr(
-        "astra_trade.apps.agent.runtime.agent_runtime.get_sessionmaker", lambda: session_factory
+        "astra_trade.backend.modules.agent.auto.service.agent_runtime.get_sessionmaker",
+        lambda: session_factory,
     )
     repository = AgentRepository(session_factory)
     stale_id = await repository.start_execution(model="")
@@ -2282,7 +2287,7 @@ async def test_list_decisions_cursor_pagination_and_filters(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     """验证决策列表游标分页（含同时间戳 id 消歧）与多维筛选。"""
-    from astra_trade.libs.storage.models.agent import AgentDecision
+    from astra_trade.backend.modules.agent.models.entity.agent import AgentDecision
 
     repository = AgentRepository(session_factory)
     async with session_factory() as session:
@@ -2425,7 +2430,7 @@ async def test_workflow_backfills_symbol_from_context_strategy() -> None:
 
 async def test_workflow_retries_truncated_strategy_decision_with_larger_max_tokens() -> None:
     """策略决策阶段因 max_tokens 截断 JSON 时，自动提高上限并纠偏重试。"""
-    from astra_trade.libs.llm.tasks import TASK_STRATEGY_DECISION, TASK_TOOL_CALL
+    from astra_trade.backend.modules.llm.constants import TASK_STRATEGY_DECISION, TASK_TOOL_CALL
 
     class RecordingLlm:
         def __init__(self, model: str, responses: Sequence[ModelResponse]) -> None:
@@ -2539,9 +2544,7 @@ class SplitBackend(FakeBackend):
 
     async def get_position(self, symbol: str | None = None) -> list[dict[str, Any]]:
         return [
-            item
-            for item in self.position_items
-            if symbol is None or item.get("symbol") == symbol
+            item for item in self.position_items if symbol is None or item.get("symbol") == symbol
         ]
 
 
@@ -2565,13 +2568,13 @@ async def test_agent_cycle_monitors_mandatory_and_scans_one_pool_symbol(
 ) -> None:
     """有运行策略/持仓的币种每轮必查，其余币种按轮询每次扫描一个。"""
     backend = SplitBackend()
-    backend.strategies = [
-        {"strategy_id": "str_btc", "symbol": "BTC-USDT", "status": "running"}
-    ]
+    backend.strategies = [{"strategy_id": "str_btc", "symbol": "BTC-USDT", "status": "running"}]
     backend.position_items = [{"symbol": "ETH-USDT", "volume": "1", "notional": "100"}]
     workflow = RecordingHoldWorkflow()
     service = AgentService(
-        AgentRepository(session_factory), backend, workflow  # type: ignore[arg-type]
+        AgentRepository(session_factory),
+        backend,
+        workflow,  # type: ignore[arg-type]
     )
     configured = ["BTC-USDT", "ETH-USDT", "SOL-USDT", "DOGE-USDT"]
 
@@ -2632,7 +2635,9 @@ async def test_agent_cycle_rejects_decision_for_unrelated_symbol(
             )
 
     service = AgentService(
-        AgentRepository(session_factory), backend, WrongSymbolWorkflow()  # type: ignore[arg-type]
+        AgentRepository(session_factory),
+        backend,
+        WrongSymbolWorkflow(),  # type: ignore[arg-type]
     )
     result = await service.run_cycle(["BTC-USDT", "ETH-USDT"])
 
@@ -2648,13 +2653,13 @@ async def test_agent_cycle_continues_monitoring_unconfigured_active_symbols(
 ) -> None:
     """取消币种监控后，仍在运行的策略或未平仓持仓仍会继续监控，但不允许新开仓。"""
     backend = SplitBackend()
-    backend.strategies = [
-        {"strategy_id": "str_eth", "symbol": "ETH-USDT", "status": "running"}
-    ]
+    backend.strategies = [{"strategy_id": "str_eth", "symbol": "ETH-USDT", "status": "running"}]
     backend.position_items = [{"symbol": "SOL-USDT", "volume": "1", "notional": "100"}]
     workflow = RecordingHoldWorkflow()
     service = AgentService(
-        AgentRepository(session_factory), backend, workflow  # type: ignore[arg-type]
+        AgentRepository(session_factory),
+        backend,
+        workflow,  # type: ignore[arg-type]
     )
 
     result = await service.run_cycle(["BTC-USDT"])

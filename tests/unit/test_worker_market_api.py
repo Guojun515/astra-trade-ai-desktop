@@ -7,9 +7,16 @@ from types import SimpleNamespace
 from typing import Any
 
 from fastapi.testclient import TestClient
+from test_backend_api import FakeManager
 
-from astra_trade.apps.worker.api import create_worker_app
-from astra_trade.libs.domain.trading import FillSnapshot, OrderSide, PositionSide, PositionSnapshot
+from astra_trade.backend.app import create_app
+from astra_trade.backend.modules.trading.service import get_account_pnl
+from astra_trade.common.domain.trading import (
+    FillSnapshot,
+    OrderSide,
+    PositionSide,
+    PositionSnapshot,
+)
 
 TOKEN = "test-token"
 HEADERS = {"X-Astra-Token": TOKEN}
@@ -31,22 +38,31 @@ class FakeMarket:
         }
 
 
-class FakeTools:
-    """记录工具调用的假工具注册表。"""
+class FakeTradingAccountService:
+    """记录交易服务调用的假实现。"""
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, dict[str, Any]]] = []
 
-    async def call(self, name: str, arguments: dict[str, Any]) -> Any:
-        """返回预设的工具结果。"""
-        self.calls.append((name, arguments))
-        if name == "get_market_data":
-            return {"last_price": "100"}
-        if name == "get_kline":
-            return {"items": [{"open_time_ms": 1}]}
-        if name == "edit_strategy":
-            return {"strategy_id": arguments.get("strategy_id"), "status": "draft"}
-        raise AssertionError(name)
+    async def get_market_data(self, symbol: str) -> dict[str, Any]:
+        """返回预设的行情快照。"""
+        self.calls.append(("get_market_data", {"symbol": symbol}))
+        return {"last_price": "100"}
+
+    async def get_kline(self, symbol: str, timeframe: str, limit: int) -> list[dict[str, Any]]:
+        """返回预设的 K 线列表。"""
+        self.calls.append(("get_kline", {"symbol": symbol, "timeframe": timeframe, "limit": limit}))
+        return [{"open_time_ms": 1}]
+
+    async def edit_strategy(self, params: dict[str, Any]) -> dict[str, Any]:
+        """返回预设的策略编辑结果。"""
+        self.calls.append(("edit_strategy", dict(params)))
+        return {"strategy_id": params.get("strategy_id"), "status": "draft"}
+
+    async def check_strategy_risk(self, params: dict[str, Any]) -> dict[str, Any]:
+        """风控预检默认通过。"""
+        self.calls.append(("check_strategy_risk", dict(params)))
+        return {"approved": True}
 
 
 class FakeRuntime:
@@ -54,7 +70,11 @@ class FakeRuntime:
 
     def __init__(self) -> None:
         self.market = FakeMarket()
-        self.tools = FakeTools()
+        self.tools = FakeTradingAccountService()
+
+    def account_service_for(self, account: str | None = None) -> FakeTradingAccountService:
+        """返回交易服务替身。"""
+        return self.tools
 
 
 class FakeHub:
@@ -82,7 +102,7 @@ class FakeKlineStore:
 
 def _patch_shrink(monkeypatch: Any) -> None:
     """把 SQLite 收缩替成空操作，避免单元测试真的连库。"""
-    import astra_trade.libs.storage.db as db_module
+    import astra_trade.backend.infra.db.engine as db_module
 
     async def noop() -> None:
         return None
@@ -93,8 +113,24 @@ def _patch_shrink(monkeypatch: Any) -> None:
 def build_client() -> tuple[TestClient, FakeRuntime]:
     """构造测试客户端与假运行时。"""
     runtime = FakeRuntime()
-    app = create_worker_app(runtime, TOKEN, start_runtime=False)  # type: ignore[arg-type]
+    runtime.kline_session_mode = "rolling_24h"  # type: ignore[attr-defined]
+    app = create_app(  # type: ignore[arg-type]
+        FakeManager(),
+        TOKEN,
+        start_runtime=False,
+        worker_runtime=runtime,
+    )
     return TestClient(app), runtime
+
+
+def _patch_system_config(monkeypatch: Any) -> None:
+    """拦住清理时间写入，避免单元测试连接真实数据库。"""
+    import astra_trade.backend.modules.system.service.system_service as system_service
+
+    async def noop(_now_ms: int) -> None:
+        return None
+
+    monkeypatch.setattr(system_service, "_save_last_cleanup_ms", noop)
 
 
 def test_market_tickers_filters_and_caches() -> None:
@@ -131,8 +167,9 @@ def test_market_tickers_requires_symbols_and_token() -> None:
 
 
 def test_worker_cleanup_clears_snapshots(monkeypatch: Any) -> None:
-    """验证 Worker 清理接口按 deep 清理快照并重置落库节流。"""
+    """验证内存清理按 deep 清理行情快照并重置落库节流。"""
     _patch_shrink(monkeypatch)
+    _patch_system_config(monkeypatch)
     client, runtime = build_client()
     hub = FakeHub()
     store = FakeKlineStore()
@@ -143,7 +180,7 @@ def test_worker_cleanup_clears_snapshots(monkeypatch: Any) -> None:
         response = client.post("/api/system/cleanup", headers=HEADERS, json={"deep": True})
 
     assert response.status_code == 200
-    payload = response.json()
+    payload = response.json()["details"]["worker"]
     assert payload["deep"] is True
     assert payload["market_snapshots"] == 3
     assert payload["expired_cache"] == 0
@@ -154,13 +191,14 @@ def test_worker_cleanup_clears_snapshots(monkeypatch: Any) -> None:
 def test_worker_cleanup_without_hub(monkeypatch: Any) -> None:
     """验证没有行情总线的运行时也能安全清理。"""
     _patch_shrink(monkeypatch)
+    _patch_system_config(monkeypatch)
     client, _ = build_client()
 
     with client:
         response = client.post("/api/system/cleanup", headers=HEADERS)
 
     assert response.status_code == 200
-    payload = response.json()
+    payload = response.json()["details"]["worker"]
     assert payload["deep"] is False
     # 没有总线时不返回行情快照统计，避免界面误以为清了数据。
     assert "market_snapshots" not in payload
@@ -169,6 +207,7 @@ def test_worker_cleanup_without_hub(monkeypatch: Any) -> None:
 def test_worker_cleanup_requires_token(monkeypatch: Any) -> None:
     """验证清理接口需要内部令牌。"""
     _patch_shrink(monkeypatch)
+    _patch_system_config(monkeypatch)
     client, _ = build_client()
     with client:
         response = client.post("/api/system/cleanup")
@@ -401,15 +440,14 @@ def _bind_pnl_runtime(runtime: FakeRuntime, repository: PnlRepository, equity: D
     )
 
 
-def test_account_pnl_uses_fills_not_equity_delta() -> None:
+async def test_account_pnl_uses_fills_not_equity_delta() -> None:
     """区间盈亏与累计盈亏都取成交汇总，充入本金不算盈利。"""
-    client, runtime = build_client()
+    _, runtime = build_client()
     repository = PnlRepository()
     # 权益从 1000 涨到 1500 是充入本金，不是赚了 500。
     _bind_pnl_runtime(runtime, repository, Decimal("1500"))
 
-    with client:
-        payload = client.get("/api/account/pnl", headers=HEADERS, params={"start_ms": 1_000}).json()
+    payload = await get_account_pnl(runtime, None, 1_000)
 
     assert payload["range_pnl"] == "3"
     assert payload["total_pnl"] == "-7.2"
@@ -420,29 +458,25 @@ def test_account_pnl_uses_fills_not_equity_delta() -> None:
     assert repository.since_ms == [1_000, 0]
 
 
-def test_account_pnl_empty_range_without_fills() -> None:
+async def test_account_pnl_empty_range_without_fills() -> None:
     """区间内没有成交时区间盈亏留空，不会把 0 当成盈亏。"""
-    client, runtime = build_client()
+    _, runtime = build_client()
     repository = PnlRepository()
     _bind_pnl_runtime(runtime, repository, Decimal("1500"))
 
-    with client:
-        payload = client.get(
-            "/api/account/pnl", headers=HEADERS, params={"start_ms": 10_000}
-        ).json()
+    payload = await get_account_pnl(runtime, None, 10_000)
 
     assert payload["range_pnl"] is None
     assert payload["total_pnl"] == "-7.2"
 
 
-def test_account_pnl_hides_non_positive_equity() -> None:
+async def test_account_pnl_hides_non_positive_equity() -> None:
     """异常权益读数（0）不作为有效权益返回，避免界面显示 0 资产。"""
-    client, runtime = build_client()
+    _, runtime = build_client()
     repository = PnlRepository()
     _bind_pnl_runtime(runtime, repository, Decimal("0"))
 
-    with client:
-        payload = client.get("/api/account/pnl", headers=HEADERS, params={"start_ms": 0}).json()
+    payload = await get_account_pnl(runtime, None, 0)
 
     assert payload["latest_equity"] is None
     assert payload["range_pnl"] == "-7.2"

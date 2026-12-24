@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from astra_trade.libs.common.memory import own_rss, process_rss
+from astra_trade.common.utils.memory import own_rss, process_rss
 
 # 远超 Windows/Linux 正常 PID 范围的值，用来验证读取失败时返回 None。
 _MISSING_PID = 2_147_483_647

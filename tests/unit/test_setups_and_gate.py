@@ -7,31 +7,32 @@ from typing import Any
 
 import pytest
 
-from astra_trade.libs.market.features import (
+from astra_trade.backend.modules.market.engine.features.bundle import (
     BarFrame,
     DataBundle,
-    FeatureVector,
-    MarketRegime,
-    PriceZone,
-    classify_regime,
-    resolve_scan_profile,
     timeframe_ms,
 )
-from astra_trade.libs.market.setups import (
-    ALL_GATE_CODES,
-    DEFAULT_ENABLED_GATES,
-    BreakoutRetestDetector,
-    GateConfig,
-    GateContext,
-    RangeReversionDetector,
-    RuleScorer,
+from astra_trade.backend.modules.market.engine.features.profile import resolve_scan_profile
+from astra_trade.backend.modules.market.engine.features.providers.structure import PriceZone
+from astra_trade.backend.modules.market.engine.features.regime import MarketRegime, classify_regime
+from astra_trade.backend.modules.market.engine.features.vector import FeatureVector
+from astra_trade.backend.modules.market.engine.setups.base import (
     SetupCandidate,
     SetupContext,
-    TrendPullbackDetector,
     compute_net_rr,
+)
+from astra_trade.backend.modules.market.engine.setups.breakout_retest import BreakoutRetestDetector
+from astra_trade.backend.modules.market.engine.setups.gate import (
+    ALL_GATE_CODES,
+    DEFAULT_ENABLED_GATES,
+    GateConfig,
+    GateContext,
     evaluate_gate,
     resolve_candidate_conflicts,
 )
+from astra_trade.backend.modules.market.engine.setups.range_reversion import RangeReversionDetector
+from astra_trade.backend.modules.market.engine.setups.scorer import RuleScorer
+from astra_trade.backend.modules.market.engine.setups.trend_pullback import TrendPullbackDetector
 
 
 def _baseline_candidate(**overrides: Any) -> SetupCandidate:
@@ -123,7 +124,11 @@ def test_entry_gate_baseline_passes_all_12_checks() -> None:
         ("G3_NET_RR", {"target1": Decimal("102.5")}, {}, {}),
         (
             "G4_FEE_RATIO",
-            {"suggested_entry": Decimal("100"), "stop_price": Decimal("99.7"), "target1": Decimal("100.9")},
+            {
+                "suggested_entry": Decimal("100"),
+                "stop_price": Decimal("99.7"),
+                "target1": Decimal("100.9"),
+            },
             {"4h.talib.atr14": 0.3, "4h.talib.ema20": 99.9},
             {},
         ),
@@ -149,14 +154,23 @@ def test_entry_gate_baseline_passes_all_12_checks() -> None:
         ("G7_CROWDING", {}, {"sym.crypto.funding_pctl_30d": 0.95}, {}),
         ("G8_NEWS_COOL", {}, {}, {"recent_high_impact_news_ms": 1_700_000_000_000 - 15 * 60_000}),
         ("G9_ANTI_REVENGE", {}, {}, {"last_same_side_stop_ms": 1_700_000_000_000 - 2 * 3_600_000}),
-        ("G9_ANTI_REVENGE", {}, {}, {"consecutive_losses": 3, "last_loss_ms": 1_700_000_000_000 - 1000}),
+        (
+            "G9_ANTI_REVENGE",
+            {},
+            {},
+            {"consecutive_losses": 3, "last_loss_ms": 1_700_000_000_000 - 1000},
+        ),
         ("G10_PRICE_DRIFT", {}, {}, {"live_price": Decimal("101.5")}),
         ("G11_CORR_EXP", {}, {}, {"active_same_direction_count": 2}),
         (
             "G12_MIN_LOT_RISK",
             {},
             {},
-            {"account_equity": Decimal("100"), "contract_size": Decimal("1"), "min_volume": Decimal("1")},
+            {
+                "account_equity": Decimal("100"),
+                "contract_size": Decimal("1"),
+                "min_volume": Decimal("1"),
+            },
         ),
     ],
 )

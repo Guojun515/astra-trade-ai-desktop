@@ -52,7 +52,7 @@
 
 ### 3.1 图表与量化扫描同口径（关键约束）
 - **配置统一**：`kline_timezone_mode` 作为全局配置存入 `sys_config`（键 `market.kline_session_mode`，默认 `utc_8` 保持与当前 HTX 默认行为兼容，可选 `rolling_24h` / `utc_0` / `utc_8`）。
-- **行情与信号一致**：`ExchangeMarket` / `ToolBackend.get_kline()` 读取该配置输出对应时区的 `1d` K 线，确保**行情中心 K 线图**与**后台 `SetupScanner` 日线 `EMA50` 趋势过滤**完全一致。
+- **行情与信号一致**：`ExchangeMarket` / `TradingAccountService.get_kline()` 读取该配置输出对应时区的 `1d` K 线，确保**行情中心 K 线图**与**后台 `SetupScanner` 日线 `EMA50` 趋势过滤**完全一致。
 
 ### 3.2 `BarCloseScheduler` 收盘偏移支持
 - 现有 `next_bar_close_ms(now_ms, step_ms, delay_ms)` 与 `due_symbols_at(...)` 默认按 `now_ms // step_ms`（即 `UTC 00:00` 对齐）计算边界。

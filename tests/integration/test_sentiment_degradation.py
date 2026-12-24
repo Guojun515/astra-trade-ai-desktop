@@ -8,27 +8,28 @@ import httpx
 import pytest
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from astra_trade.apps.agent.capabilities.registry import CapabilityRegistry
-from astra_trade.apps.agent.capabilities.sentiment import build_sentiment_capability
-from astra_trade.apps.intel.pipeline.llm_tagger import LlmTagger
-from astra_trade.apps.intel.providers.base import BudgetExhaustedError
-from astra_trade.apps.intel.providers.rss import RssFeedProvider
-from astra_trade.apps.intel.providers.search import FreeSearchService
-from astra_trade.apps.intel.tools import build_intel_tool_registry
-from astra_trade.apps.worker.derivatives import DerivativeCollector
-from astra_trade.libs.common.config.settings import Settings
-from astra_trade.libs.storage.intel.models import IntelBase
-from astra_trade.libs.storage.intel.repositories import IntelRepository
-from astra_trade.libs.storage.models import Base
-from astra_trade.libs.storage.repositories.derivative import DerivativeRepository
+from astra_trade.backend.infra.db.model_registry import Base
+from astra_trade.backend.modules.agent.auto.service.capabilities.registry import CapabilityRegistry
+from astra_trade.backend.modules.agent.auto.service.capabilities.sentiment import (
+    build_sentiment_capability,
+)
+from astra_trade.backend.modules.agent.tools.builtin.intel import build_intel_tool_registry
+from astra_trade.backend.modules.intel.adapters.base import BudgetExhaustedError
+from astra_trade.backend.modules.intel.adapters.rss import RssFeedProvider
+from astra_trade.backend.modules.intel.adapters.search import FreeSearchService
+from astra_trade.backend.modules.intel.repository.intel_repository import IntelRepository
+from astra_trade.backend.modules.intel.service.pipeline.llm_tagger import LlmTagger
+from astra_trade.backend.modules.market.job.derivative_collector import DerivativeCollector
+from astra_trade.backend.modules.market.repository.derivative_repository import DerivativeRepository
+from astra_trade.common.config.settings import Settings
 
 
 @pytest.fixture()
 async def intel_repo(tmp_path):
     """创建独立临时 Intel SQLite 仓储。"""
-    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'astra_intel.db'}")
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'intel.db'}")
     async with engine.begin() as conn:
-        await conn.run_sync(IntelBase.metadata.create_all)
+        await conn.run_sync(Base.metadata.create_all)
     sm = async_sessionmaker(engine, expire_on_commit=False)
     yield IntelRepository(sm)
     await engine.dispose()
@@ -165,10 +166,10 @@ async def test_level3_llm_tagger_timeout_keeps_rule_baseline(intel_repo: IntelRe
 
 
 async def test_level4_intel_offline_agent_capability_degrades_gracefully() -> None:
-    """四级降级：apps/intel 离线时 SentimentCapability 降级为空上下文，不阻断 Agent 决策。"""
-    settings = Settings(intel_enabled=True, intel_health_port=59998)
+    """四级降级：未注入舆情工具后端时 SentimentCapability 降级为不可用，不阻断 Agent 决策。"""
+    settings = Settings(intel_enabled=True)
     registry = CapabilityRegistry()
-    registry.register(build_sentiment_capability(settings, "test-token"))
+    registry.register(build_sentiment_capability(settings))
 
     sections = await registry.collect_sections(["BTC-USDT"], settings)
     assert sections["sentiment"]["available"] is False

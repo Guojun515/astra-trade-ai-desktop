@@ -10,8 +10,8 @@ import pytest
 import pytest_asyncio
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-from astra_trade.libs.storage.models import Base
-from astra_trade.libs.storage.repositories.trading import TradingRepository
+from astra_trade.backend.infra.db.model_registry import Base
+from astra_trade.backend.modules.trading.repository.trading_repository import TradingRepository
 
 
 def pytest_configure(config: pytest.Config) -> None:

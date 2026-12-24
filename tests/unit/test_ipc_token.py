@@ -4,12 +4,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from astra_trade.libs.common.ipc.token import delete_token, ensure_token, read_token
+from astra_trade.common.utils.token import delete_token, ensure_token, read_token
 
 
 def test_ensure_token_is_stable(tmp_path: Path) -> None:
     """验证令牌首次生成后重复调用保持稳定，且长度满足安全要求。"""
-    path = tmp_path / "supervisor.token"
+    path = tmp_path / "backend.token"
     first = ensure_token(path)
     second = ensure_token(path)
 
@@ -26,7 +26,7 @@ def test_read_missing_token_returns_none(tmp_path: Path) -> None:
 
 def test_delete_token(tmp_path: Path) -> None:
     """验证删除令牌后再次读取返回 None。"""
-    path = tmp_path / "supervisor.token"
+    path = tmp_path / "backend.token"
     ensure_token(path)
     delete_token(path)
     assert read_token(path) is None

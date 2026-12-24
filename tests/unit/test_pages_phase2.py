@@ -22,9 +22,9 @@ def _app():
 
 def test_dashboard_renders_kpi_and_badge_tables() -> None:
     """验证仪表盘 KPI、方向/状态徽章与事件分类。"""
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.dashboard import DashboardPage
-    from astra_trade.apps.desktop.widgets.status_badge import StatusBadge
+    from astra_trade.desktop.components.common.status_badge import StatusBadge
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.views.overview.dashboard.dashboard import DashboardPage
 
     app = _app()
     context = DesktopContext()
@@ -79,8 +79,8 @@ def test_dashboard_renders_kpi_and_badge_tables() -> None:
 
 def test_dashboard_total_pnl_shows_realized_not_equity_delta() -> None:
     """累计与区间盈亏都展示成交口径的已实现盈亏，副标题不再声称来自权益快照。"""
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.dashboard import DashboardPage
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.views.overview.dashboard.dashboard import DashboardPage
 
     app = _app()
     context = DesktopContext()
@@ -115,8 +115,8 @@ def test_dashboard_total_pnl_shows_realized_not_equity_delta() -> None:
 
 def test_dashboard_total_pnl_empty_hint_without_fills() -> None:
     """没有成交时累计盈亏显示占位符，而不是把缺失当成 0。"""
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.dashboard import DashboardPage
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.views.overview.dashboard.dashboard import DashboardPage
 
     app = _app()
     context = DesktopContext()
@@ -146,9 +146,9 @@ def test_dashboard_event_summary_and_params_dialog(monkeypatch: object) -> None:
     """事件详情列为人话摘要；「参数」弹窗含键值与原始 JSON。"""
     from PySide6.QtWidgets import QPushButton
 
-    import astra_trade.apps.desktop.widgets.event_params as event_params_module
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.dashboard import DashboardPage
+    import astra_trade.desktop.components.common.event_params as event_params_module
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.views.overview.dashboard.dashboard import DashboardPage
 
     app = _app()
     context = DesktopContext()
@@ -217,9 +217,9 @@ def test_dashboard_event_summary_and_params_dialog(monkeypatch: object) -> None:
 
 def test_strategy_page_summary_and_inline_actions() -> None:
     """验证策略汇总、状态徽章与行内操作。"""
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.viewmodels.formatting import time_text
-    from astra_trade.apps.desktop.views.strategy import StrategyPage
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.utils.formatting import time_text
+    from astra_trade.desktop.views.trading.strategy.strategy import StrategyPage
 
     app = _app()
     context = DesktopContext()
@@ -351,8 +351,8 @@ def test_strategy_page_summary_and_inline_actions() -> None:
 
 def test_strategy_row_card_shows_full_code() -> None:
     """摘要条展示完整策略编码，复制与提示使用同一值。"""
-    from astra_trade.apps.desktop.theme.tokens import LIGHT_TOKENS
-    from astra_trade.apps.desktop.widgets.strategy_row_card import StrategyRowCard
+    from astra_trade.desktop.components.trading.strategy_row_card import StrategyRowCard
+    from astra_trade.desktop.styles.tokens import LIGHT_TOKENS
 
     app = _app()
     code = "str_757bbab87417498a9ddeb8f9edba809f"
@@ -375,8 +375,8 @@ def test_strategy_row_card_shows_full_code() -> None:
 
 def test_strategy_row_card_marks_halted_take_profit() -> None:
     """已停止与停止中的策略止盈 chip 显示 Agent 已停止，不带监控强调色。"""
-    from astra_trade.apps.desktop.theme.tokens import LIGHT_TOKENS
-    from astra_trade.apps.desktop.widgets.strategy_row_card import StrategyRowCard
+    from astra_trade.desktop.components.trading.strategy_row_card import StrategyRowCard
+    from astra_trade.desktop.styles.tokens import LIGHT_TOKENS
 
     app = _app()
     for status in ("stopped", "stopping"):
@@ -399,8 +399,8 @@ def test_strategy_row_card_marks_halted_take_profit() -> None:
 
 def test_strategy_row_card_actions_for_abnormal_statuses() -> None:
     """非正常状态不提供平仓操作，已过期策略不提供启动操作。"""
-    from astra_trade.apps.desktop.theme.tokens import LIGHT_TOKENS
-    from astra_trade.apps.desktop.widgets.strategy_row_card import StrategyRowCard
+    from astra_trade.desktop.components.trading.strategy_row_card import StrategyRowCard
+    from astra_trade.desktop.styles.tokens import LIGHT_TOKENS
 
     app = _app()
     for status in ("draft", "error", "stopping", "expired"):
@@ -437,8 +437,8 @@ def test_strategy_detail_shows_agent_provenance_and_health() -> None:
     """验证策略详情展示策略编码、止盈监控、创建来源与引擎健康。"""
     from PySide6.QtWidgets import QLabel
 
-    from astra_trade.apps.desktop.theme.tokens import LIGHT_TOKENS
-    from astra_trade.apps.desktop.views.strategy_detail import StrategyDetailDialog
+    from astra_trade.desktop.styles.tokens import LIGHT_TOKENS
+    from astra_trade.desktop.views.trading.strategy.strategy_detail import StrategyDetailDialog
 
     app = _app()
     dialog = StrategyDetailDialog(
@@ -481,8 +481,8 @@ def test_strategy_detail_marks_halted_agent_monitor() -> None:
     """已停止与停止中的策略详情显示 Agent 监控已停止。"""
     from PySide6.QtWidgets import QLabel
 
-    from astra_trade.apps.desktop.theme.tokens import LIGHT_TOKENS
-    from astra_trade.apps.desktop.views.strategy_detail import StrategyDetailDialog
+    from astra_trade.desktop.styles.tokens import LIGHT_TOKENS
+    from astra_trade.desktop.views.trading.strategy.strategy_detail import StrategyDetailDialog
 
     app = _app()
     for status in ("stopped", "stopping"):
@@ -508,9 +508,9 @@ def test_strategy_detail_marks_halted_agent_monitor() -> None:
 
 def test_strategy_detail_lists_multiple_ai_decisions() -> None:
     """AI 决策页签展示归属本策略的多轮决策。"""
-    from astra_trade.apps.desktop.theme.tokens import LIGHT_TOKENS
-    from astra_trade.apps.desktop.views.strategy_detail import StrategyDetailDialog
-    from astra_trade.apps.desktop.widgets.data_table import DataTable
+    from astra_trade.desktop.components.common.data_table import DataTable
+    from astra_trade.desktop.styles.tokens import LIGHT_TOKENS
+    from astra_trade.desktop.views.trading.strategy.strategy_detail import StrategyDetailDialog
 
     app = _app()
     dialog = StrategyDetailDialog(
@@ -552,9 +552,9 @@ def test_strategy_detail_lists_multiple_ai_decisions() -> None:
 
 def test_strategy_detail_falls_back_to_latest_decision() -> None:
     """旧版 Worker 只返回 ai_decision 时仍能展示一条决策。"""
-    from astra_trade.apps.desktop.theme.tokens import LIGHT_TOKENS
-    from astra_trade.apps.desktop.views.strategy_detail import StrategyDetailDialog
-    from astra_trade.apps.desktop.widgets.data_table import DataTable
+    from astra_trade.desktop.components.common.data_table import DataTable
+    from astra_trade.desktop.styles.tokens import LIGHT_TOKENS
+    from astra_trade.desktop.views.trading.strategy.strategy_detail import StrategyDetailDialog
 
     app = _app()
     dialog = StrategyDetailDialog(
@@ -585,9 +585,9 @@ def test_strategy_detail_params_tab_renders_structured_form() -> None:
     """参数页签改为表单化只读展示，状态栏不再输出元组字符串。"""
     from PySide6.QtWidgets import QLabel, QLineEdit, QTabWidget, QTextEdit
 
-    from astra_trade.apps.desktop.theme.tokens import LIGHT_TOKENS
-    from astra_trade.apps.desktop.views.strategy_detail import StrategyDetailDialog
-    from astra_trade.apps.desktop.widgets.data_table import DataTable
+    from astra_trade.desktop.components.common.data_table import DataTable
+    from astra_trade.desktop.styles.tokens import LIGHT_TOKENS
+    from astra_trade.desktop.views.trading.strategy.strategy_detail import StrategyDetailDialog
 
     app = _app()
     grid_dialog = StrategyDetailDialog(
@@ -683,8 +683,8 @@ def test_strategy_detail_params_tab_renders_structured_form() -> None:
 
 def test_strategy_wizard_edit_prefills_and_locks_identity() -> None:
     """编辑向导回填 DIRECT 参数并锁定交易对与模式。"""
-    from astra_trade.apps.desktop.theme.tokens import LIGHT_TOKENS
-    from astra_trade.apps.desktop.views.strategy_wizard import StrategyWizard
+    from astra_trade.desktop.styles.tokens import LIGHT_TOKENS
+    from astra_trade.desktop.views.trading.strategy.strategy_wizard import StrategyWizard
 
     app = _app()
     dialog = StrategyWizard(
@@ -727,8 +727,8 @@ def test_strategy_wizard_edit_prefills_and_locks_identity() -> None:
 
 def test_strategy_wizard_agent_strategy_readonly_take_profit() -> None:
     """Agent 策略编辑时止盈模式与距离只读，且不提交止盈字段。"""
-    from astra_trade.apps.desktop.theme.tokens import LIGHT_TOKENS
-    from astra_trade.apps.desktop.views.strategy_wizard import StrategyWizard
+    from astra_trade.desktop.styles.tokens import LIGHT_TOKENS
+    from astra_trade.desktop.views.trading.strategy.strategy_wizard import StrategyWizard
 
     app = _app()
     dialog = StrategyWizard(
@@ -764,8 +764,8 @@ def test_strategy_wizard_agent_strategy_readonly_take_profit() -> None:
 
 def test_strategy_wizard_budget_follows_risk_position_limit() -> None:
     """策略预算只读，并由风控单策略最大名义仓位同步填充。"""
-    from astra_trade.apps.desktop.theme.tokens import LIGHT_TOKENS
-    from astra_trade.apps.desktop.views.strategy_wizard import StrategyWizard
+    from astra_trade.desktop.styles.tokens import LIGHT_TOKENS
+    from astra_trade.desktop.views.trading.strategy.strategy_wizard import StrategyWizard
 
     app = _app()
     wizard = StrategyWizard(LIGHT_TOKENS)
@@ -781,8 +781,8 @@ def test_strategy_wizard_budget_follows_risk_position_limit() -> None:
 
 def test_strategy_wizard_blocks_amount_over_risk_limit() -> None:
     """名义金额超过风控单笔上限时禁用提交，并按上限收敛默认值。"""
-    from astra_trade.apps.desktop.theme.tokens import LIGHT_TOKENS
-    from astra_trade.apps.desktop.views.strategy_wizard import StrategyWizard
+    from astra_trade.desktop.styles.tokens import LIGHT_TOKENS
+    from astra_trade.desktop.views.trading.strategy.strategy_wizard import StrategyWizard
 
     app = _app()
     wizard = StrategyWizard(LIGHT_TOKENS)
@@ -809,10 +809,10 @@ def test_trading_page_tab_counts_and_context_actions() -> None:
     """验证交易 Tab 计数与撤单/平仓上下文操作。"""
     from PySide6.QtWidgets import QHeaderView
 
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.viewmodels.formatting import time_text
-    from astra_trade.apps.desktop.views.trading import TradingPage
-    from astra_trade.apps.desktop.widgets.inline_actions import InlineActionsCell
+    from astra_trade.desktop.components.common.inline_actions import InlineActionsCell
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.utils.formatting import time_text
+    from astra_trade.desktop.views.trading.trading.trading import TradingPage
 
     app = _app()
     context = DesktopContext()
@@ -866,14 +866,8 @@ def test_trading_page_tab_counts_and_context_actions() -> None:
     # 更新时间与历史订单口径一致：位于策略列之后、操作列之前。
     assert page.orders.item(0, 9).text() == time_text(1765203600000)
     # 两表末列（当前委托为操作、历史订单为更新时间）不设固定宽度，拉伸填满剩余空间。
-    assert (
-        page.orders.horizontalHeader().sectionResizeMode(10)
-        == QHeaderView.ResizeMode.Stretch
-    )
-    assert (
-        page.history.horizontalHeader().sectionResizeMode(9)
-        == QHeaderView.ResizeMode.Stretch
-    )
+    assert page.orders.horizontalHeader().sectionResizeMode(10) == QHeaderView.ResizeMode.Stretch
+    assert page.history.horizontalHeader().sectionResizeMode(9) == QHeaderView.ResizeMode.Stretch
     # 持仓改为与策略管理一致的复合行卡片：摘要条 + 多列主体 + 行内平仓。
     assert len(page.position_cards) == 1
     card = page.position_cards[0]
@@ -905,9 +899,9 @@ def test_trading_page_tab_counts_and_context_actions() -> None:
 
 def test_trading_page_pnl_analysis_and_market_price() -> None:
     """市价单价格回退到成交均价；盈亏分析页签汇总 KPI 与两张表。"""
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.viewmodels.formatting import time_text
-    from astra_trade.apps.desktop.views.trading import TradingPage
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.utils.formatting import time_text
+    from astra_trade.desktop.views.trading.trading.trading import TradingPage
 
     app = _app()
     context = DesktopContext()
@@ -1021,8 +1015,8 @@ def test_trading_page_pnl_analysis_and_market_price() -> None:
 
 def test_trading_history_direction_shows_open_close() -> None:
     """历史订单方向列按 side+reduce_only 推导为开空/平空/开多/平多。"""
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.trading import TradingPage
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.views.trading.trading.trading import TradingPage
 
     app = _app()
     context = DesktopContext()
@@ -1072,7 +1066,7 @@ def test_trading_history_direction_shows_open_close() -> None:
 
 def test_order_action_label_matrix() -> None:
     """开/平文案覆盖四种组合，未知方向回退到买入/卖出。"""
-    from astra_trade.apps.desktop.viewmodels.labels import order_action_label
+    from astra_trade.desktop.utils.labels import order_action_label
 
     assert order_action_label("buy", False) == "开多"
     assert order_action_label("buy", True) == "平空"
@@ -1088,8 +1082,8 @@ def test_order_action_label_matrix() -> None:
 
 def test_trading_page_pnl_without_positions() -> None:
     """没有持仓时盈亏分析仍按成交汇总，未实现维度已移除。"""
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.trading import TradingPage
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.views.trading.trading.trading import TradingPage
 
     app = _app()
     context = DesktopContext()
@@ -1147,8 +1141,8 @@ def test_trading_page_pnl_without_positions() -> None:
 
 def test_trading_page_pnl_merges_live_positions() -> None:
     """有持仓时页面刷新会把实时浮盈合并进盈亏分析。"""
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.trading import TradingPage
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.views.trading.trading.trading import TradingPage
 
     app = _app()
     context = DesktopContext()
@@ -1230,7 +1224,7 @@ def test_trading_page_pnl_merges_live_positions() -> None:
 
 def test_agent_result_text_shows_decision_only() -> None:
     """动态流的 AI 行只展示可读结果，不拼接入参也不输 JSON。"""
-    from astra_trade.apps.desktop.viewmodels.event_format import agent_result_text
+    from astra_trade.desktop.utils.event_format import agent_result_text
 
     decision = (
         '{"action": "open_direct", "symbol": "BTC-USDT", "direction": "long", '
@@ -1274,9 +1268,9 @@ def test_trading_page_event_summary_and_params(monkeypatch: object) -> None:
     """交易与风控日志页交易事件详情列为人话摘要；「参数」弹窗含键值与原始 JSON。"""
     from PySide6.QtWidgets import QPushButton
 
-    import astra_trade.apps.desktop.widgets.event_params as event_params_module
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.trade_logs import TradeLogsPage
+    import astra_trade.desktop.components.common.event_params as event_params_module
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.views.audit.trade_logs.trade_logs import TradeLogsPage
 
     app = _app()
     context = DesktopContext()
@@ -1348,8 +1342,8 @@ def test_trading_page_event_summary_and_params(monkeypatch: object) -> None:
 )
 def test_market_page_header_and_search() -> None:
     """验证行情头部摘要、周期分段与搜索过滤。"""
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.market import MarketPage
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.views.overview.market.market import MarketPage
 
     app = _app()
     context = DesktopContext()
@@ -1399,7 +1393,7 @@ def test_market_page_header_and_search() -> None:
 
 
 class _StubMarketClient:
-    """记录调用并返回预设数据的假 Supervisor 客户端。"""
+    """记录调用并返回预设数据的假 后台服务 客户端。"""
 
     def __init__(self, *, ticker_error: str | None = None, kline_error: str | None = None) -> None:
         """创建替身客户端。"""
@@ -1467,9 +1461,9 @@ class _StubMarketClient:
 )
 def test_market_page_batches_tickers_and_throttles_klines() -> None:
     """验证行情页一次性批量拉列表行情，并在 K 线未过期时跳过重拉。"""
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.market import MarketPage
-    from astra_trade.libs.common.symbols import DEFAULT_EXCHANGE_SYMBOLS
+    from astra_trade.common.utils.symbols import DEFAULT_EXCHANGE_SYMBOLS
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.views.overview.market.market import MarketPage
 
     app = _app()
     context = DesktopContext()
@@ -1511,8 +1505,8 @@ def test_market_page_batches_tickers_and_throttles_klines() -> None:
 
 def test_market_page_switch_timeframe() -> None:
     """验证切换周期后请求与状态键跟随更新，图表应用新周期数据。"""
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.market import MarketPage
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.views.overview.market.market import MarketPage
 
     app = _app()
     context = DesktopContext()
@@ -1555,8 +1549,8 @@ def test_market_page_switch_timeframe() -> None:
 )
 def test_market_page_reports_partial_failures() -> None:
     """验证部分请求失败时保留可用数据并展示错误原因。"""
-    from astra_trade.apps.desktop.viewmodels.context import DesktopContext
-    from astra_trade.apps.desktop.views.market import MarketPage
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.views.overview.market.market import MarketPage
 
     app = _app()
     context = DesktopContext()
@@ -1578,8 +1572,8 @@ def test_market_page_reports_partial_failures() -> None:
 
 def test_strategy_wizard_prefills_current_symbol() -> None:
     """验证从行情页创建策略时预填当前交易对。"""
-    from astra_trade.apps.desktop.theme.tokens import LIGHT_TOKENS
-    from astra_trade.apps.desktop.views.strategy_wizard import StrategyWizard
+    from astra_trade.desktop.styles.tokens import LIGHT_TOKENS
+    from astra_trade.desktop.views.trading.strategy.strategy_wizard import StrategyWizard
 
     app = _app()
     wizard = StrategyWizard(LIGHT_TOKENS, initial_symbol="SOL-USDT")

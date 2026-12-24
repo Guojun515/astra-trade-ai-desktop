@@ -1,0 +1,266 @@
+"""单一后台 FastAPI 应用装配入口。
+
+仅负责创建运行时上下文、注册应用级中间件与生命周期，并把各业务模块的
+``api`` 路由汇总挂载；具体业务接口实现在 ``backend/modules/*/api/``。
+
+安全约定：
+- ``/api/health`` 不校验令牌，仅用于存活探测；
+- 其他 HTTP 接口必须携带 ``X-Astra-Token``；
+- WebSocket 通过 ``?token=`` 校验。
+"""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
+from typing import Any
+
+from fastapi import FastAPI, Request, Response
+
+from astra_trade import __version__
+from astra_trade.backend.bootstrap import BackendBootstrap
+from astra_trade.backend.infra.context import GatewayContext
+from astra_trade.backend.infra.events import EventHub
+from astra_trade.backend.modules.agent.api import (
+    build_auto_gateway_router,
+    build_chat_router,
+    build_prompts_router,
+    build_tools_router,
+)
+from astra_trade.backend.modules.exchange.api import (
+    build_accounts_router,
+    build_exchanges_router,
+    build_leverage_router,
+)
+from astra_trade.backend.modules.intel.api import (
+    build_news_router,
+    build_sentiment_router,
+    build_sources_router,
+)
+from astra_trade.backend.modules.llm.api import (
+    build_config_router,
+    build_logs_router,
+    build_models_router,
+    build_providers_router,
+    build_tasks_router,
+)
+from astra_trade.backend.modules.market import service as _market_service
+from astra_trade.backend.modules.market.api import (
+    build_derivatives_router,
+    build_market_ws_router,
+    build_quotes_router,
+    build_tickers_router,
+)
+from astra_trade.backend.modules.system.api import (
+    build_health_router,
+    build_lifecycle_router,
+    build_settings_router,
+    build_status_ws_router,
+    build_system_router,
+)
+from astra_trade.backend.modules.trading import service as _trading_service
+from astra_trade.backend.modules.trading.api import (
+    build_dashboard_router,
+    build_orders_router,
+    build_risk_router,
+    build_strategies_router,
+)
+from astra_trade.common.config import get_settings
+from astra_trade.common.utils.ids import new_request_id
+
+
+async def _agent_token_summary() -> dict[str, Any]:
+    """延迟调用 Agent 服务读取 Token 统计。"""
+    from astra_trade.backend.modules.agent.auto.service import model_token_summary
+
+    return await model_token_summary()
+
+
+async def _agent_model_calls(model_id: str | None, limit: int) -> list[dict[str, Any]]:
+    """延迟调用 Agent 服务读取模型调用日志。"""
+    from astra_trade.backend.modules.agent.auto.service import list_model_call_logs
+
+    return await list_model_call_logs(model_id=model_id, limit=limit)
+
+
+async def _prune_market_history(cutoff_ms: int) -> int:
+    """延迟调用行情服务裁剪已收盘 K 线。"""
+    return await _market_service.prune_closed_klines(cutoff_ms)
+
+
+def create_app(
+    manager: BackendBootstrap,
+    token: str,
+    start_runtime: bool = True,
+    *,
+    bootstrap: BackendBootstrap | None = None,
+    worker_runtime: Any | None = None,
+    agent_runtime: Any | None = None,
+    intel_runtime: Any | None = None,
+    chat_runtime: Any | None = None,
+    market_relay: Any | None = None,
+) -> FastAPI:
+    """创建单一后台 FastAPI 应用。
+
+    Args:
+        manager: 运行时管理器（生产为单进程 ``BackendBootstrap``，测试可注入替身）。
+        token: 内部访问令牌。
+        start_runtime: 应用启动时是否自动启动后台运行时（测试时可关闭）。
+        bootstrap: 单进程启动器；传入时复用其中的运行时与行情转发器。
+        worker_runtime: 交易运行时；省略时取启动器提供的实例。
+        agent_runtime: Agent 运行时；省略时取启动器提供的实例。
+        intel_runtime: 舆情运行时；省略时取启动器提供的实例。
+        chat_runtime: 对话运行时；省略时取启动器提供的实例。
+        market_relay: 行情中继；省略时取启动器提供的实例。
+
+    Returns:
+        配置好 HTTP 与 WebSocket 路由的 FastAPI 应用。
+    """
+    settings = get_settings()
+    prompt_provider: Any = None
+    if bootstrap is not None:
+        worker_runtime = worker_runtime or getattr(bootstrap, "worker_runtime", None)
+        agent_runtime = agent_runtime or getattr(bootstrap, "agent_runtime", None)
+        intel_runtime = intel_runtime or getattr(bootstrap, "intel_runtime", None)
+        chat_runtime = chat_runtime or getattr(bootstrap, "chat_runtime", None)
+        market_relay = market_relay or getattr(bootstrap, "market_relay", None)
+        prompt_provider = getattr(bootstrap, "prompt_provider", None)
+
+    worker_cleanup: Callable[[bool], Awaitable[dict[str, Any]]] | None = None
+    set_kline_session_mode: Callable[[str], None] | None = None
+    reset_agent_scanner_cache: Callable[[], None] | None = None
+    test_exchange: Callable[[str | None], Awaitable[Any]] | None = None
+    list_leverage: Callable[[str | None, bool], Awaitable[Any]] | None = None
+    save_leverage: Callable[[str | None, dict[str, Any]], Awaitable[Any]] | None = None
+    sync_leverage: Callable[[str | None, dict[str, Any]], Awaitable[Any]] | None = None
+    if worker_runtime is not None:
+        worker = worker_runtime
+
+        async def _cleanup_worker(deep: bool) -> dict[str, Any]:
+            """清理交易运行时持有的行情残留与过期缓存。"""
+            return await _market_service.cleanup_market_state(worker, deep=deep)
+
+        def _apply_session_mode(mode: str) -> None:
+            """应用 K 线时区基准并清空行情查询缓存。"""
+            _market_service.set_kline_session_mode(worker, mode)
+
+        async def _test_exchange(account: str | None) -> Any:
+            """测试指定账户的交易所连接。"""
+            return await _trading_service.test_exchange(worker, account)
+
+        async def _list_leverage(account: str | None, refresh: bool) -> Any:
+            """读取账户-合约杠杆配置。"""
+            return await _trading_service.list_leverage(worker, account, refresh=refresh)
+
+        async def _save_leverage(account: str | None, body: dict[str, Any]) -> Any:
+            """保存账户期望杠杆。"""
+            return await _trading_service.save_leverage(worker, account, body)
+
+        async def _sync_leverage(account: str | None, body: dict[str, Any]) -> Any:
+            """保存并下发账户杠杆到交易所。"""
+            return await _trading_service.sync_leverage(worker, account, body)
+
+        worker_cleanup = _cleanup_worker
+        set_kline_session_mode = _apply_session_mode
+        test_exchange = _test_exchange
+        list_leverage = _list_leverage
+        save_leverage = _save_leverage
+        sync_leverage = _sync_leverage
+    if agent_runtime is not None:
+        candidate = getattr(agent_runtime, "reset_scanner_cache", None)
+        if callable(candidate):
+            reset_agent_scanner_cache = candidate
+
+    hub = EventHub()
+    ctx = GatewayContext(
+        settings=settings,
+        manager=manager,
+        token=token,
+        worker_runtime=worker_runtime,
+        agent_runtime=agent_runtime,
+        intel_runtime=intel_runtime,
+        chat_runtime=chat_runtime,
+        hub=hub,
+        market_relay=market_relay,
+        prompt_provider=prompt_provider,
+        agent_token_summary=_agent_token_summary,
+        agent_model_calls=_agent_model_calls,
+        market_history_pruner=_prune_market_history,
+        worker_cleanup=worker_cleanup,
+        set_kline_session_mode=set_kline_session_mode,
+        reset_agent_scanner_cache=reset_agent_scanner_cache,
+        test_exchange=test_exchange,
+        list_leverage=list_leverage,
+        save_leverage=save_leverage,
+        sync_leverage=sync_leverage,
+    )
+    manager.set_listener(hub.publish)
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        """管理应用启动与关闭时的后台运行时生命周期。"""
+        if start_runtime:
+            await manager.start_all()
+            if market_relay is not None:
+                market_relay.start()
+        try:
+            yield
+        finally:
+            if market_relay is not None:
+                await market_relay.stop()
+            await manager.stop_all()
+
+    app = FastAPI(
+        title="AstraTrade Backend",
+        version=__version__,
+        docs_url=None,
+        redoc_url=None,
+        lifespan=lifespan,
+    )
+
+    @app.middleware("http")
+    async def attach_request_id(
+        request: Request,
+        call_next: Callable[[Request], Awaitable[Response]],
+    ) -> Response:
+        """为每个 HTTP 请求补充唯一 ID，并在响应头回传。"""
+        request_id = request.headers.get("X-Request-ID") or new_request_id()
+        request.state.request_id = request_id
+        response = await call_next(request)
+        response.headers["X-Request-ID"] = request_id
+        return response
+
+    # 路由按模块汇总挂载；模块内顺序保持与原网关一致，避免静态路径被参数路由抢先匹配。
+    for builder in (
+        build_health_router,
+        build_lifecycle_router,
+        build_system_router,
+        build_settings_router,
+        build_status_ws_router,
+        build_dashboard_router,
+        build_orders_router,
+        build_strategies_router,
+        build_risk_router,
+        build_tickers_router,
+        build_derivatives_router,
+        build_quotes_router,
+        build_market_ws_router,
+        build_auto_gateway_router,
+        build_chat_router,
+        build_exchanges_router,
+        build_accounts_router,
+        build_leverage_router,
+        build_providers_router,
+        build_models_router,
+        build_logs_router,
+        build_tasks_router,
+        build_config_router,
+        build_prompts_router,
+        build_tools_router,
+        build_sources_router,
+        build_news_router,
+        build_sentiment_router,
+    ):
+        app.include_router(builder(ctx, app))
+
+    return app

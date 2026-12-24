@@ -16,15 +16,15 @@ import pytest_asyncio
 from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-from astra_trade.libs.domain.strategy import (
+from astra_trade.backend.infra.db.model_registry import Base
+from astra_trade.backend.modules.trading.repository.strategy_repository import StrategyRepository
+from astra_trade.common.domain.strategy import (
     DirectConfig,
     GridConfig,
     StrategyDefinition,
     StrategyMode,
     StrategyStatus,
 )
-from astra_trade.libs.storage.models import Base
-from astra_trade.libs.storage.repositories.strategy import StrategyRepository
 
 
 @pytest_asyncio.fixture
@@ -147,3 +147,68 @@ async def test_list_strategies_is_stable_for_same_created_at(
     items = await repository.list_strategies()
 
     assert [item.strategy_id for item in items] == ["str_zzz", "str_mmm", "str_aaa"]
+
+
+@pytest.mark.asyncio
+async def test_latest_fill_times_and_direct_occupied_notional(
+    fk_session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """批量查询最近成交时间覆盖 DIRECT 策略，且运行中持仓按实际持仓名义额统计。"""
+    from decimal import Decimal
+    from astra_trade.backend.modules.trading.common.risk_helpers import _occupied_maps
+    from astra_trade.common.domain.risk import total_occupied_notional
+    from astra_trade.common.domain.strategy import StrategyEventType
+    from astra_trade.common.domain.trading import PositionSide, PositionSnapshot
+
+    repository = StrategyRepository(fk_session_factory)
+    await _create_direct(repository, "str_fill_1", created_at_ms=1_000)
+    await repository.append_execution(
+        "str_fill_1",
+        StrategyEventType.ORDER_PLACED,
+        status="pending_entry",
+    )
+    await repository.append_execution(
+        "str_fill_1",
+        StrategyEventType.POSITION_OPENED,
+        status="running",
+    )
+    fill_times = await repository.latest_fill_times(["str_fill_1", "str_missing"])
+    assert "str_fill_1" in fill_times
+    assert fill_times["str_fill_1"] > 0
+    assert "str_missing" not in fill_times
+
+    # 运行中且已有实际持仓（如 7 张 423.85 USDT，计划预算 484.38 USDT）时，总额度按实际持仓计算。
+    strat = StrategyDefinition(
+        strategy_id="str_sol_live",
+        name="SOL Live",
+        symbol="SOL-USDT",
+        mode=StrategyMode.DIRECT,
+        status=StrategyStatus.RUNNING,
+        direct=DirectConfig(direction="long", amount=Decimal("48.4378"), leverage=10),
+    )
+    pos = PositionSnapshot(
+        symbol="SOL-USDT",
+        position_side=PositionSide.LONG,
+        margin_mode="cross",
+        volume=Decimal("7"),
+        available=Decimal("7"),
+        entry_price=Decimal("60.5473"),
+        mark_price=Decimal("60.55"),
+        unrealized_pnl=Decimal("0"),
+        leverage=10,
+        notional=Decimal("423.85"),
+    )
+    pos_map, strat_map = _occupied_maps([pos], [strat])
+    assert total_occupied_notional(pos_map, strat_map) == Decimal("423.85")
+
+    # 尚未成交/启动中（STARTING）仍按计划预算保留额度。
+    pending_strat = StrategyDefinition(
+        strategy_id="str_sol_pend",
+        name="SOL Starting",
+        symbol="SOL-USDT",
+        mode=StrategyMode.DIRECT,
+        status=StrategyStatus.STARTING,
+        direct=DirectConfig(direction="long", amount=Decimal("48.4378"), leverage=10),
+    )
+    pos_map2, strat_map2 = _occupied_maps([], [pending_strat])
+    assert total_occupied_notional(pos_map2, strat_map2) == Decimal("484.3780")

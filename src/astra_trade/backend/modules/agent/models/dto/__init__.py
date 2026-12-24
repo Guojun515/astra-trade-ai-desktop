@@ -1,0 +1,51 @@
+"""Agent module DTO exports."""
+
+from __future__ import annotations
+
+import importlib
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from astra_trade.backend.modules.agent.models.dto.chat import (
+        ChatAttachmentRecord as ChatAttachmentRecord,
+    )
+    from astra_trade.backend.modules.agent.models.dto.chat import ChatChunkHit as ChatChunkHit
+    from astra_trade.backend.modules.agent.models.dto.chat import (
+        ChatDatasetRecord as ChatDatasetRecord,
+    )
+    from astra_trade.backend.modules.agent.models.dto.chat import (
+        ChatExportRecord as ChatExportRecord,
+    )
+    from astra_trade.backend.modules.agent.models.dto.chat import (
+        ChatMessageRecord as ChatMessageRecord,
+    )
+    from astra_trade.backend.modules.agent.models.dto.chat import (
+        ChatSessionRecord as ChatSessionRecord,
+    )
+
+_EXPORT_MODULES: dict[str, str] = {
+    "ChatAttachmentRecord": "astra_trade.backend.modules.agent.models.dto.chat",
+    "ChatChunkHit": "astra_trade.backend.modules.agent.models.dto.chat",
+    "ChatDatasetRecord": "astra_trade.backend.modules.agent.models.dto.chat",
+    "ChatExportRecord": "astra_trade.backend.modules.agent.models.dto.chat",
+    "ChatMessageRecord": "astra_trade.backend.modules.agent.models.dto.chat",
+    "ChatSessionRecord": "astra_trade.backend.modules.agent.models.dto.chat",
+}
+
+
+def __getattr__(name: str) -> Any:
+    """按需懒加载门面导出，避免跨包循环导入。"""
+    source = _EXPORT_MODULES.get(name)
+    if source is None:
+        raise AttributeError(name)
+    return getattr(importlib.import_module(source), name)
+
+
+__all__ = [
+    "ChatAttachmentRecord",
+    "ChatChunkHit",
+    "ChatDatasetRecord",
+    "ChatExportRecord",
+    "ChatMessageRecord",
+    "ChatSessionRecord",
+]

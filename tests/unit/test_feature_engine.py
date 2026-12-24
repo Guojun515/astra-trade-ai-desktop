@@ -9,8 +9,8 @@ from typing import Any
 import numpy as np
 import pytest
 
-from astra_trade.apps.agent.tools.builder import build_tool_registry
-from astra_trade.libs.market.features import (
+from astra_trade.backend.modules.agent.tools.builtin.builder import build_tool_registry
+from astra_trade.backend.modules.market.engine.features import (
     BarFrame,
     DataBundle,
     MarketRegime,
@@ -20,8 +20,10 @@ from astra_trade.libs.market.features import (
     resolve_scan_profile,
     timeframe_ms,
 )
-from astra_trade.libs.market.features.providers.structure import find_confirmed_swings
-from astra_trade.libs.market.indicators.summary import summarize_klines
+from astra_trade.backend.modules.market.engine.features.providers.structure import (
+    find_confirmed_swings,
+)
+from astra_trade.backend.modules.market.engine.indicators.summary import summarize_klines
 
 
 def _make_wave_klines(
@@ -275,7 +277,9 @@ async def test_agent_get_kline_tool_returns_slim_closed_items() -> None:
             return _noop
 
     registry = build_tool_registry(_DummyBackend())  # type: ignore[arg-type]
-    result = await registry.call("get_kline", {"symbol": "BTC-USDT", "timeframe": "1h", "limit": 80})
+    result = await registry.call(
+        "get_kline", {"symbol": "BTC-USDT", "timeframe": "1h", "limit": 80}
+    )
     assert result["closed_bars_used"] == 80
     assert len(result["items"]) == 10
     assert all(item["closed"] is True for item in result["items"])

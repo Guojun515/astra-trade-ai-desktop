@@ -5,10 +5,9 @@ from __future__ import annotations
 from decimal import Decimal
 from typing import Any
 
-from astra_trade.apps.agent.scanner import due_symbols_at, next_bar_close_ms
-from astra_trade.apps.desktop.viewmodels.context import parse_ui_settings
-from astra_trade.apps.worker.tool_backend.worker import WorkerToolBackend
-from astra_trade.libs.market.kline_session import (
+from astra_trade.backend.modules.agent.auto.job import due_symbols_at, next_bar_close_ms
+from astra_trade.backend.modules.trading.service import TradingAccountService
+from astra_trade.common.domain.kline_session import (
     DAY_MS,
     HOUR_MS,
     KlineSessionMode,
@@ -17,6 +16,7 @@ from astra_trade.libs.market.kline_session import (
     resample_daily_from_1h,
     session_offset_ms,
 )
+from astra_trade.desktop.stores.context import parse_ui_settings
 
 
 def _make_1h_bars(start_ms: int, count: int) -> list[dict[str, Any]]:
@@ -120,8 +120,8 @@ def test_daily_scheduler_supports_utc8_offset() -> None:
     assert due == ["BTC-USDT"]
 
 
-async def test_worker_tool_backend_resamples_1d_when_utc0_selected() -> None:
-    """WorkerToolBackend 在 utc_0 模式下请求 1d K 线应自动改为拉取 1h 并重采样聚合。"""
+async def test_account_service_resamples_1d_when_utc0_selected() -> None:
+    """TradingAccountService 在 utc_0 模式下请求 1d K 线应自动改为拉取 1h 并重采样聚合。"""
     utc0_day = (1_700_000_000_000 // DAY_MS) * DAY_MS
     hourly = _make_1h_bars(utc0_day, 48)
     calls: list[tuple[str, str, int]] = []
@@ -132,7 +132,7 @@ async def test_worker_tool_backend_resamples_1d_when_utc0_selected() -> None:
             return hourly if timeframe == "1h" else []
 
     mode_holder = {"mode": "utc_0"}
-    backend = WorkerToolBackend(
+    backend = TradingAccountService(
         market=_FakeMarket(),  # type: ignore[arg-type]
         trading=None,  # type: ignore[arg-type]
         strategies=None,  # type: ignore[arg-type]

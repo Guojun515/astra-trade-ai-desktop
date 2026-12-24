@@ -10,8 +10,8 @@ from alembic.config import Config
 from sqlalchemy import create_engine, inspect
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from astra_trade.libs.common.config import get_settings
-from astra_trade.libs.storage.repositories.signal import SignalRepository
+from astra_trade.backend.modules.agent.repository.signal_repository import SignalRepository
+from astra_trade.common.config.settings import get_settings
 
 
 def _sample_signal(
@@ -92,7 +92,9 @@ async def test_signal_repository_lifecycle_and_performance(
     )
     await repo.create_signal(
         _sample_signal(
-            "sig-3", dedup_key="BTC-USDT:breakout_retest:long:300", status="gate_rejected",
+            "sig-3",
+            dedup_key="BTC-USDT:breakout_retest:long:300",
+            status="gate_rejected",
             setup_type="breakout_retest",
         )
     )
@@ -208,7 +210,7 @@ def test_alembic_upgrade_and_downgrade_swing_signals(
             tables = set(insp.get_table_names())
             assert {"market_signal", "signal_outcome", "setup_config", "factor_report"} <= tables
             risk_cols = {col["name"] for col in insp.get_columns("risk_config")}
-            assert "risk_per_trade_pct" in risk_cols
+            assert "risk_per_trade_pct" not in risk_cols
             direct_cols = {col["name"] for col in insp.get_columns("strategy_direct_config")}
             assert {"entry_type", "entry_price", "stop_loss_price", "signal_id"} <= direct_cols
         finally:

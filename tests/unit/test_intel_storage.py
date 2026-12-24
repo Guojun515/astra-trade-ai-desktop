@@ -1,4 +1,4 @@
-"""双库存储（主库衍生品/数据源配置 + astra_intel.db 舆情隔离与分级清理）测试。"""
+"""主库存储（衍生品/数据源配置 + 舆情仓储与分级清理）测试。"""
 
 from __future__ import annotations
 
@@ -7,15 +7,15 @@ from pathlib import Path
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-from astra_trade.libs.common.security.secrets import SecretBox, generate_fernet_key
-from astra_trade.libs.domain.sentiment import DerivativeMetricPoint, label_from_score
-from astra_trade.libs.storage.intel import (
-    IntelRepository,
-    cleanup_intel_data,
-    init_intel_db,
+from astra_trade.backend.infra.db.model_registry import Base
+from astra_trade.backend.infra.security.secrets import SecretBox, generate_fernet_key
+from astra_trade.backend.modules.intel.job.retention import cleanup_intel_data
+from astra_trade.backend.modules.intel.repository.intel_repository import IntelRepository
+from astra_trade.backend.modules.intel.repository.sentiment_source_repository import (
+    SentimentSourceRepository,
 )
-from astra_trade.libs.storage.repositories.derivative import DerivativeRepository
-from astra_trade.libs.storage.repositories.sentiment_source import SentimentSourceRepository
+from astra_trade.backend.modules.market.repository.derivative_repository import DerivativeRepository
+from astra_trade.common.domain.sentiment import DerivativeMetricPoint, label_from_score
 
 
 async def test_derivative_repository_upsert_and_percentile(
@@ -88,10 +88,11 @@ async def test_sentiment_source_repository_encryption_and_defaults(
 
 
 async def test_intel_db_dedup_snapshot_and_tiered_retention(tmp_path: Path) -> None:
-    """astra_intel.db 支持内容去重、快照简报存取及 3天清正文 / 30天删摘要。"""
-    db_path = tmp_path / "astra_intel.db"
+    """主库舆情表支持内容去重、快照简报存取及 3天清正文 / 30天删摘要。"""
+    db_path = tmp_path / "intel.db"
     engine = create_async_engine(f"sqlite+aiosqlite:///{db_path.as_posix()}", future=True)
-    await init_intel_db(engine)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
     sf = async_sessionmaker(bind=engine, expire_on_commit=False, autoflush=False)
     try:
         repo = IntelRepository(sf)

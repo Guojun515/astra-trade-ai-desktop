@@ -9,11 +9,11 @@ from typing import Any
 import httpx
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from astra_trade.apps.worker.derivatives import DerivativeCollector
-from astra_trade.apps.worker.tools import build_worker_tool_registry
-from astra_trade.libs.exchange.htx.transport.config import HtxConfig
-from astra_trade.libs.exchange.htx.transport.rest import HtxRestClient
-from astra_trade.libs.storage.repositories.derivative import DerivativeRepository
+from astra_trade.backend.modules.agent.tools.builtin.market import build_market_tools
+from astra_trade.backend.modules.exchange.adapters.htx.client.rest import HtxRestClient
+from astra_trade.backend.modules.exchange.adapters.htx.common.config import HtxConfig
+from astra_trade.backend.modules.market.job.derivative_collector import DerivativeCollector
+from astra_trade.backend.modules.market.repository.derivative_repository import DerivativeRepository
 
 
 async def test_htx_rest_elite_ratios() -> None:
@@ -90,7 +90,7 @@ async def test_derivative_collector_isolates_errors_and_serves_tool(
         def __getattr__(self, name: str) -> Any:
             raise NotImplementedError(name)
 
-    registry = build_worker_tool_registry(_FakeBackend())
+    registry = build_market_tools(_FakeBackend())  # type: ignore[arg-type]
     tool_names = {item["name"] for item in registry.specs(write=False)}
     assert "get_derivatives_sentiment" in tool_names
 

@@ -6,8 +6,8 @@ from decimal import Decimal
 
 import pytest
 
-from astra_trade.libs.exchange.models import Kline
-from astra_trade.libs.market.indicators.atr import (
+from astra_trade.backend.modules.exchange.models.dto.exchange import Kline
+from astra_trade.common.domain.atr import (
     AtrError,
     calculate_atr,
     calculate_atr_result,
@@ -116,7 +116,7 @@ def test_take_profit_price() -> None:
 
 def test_summarize_klines_computes_trend_rsi_and_range_position() -> None:
     """验证 K 线技术指标摘要能准确识别趋势、超买高位与超卖低位。"""
-    from astra_trade.libs.market.indicators.summary import summarize_klines
+    from astra_trade.backend.modules.market.engine.indicators.summary import summarize_klines
 
     assert summarize_klines([]) == {}
 

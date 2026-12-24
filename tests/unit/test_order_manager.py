@@ -7,8 +7,10 @@ from decimal import Decimal
 import pytest
 from fakes import FakeTradingAdapter, rejected, unavailable
 
-from astra_trade.libs.domain.errors import IdempotencyConflict
-from astra_trade.libs.domain.trading import (
+from astra_trade.backend.modules.trading.repository.trading_repository import TradingRepository
+from astra_trade.backend.modules.trading.service.order_service import OrderManager
+from astra_trade.common.domain.errors import IdempotencyConflict
+from astra_trade.common.domain.trading import (
     ExchangeOrder,
     FillSnapshot,
     OrderRequest,
@@ -17,8 +19,6 @@ from astra_trade.libs.domain.trading import (
     OrderType,
     PositionSide,
 )
-from astra_trade.libs.storage.repositories.trading import TradingRepository
-from astra_trade.libs.trading.order.manager import OrderManager
 
 
 def market_request(key: str | None = "idem-1", volume: str = "2") -> OrderRequest:
@@ -34,7 +34,7 @@ def market_request(key: str | None = "idem-1", volume: str = "2") -> OrderReques
 
 def test_numeric_client_order_id_within_htx_range() -> None:
     """客户端订单 ID 必须落在 HTX 允许的 64 位正整数范围内。"""
-    from astra_trade.libs.trading.order.manager import _numeric_client_order_id
+    from astra_trade.backend.modules.trading.service.order_service import _numeric_client_order_id
 
     limit = 9_223_372_036_854_775_807
     for now_ms in (0, 1000, 1_765_336_950_199, 4_102_444_800_000):
@@ -243,7 +243,7 @@ async def test_reconcile_imports_unknown_exchange_order(
     repository: TradingRepository,
 ) -> None:
     """测试从交易所恢复本地缺失的订单。"""
-    from astra_trade.libs.domain.trading import ExchangeOrder, OrderSide, PositionSide
+    from astra_trade.common.domain.trading import ExchangeOrder, OrderSide, PositionSide
 
     adapter = FakeTradingAdapter()
     adapter.open_orders.append(
@@ -278,7 +278,7 @@ async def test_reconcile_resolves_missing_open_order_when_terminal(
     repository: TradingRepository,
 ) -> None:
     """本地活跃单在重启期间已成交或已撤单时，对账应查询单笔订单并直接收敛为终态。"""
-    from astra_trade.libs.domain.trading import ExchangeOrder
+    from astra_trade.common.domain.trading import ExchangeOrder
 
     adapter = FakeTradingAdapter()
     manager = OrderManager(repository, adapter, clock=lambda: 1000)

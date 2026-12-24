@@ -6,10 +6,9 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from astra_trade.apps.agent.contracts.context import AgentContext
-from astra_trade.apps.agent.contracts.decision import AgentAction, AgentDecision
-from astra_trade.apps.agent.runtime.service import AgentService
-from astra_trade.apps.agent.scanner import (
+from astra_trade.backend.modules.agent.auto.common.context import AgentContext
+from astra_trade.backend.modules.agent.auto.common.decision import AgentAction, AgentDecision
+from astra_trade.backend.modules.agent.auto.job import (
     BarCloseScheduler,
     ScanSymbolResult,
     SetupScanner,
@@ -17,10 +16,13 @@ from astra_trade.apps.agent.scanner import (
     evaluate_signal_outcome,
     next_bar_close_ms,
 )
-from astra_trade.apps.agent.workflow import WorkflowResult
-from astra_trade.libs.market.features import DEFAULT_SCAN_PROFILE, BarFrame, MarketRegime
-from astra_trade.libs.storage.repositories.agent import AgentRepository
-from astra_trade.libs.storage.repositories.signal import SignalRepository
+from astra_trade.backend.modules.agent.auto.service import AgentService
+from astra_trade.backend.modules.agent.auto.workflow.result import WorkflowResult
+from astra_trade.backend.modules.agent.repository.agent_repository import AgentRepository
+from astra_trade.backend.modules.agent.repository.signal_repository import SignalRepository
+from astra_trade.backend.modules.market.engine.features.bundle import BarFrame
+from astra_trade.backend.modules.market.engine.features.profile import DEFAULT_SCAN_PROFILE
+from astra_trade.backend.modules.market.engine.features.regime import MarketRegime
 
 
 def test_outcome_pessimistic_tie_breaker_and_t1_t2_flow() -> None:
@@ -365,7 +367,7 @@ async def test_reconcile_stopped_strategies_closes_stuck_signals(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     """关联策略已停止时，仍处于 pending_entry/filled 的信号应自动对账为 closed。"""
-    from astra_trade.libs.storage.models.strategy import StrategyInfo
+    from astra_trade.backend.modules.trading.models.entity.strategy import StrategyInfo
 
     repo = SignalRepository(session_factory)
     now = 1_700_000_000_000

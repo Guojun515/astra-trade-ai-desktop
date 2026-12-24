@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from decimal import Decimal
 
-from astra_trade.libs.domain.trading import (
+from astra_trade.backend.modules.trading.repository.trading_repository import TradingRepository
+from astra_trade.common.domain.trading import (
     AccountSnapshot,
     FillSnapshot,
     OrderRequest,
@@ -15,7 +16,6 @@ from astra_trade.libs.domain.trading import (
     PositionSnapshot,
     TradeEventType,
 )
-from astra_trade.libs.storage.repositories.trading import TradingRepository
 
 
 def limit_request(key: str = "idem-1") -> OrderRequest:
