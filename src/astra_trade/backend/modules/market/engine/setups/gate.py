@@ -67,7 +67,7 @@ class GateConfig:
     fee_rate: Decimal = Decimal("0.0006")
     min_fee_coverage_multiple: Decimal = Decimal("10.0")
     min_stop_atr: float = 0.70
-    max_stop_atr: float = 3.00
+    max_stop_atr: float = 2.00
     min_headroom_r: float = 1.50
     max_funding_pctl_long: float = 0.90
     min_funding_pctl_short: float = 0.10

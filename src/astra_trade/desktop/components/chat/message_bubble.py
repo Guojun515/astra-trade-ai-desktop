@@ -5,12 +5,15 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QResizeEvent
+from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtGui import QFont, QResizeEvent
 from PySide6.QtWidgets import (
+    QApplication,
+    QDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
+    QPlainTextEdit,
     QPushButton,
     QScrollArea,
     QSizePolicy,
@@ -44,6 +47,62 @@ def _format_msg_time(ts_ms: Any) -> str:
     if dt.date() == datetime.now().date():
         return dt.strftime("%H:%M")
     return dt.strftime("%m-%d %H:%M")
+
+
+class MarkdownCopyDialog(QDialog):
+    """展示完整 Markdown 原文的弹窗：支持默认复制全部与自由划选局部复制。"""
+
+    def __init__(self, markdown_text: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._markdown_text = markdown_text
+        self.setWindowTitle("Markdown 原文")
+        self.resize(640, 460)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setSpacing(10)
+
+        hint = QLabel("已默认复制全部 Markdown 内容；也可在下方自由划选后点复制。", self)
+        hint.setObjectName("ChatMetaLabel")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+
+        self.editor = QPlainTextEdit(self)
+        self.editor.setReadOnly(True)
+        self.editor.setPlainText(markdown_text)
+        font = QFont("JetBrains Mono")
+        font.setStyleHint(QFont.StyleHint.Monospace)
+        font.setPointSize(10)
+        self.editor.setFont(font)
+        layout.addWidget(self.editor, 1)
+
+        btn_row = QHBoxLayout()
+        btn_row.setContentsMargins(0, 0, 0, 0)
+        btn_row.setSpacing(8)
+        btn_row.addStretch(1)
+
+        self.copy_action_btn = QPushButton("复制（无选区则复制全部）", self)
+        self.copy_action_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.copy_action_btn.clicked.connect(self.copy_current_or_all)
+
+        self.close_btn = QPushButton("关闭", self)
+        self.close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.close_btn.clicked.connect(self.accept)
+
+        btn_row.addWidget(self.copy_action_btn)
+        btn_row.addWidget(self.close_btn)
+        layout.addLayout(btn_row)
+
+    def copy_current_or_all(self) -> str:
+        """若存在文本选区则复制选中内容，否则复制全部 Markdown。"""
+        cursor = self.editor.textCursor()
+        selected = cursor.selectedText().replace("\u2029", "\n") if cursor.hasSelection() else ""
+        text = selected if selected else self._markdown_text
+        clipboard = QApplication.clipboard()
+        if clipboard is not None:
+            clipboard.setText(text)
+        self.copy_action_btn.setText("已复制所选" if selected else "已复制全部")
+        return text
 
 
 class MessageBubble(QWidget):
@@ -193,6 +252,8 @@ class MessageBubble(QWidget):
             self.model_badge.hide()
             self.error_label = QLabel(self.surface)
             self.error_label.hide()
+            self.copy_btn = QPushButton("复制 MD", self.surface)
+            self.copy_btn.hide()
             self._tools_box = QVBoxLayout()
             self._cards_box = QVBoxLayout()
             return
@@ -328,13 +389,18 @@ class MessageBubble(QWidget):
         self.error_label.setVisible(bool(error))
         root.addWidget(self.error_label)
 
-        # 底部状态/元信息行（仅在无 TraceCard 时补充显示）
+        # 底部状态/元信息行（仅在无 TraceCard 时补充显示）+ 复制 MD 按钮
         self.footer_row = QHBoxLayout()
         self.footer_row.setContentsMargins(0, 0, 0, 0)
         self.meta_label = QLabel(self.surface)
         self.meta_label.setObjectName("ChatMetaLabel")
+        self.copy_btn = QPushButton("复制 MD", self.surface)
+        self.copy_btn.setObjectName("ChatCopyButton")
+        self.copy_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.copy_btn.clicked.connect(lambda: self.copy_markdown(show_dialog=True))
         self.footer_row.addWidget(self.meta_label)
         self.footer_row.addStretch(1)
+        self.footer_row.addWidget(self.copy_btn)
         root.addLayout(self.footer_row)
 
         self._render_body_and_cards(markdown=(status != "streaming"))
@@ -650,6 +716,20 @@ class MessageBubble(QWidget):
         has_trace = bool(self._reasoning_text or self._tool_calls)
         self.meta_label.setText(text)
         self.meta_label.setVisible(bool(text) and not has_trace)
+        self.copy_btn.setVisible(bool(self._content_text) and status != "streaming")
+
+    def copy_markdown(self, *, show_dialog: bool = True) -> str:
+        """默认复制完整 Markdown 原文，并可选弹出可自由划选复制的预览窗口。"""
+        text = self._content_text or ""
+        clipboard = QApplication.clipboard()
+        if clipboard is not None and text:
+            clipboard.setText(text)
+        self.copy_btn.setText("已复制")
+        QTimer.singleShot(1500, lambda: self.copy_btn.setText("复制 MD"))
+        if show_dialog and text:
+            dialog = MarkdownCopyDialog(text, parent=self)
+            dialog.exec()
+        return text
 
 
-__all__ = ["MessageBubble"]
+__all__ = ["MarkdownCopyDialog", "MessageBubble"]

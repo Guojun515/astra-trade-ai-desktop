@@ -314,6 +314,8 @@ class StopProtection:
     status: ProtectionStatus = ProtectionStatus.PENDING
     source: ProtectionSource = ProtectionSource.LOCAL
     note: str = ""
+    initial_stop_loss_price: Decimal | None = None
+    excursion: dict[str, Any] | None = None
 
     def should_trigger(self, mark_price: Decimal) -> bool:
         """判断当前价格是否触发止损。

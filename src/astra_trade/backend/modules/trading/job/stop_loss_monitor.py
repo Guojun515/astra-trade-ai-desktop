@@ -74,9 +74,36 @@ class StopLossMonitor:
         self._excursion_tracker = excursion_tracker or ExcursionTracker()
         self._excursions = self._excursion_tracker.records
 
-    def _update_excursion(self, protection: StopProtection, price: Decimal) -> None:
-        """按每次巡检行情累计持仓期间的最大顺向/逆向波动（MFE/MAE，以 ATR 为单位）。"""
-        self._excursion_tracker.update(protection, price)
+    def _sync_restored_state(self, items: list[StopProtection]) -> None:
+        for item in items:
+            self._excursion_tracker.restore(item)
+            if (
+                item.initial_stop_loss_price is not None
+                and item.stop_loss_price != item.initial_stop_loss_price
+            ):
+                self._trailing_tightened.add(item.protection_id)
+
+    async def _update_excursion(self, protection: StopProtection, price: Decimal) -> None:
+        """按每次巡检行情累计持仓期间的最大顺向/逆向波动，并在刷新极值时持久化。"""
+        prev = self._excursion_tracker.records.get(protection.protection_id)
+        prev_mfe = prev.get("mfe_price") if prev else None
+        prev_mae = prev.get("mae_price") if prev else None
+        updated = self._excursion_tracker.update(protection, price)
+        if updated is None:
+            return
+        if updated.get("mfe_price") == prev_mfe and updated.get("mae_price") == prev_mae:
+            return
+        saver = getattr(self._risk, "save_excursion", None)
+        payload = self._excursion_tracker.serialize(protection.protection_id)
+        if saver is not None and payload is not None:
+            try:
+                await saver(protection.protection_id, payload)
+            except Exception as exc:
+                logger.debug(
+                    "risk.excursion_persist_failed",
+                    protection_id=protection.protection_id,
+                    error=str(exc),
+                )
 
     async def _close_linked_signals(self, strategy_id: str) -> None:
         """全平后收口关联信号状态（覆盖信号仅通过 strategy_id 绑定的场景）。"""
@@ -308,6 +335,7 @@ class StopLossMonitor:
     async def restore(self) -> int:
         items = await self._risk.active_protections()
         self._protections = {item.protection_id: item for item in items}
+        self._sync_restored_state(items)
         if items:
             logger.info("risk.protections_restored", count=len(items))
         return len(items)
@@ -316,12 +344,13 @@ class StopLossMonitor:
         """检查所有活跃保护：先同步最新保护列表，再判定止损/止盈与保本移动止损。"""
         items = await self._risk.active_protections()
         self._protections = {item.protection_id: item for item in items}
+        self._sync_restored_state(items)
         triggered: list[str] = []
         for protection in list(self._protections.values()):
             if protection.status not in {ProtectionStatus.ACTIVE, ProtectionStatus.PENDING}:
                 continue
             price = await self._prices.price(protection.symbol)
-            self._update_excursion(protection, price)
+            await self._update_excursion(protection, price)
             if protection.should_trigger(price):
                 await self._trigger(protection, price, "stop_loss")
                 triggered.append(protection.protection_id)

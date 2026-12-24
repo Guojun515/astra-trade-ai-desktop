@@ -93,7 +93,7 @@ def build_direct_plan(
     if position_side == "short" and stop <= planned_entry:
         raise StrategyValidationError("空单止损价必须高于开仓价")
     # 结构止损此前不受 atr_multiplier 约束，是唯一没有上限保护的止损入口；
-    # 统一硬约束止损距离 ≤ 1.25×ATR，避免宽止损放大单笔计划亏损。
+    # 统一硬约束止损距离 ≤ 2.0×ATR（MAX_STOP_ATR_MULTIPLE），避免宽止损放大单笔计划亏损。
     if config.stop_loss_price is not None and atr > 0:
         stop_multiple = abs(planned_entry - stop) / atr
         if stop_multiple > MAX_STOP_ATR_MULTIPLE:

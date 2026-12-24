@@ -734,6 +734,7 @@ async def strategy_payload(
     *,
     snapshot: dict[str, Any] | None = None,
     position_limit: Decimal | None = None,
+    last_fill_at: int | None = None,
 ) -> dict[str, Any]:
     """策略 API 数据附带最近一条 AI 决策与名义占用。"""
     if snapshot is None:
@@ -765,7 +766,11 @@ async def strategy_payload(
                 else "healthy"
             ),
             "generation": monitoring["generation"],
-            "last_fill_at": monitoring["last_fill_at"],
+            "last_fill_at": (
+                monitoring["last_fill_at"]
+                if monitoring["last_fill_at"] is not None
+                else last_fill_at
+            ),
             "agent_monitored": item.agent_monitored,
             "occupied_notional": str(occupied),
             "occupied_source": occupied_source,
@@ -787,12 +792,16 @@ async def list_strategies(runtime: Any, account: str | None = None) -> list[dict
     limits = {
         symbol: (await selected.risk.config_for(symbol)).max_position_amount for symbol in symbols
     }
+    fill_times = await selected.strategy_repository.latest_fill_times(
+        [item.strategy_id for item in items]
+    )
     return [
         await strategy_payload(
             selected,
             item,
             snapshot=snapshot,
             position_limit=limits.get(item.symbol),
+            last_fill_at=fill_times.get(item.strategy_id),
         )
         for item in items
     ]

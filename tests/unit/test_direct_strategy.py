@@ -1383,10 +1383,10 @@ async def test_direct_stop_writes_attribution_fields(
 
 
 def test_direct_plan_rejects_structure_stop_wider_than_max_atr() -> None:
-    """显式结构止损距离超过 1.25×ATR 时必须拒绝，防止单笔计划亏损失控。"""
+    """显式结构止损距离超过 2.0×ATR 时必须拒绝，恰好等于 2.0×ATR 时应放行。"""
     from astra_trade.backend.modules.trading.engine.direct.planner import build_direct_plan
 
-    def _config(stop: Decimal) -> DirectConfig:
+    def _config(stop: Decimal | None) -> DirectConfig:
         return DirectConfig(
             direction="long",
             amount=Decimal("100"),
@@ -1399,15 +1399,27 @@ def test_direct_plan_rejects_structure_stop_wider_than_max_atr() -> None:
             stop_loss_price=stop,
         )
 
-    with pytest.raises(StrategyValidationError, match=r"1\.25"):
+    # 1) 2.0×ATR + 最小步长（100 - 89.99 = 10.01 = 2.002×ATR）-> 拒绝
+    with pytest.raises(StrategyValidationError, match=r"2\.0"):
         build_direct_plan(
             strategy_id="str_wide",
             symbol="BTC-USDT",
-            config=_config(Decimal("90.5")),
+            config=_config(Decimal("89.99")),
             entry_price=Decimal("100"),
             atr=Decimal("5"),
             atr_multiplier=Decimal("2"),
         )
+    # 2) 恰好等于 2.0×ATR（100 - 90 = 10 = 2.0×ATR）-> 放行
+    exact = build_direct_plan(
+        strategy_id="str_exact",
+        symbol="BTC-USDT",
+        config=_config(Decimal("90")),
+        entry_price=Decimal("100"),
+        atr=Decimal("5"),
+        atr_multiplier=Decimal("2"),
+    )
+    assert exact.stop_loss_price == Decimal("90")
+    # 3) 结构止损窄于兜底（1.2×ATR < 2.0×ATR）-> 采用结构止损
     ok = build_direct_plan(
         strategy_id="str_ok",
         symbol="BTC-USDT",
@@ -1422,7 +1434,7 @@ def test_direct_plan_rejects_structure_stop_wider_than_max_atr() -> None:
 async def test_worker_preflight_rejects_wide_structure_stop(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    """策略风险预检对超过 1.25×ATR 的止损返回结构化拒绝而非抛异常。"""
+    """策略风险预检对超过 2.0×ATR 的止损返回结构化拒绝而非抛异常。"""
     strategies, trading_repo, risk, trading, market = await build_services(session_factory)
     backend = _worker_backend(market, risk, trading, strategies, trading_repo)
     await trading.refresh_account()
@@ -1436,13 +1448,13 @@ async def test_worker_preflight_rejects_wide_structure_stop(
             "leverage": 2,
             "entry_type": "limit",
             "entry_price": "100",
-            "stop_loss_price": "90.5",
+            "stop_loss_price": "89.9",
         }
     )
 
     assert result["approved"] is False
     assert result["checks"]["stop_distance_cap"] is False
-    assert "1.25" in result["reason"]
+    assert "2.0" in result["reason"]
 
 
 async def test_manual_close_partial_keeps_direct_strategy_running(

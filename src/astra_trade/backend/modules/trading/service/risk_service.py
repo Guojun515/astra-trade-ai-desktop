@@ -434,6 +434,7 @@ class RiskManager:
             status=ProtectionStatus.PENDING,
             source=source,
             note=note,
+            initial_stop_loss_price=stop_price,
         )
         await self._repository.add_protection(protection)
         logger.info(
@@ -484,11 +485,29 @@ class RiskManager:
         tighter = new_stop_price > current if side == "long" else new_stop_price < current
         if not tighter:
             raise RiskRejectedError("止损只能收紧，不能放宽")
+        payload = record.get("payload") if isinstance(record.get("payload"), dict) else {}
+        payload_updates = (
+            None
+            if "initial_stop_loss_price" in payload
+            else {"initial_stop_loss_price": str(current)}
+        )
         await self._repository.update_record_status(
             protection_id,
             str(record["status"]),
             reason="tightened",
             stop_loss_price=new_stop_price,
+            payload_updates=payload_updates,
+        )
+
+    async def save_excursion(self, protection_id: str, excursion: Mapping[str, Any]) -> None:
+        """持久化保护单期间的 MFE/MAE 极值，避免服务重启后丢失。"""
+        record = await self._repository.get_record(protection_id)
+        if record is None:
+            return
+        await self._repository.update_record_status(
+            protection_id,
+            str(record["status"]),
+            payload_updates={"excursion": dict(excursion)},
         )
 
     async def mark_t1_triggered(

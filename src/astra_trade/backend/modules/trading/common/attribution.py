@@ -124,6 +124,57 @@ class ExcursionTracker:
         """移除已结束持仓的极值记录。"""
         self._records.pop(protection_id, None)
 
+    def restore(self, protection: StopProtection) -> None:
+        """从保护单扩展元数据恢复 MFE/MAE 极值记录（仅在内存中尚未存在时恢复）。"""
+        if protection.protection_id in self._records or not protection.excursion:
+            return
+        raw = protection.excursion
+        try:
+            mfe_price = Decimal(str(raw["mfe_price"]))
+            mae_price = Decimal(str(raw["mae_price"]))
+        except (KeyError, TypeError, ValueError):
+            return
+        is_long = protection.position_side == "long"
+        init_stop = (
+            protection.initial_stop_loss_price
+            if protection.initial_stop_loss_price is not None
+            else protection.stop_loss_price
+        )
+        init_risk = abs(protection.entry_price - init_stop)
+        atr = protection.atr
+        mfe_fav = (
+            mfe_price - protection.entry_price if is_long else protection.entry_price - mfe_price
+        )
+        raw_mae_adv = (
+            protection.entry_price - mae_price if is_long else mae_price - protection.entry_price
+        )
+        mae_adv = max(Decimal("0"), raw_mae_adv)
+        eff_mae_price = mae_price if raw_mae_adv > 0 else protection.entry_price
+        self._records[protection.protection_id] = {
+            "mfe_price": mfe_price,
+            "mfe_fav": mfe_fav,
+            "mfe_atr": mfe_fav / atr if atr > 0 else None,
+            "mfe_r": mfe_fav / init_risk if init_risk > 0 else None,
+            "mfe_at_ms": raw.get("mfe_at_ms"),
+            "mae_price": eff_mae_price,
+            "mae_adv": mae_adv,
+            "mae_atr": mae_adv / atr if atr > 0 else None,
+            "mae_r": mae_adv / init_risk if init_risk > 0 else None,
+            "mae_at_ms": raw.get("mae_at_ms"),
+        }
+
+    def serialize(self, protection_id: str) -> dict[str, Any] | None:
+        """序列化指定保护单的 MFE/MAE 极值供持久化。"""
+        rec = self._records.get(protection_id)
+        if rec is None:
+            return None
+        return {
+            "mfe_price": str(rec["mfe_price"]),
+            "mfe_at_ms": rec.get("mfe_at_ms"),
+            "mae_price": str(rec["mae_price"]),
+            "mae_at_ms": rec.get("mae_at_ms"),
+        }
+
     def update(
         self,
         protection: StopProtection,
@@ -137,9 +188,14 @@ class ExcursionTracker:
         ts = utc_now_ms() if now_ms is None else int(now_ms)
         is_long = protection.position_side == "long"
         fav = price - protection.entry_price if is_long else protection.entry_price - price
-        adv = -fav
+        adv = max(Decimal("0"), -fav)
         atr = protection.atr
-        init_risk = abs(protection.entry_price - protection.stop_loss_price)
+        init_stop = (
+            protection.initial_stop_loss_price
+            if protection.initial_stop_loss_price is not None
+            else protection.stop_loss_price
+        )
+        init_risk = abs(protection.entry_price - init_stop)
         fav_atr = fav / atr if atr > 0 else None
         adv_atr = adv / atr if atr > 0 else None
         fav_r = fav / init_risk if init_risk > 0 else None
@@ -152,7 +208,7 @@ class ExcursionTracker:
                 "mfe_atr": fav_atr,
                 "mfe_r": fav_r,
                 "mfe_at_ms": ts,
-                "mae_price": price,
+                "mae_price": price if adv > 0 else protection.entry_price,
                 "mae_adv": adv,
                 "mae_atr": adv_atr,
                 "mae_r": adv_r,
@@ -203,16 +259,21 @@ def build_excursion_fields(
             if is_long
             else protection.entry_price - exit_price
         )
-        adv = -fav
+        adv = max(Decimal("0"), -fav)
         atr = protection.atr
-        init_risk = abs(protection.entry_price - protection.stop_loss_price)
+        init_stop = (
+            protection.initial_stop_loss_price
+            if protection.initial_stop_loss_price is not None
+            else protection.stop_loss_price
+        )
+        init_risk = abs(protection.entry_price - init_stop)
         ts = utc_now_ms()
         record = {
             "mfe_price": exit_price,
             "mfe_atr": fav / atr if atr > 0 else None,
             "mfe_r": fav / init_risk if init_risk > 0 else None,
             "mfe_at_ms": ts,
-            "mae_price": exit_price,
+            "mae_price": exit_price if adv > 0 else protection.entry_price,
             "mae_atr": adv / atr if atr > 0 else None,
             "mae_r": adv / init_risk if init_risk > 0 else None,
             "mae_at_ms": ts,

@@ -133,7 +133,8 @@ def _occupied_maps(
         pos_by_symbol[sym] = pos_by_symbol.get(sym, Decimal("0")) + _position_notional(item)
     strat_by_symbol: dict[str, Decimal] = {}
     for strat in active_strategies or ():
-        if _strategy_status_value(strat) not in ACTIVE_STRATEGY_STATUSES:
+        status = _strategy_status_value(strat)
+        if status not in ACTIVE_STRATEGY_STATUSES:
             continue
         sid = (
             strat.get("strategy_id")
@@ -147,6 +148,14 @@ def _occupied_maps(
         )
         sym = str(sym_raw or "").strip().upper()
         if not sym:
+            continue
+        is_direct = (
+            str(strat.get("mode") or "").upper() == "DIRECT"
+            if isinstance(strat, Mapping)
+            else getattr(strat, "direct", None) is not None
+        )
+        if is_direct and status in {"running", "paused"} and pos_by_symbol.get(sym, Decimal("0")) > 0:
+            # DIRECT 已成交持仓时，实际名义敞口以持仓为准，避免张数向下取整后的计划余额虚高总敞口。
             continue
         strat_by_symbol[sym] = strat_by_symbol.get(sym, Decimal("0")) + _strategy_notional(strat)
     return pos_by_symbol, strat_by_symbol

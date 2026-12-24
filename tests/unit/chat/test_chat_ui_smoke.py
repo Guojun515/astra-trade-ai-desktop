@@ -850,3 +850,50 @@ def test_chat_view_lazy_loads_older_messages_on_scroll_up() -> None:
     assert len(view.findChildren(MessageBubble)) == 15
     assert view._load_older_btn is None
     view.deleteLater()
+
+
+def test_message_bubble_markdown_copy_default_and_selection() -> None:
+    """AI 回复完成后展示复制 MD 按钮：默认复制全部，弹窗内支持无选区复制全部与自由划选复制。"""
+    from PySide6.QtGui import QTextCursor
+    from PySide6.QtWidgets import QApplication
+    from astra_trade.desktop.components.chat.message_bubble import MarkdownCopyDialog
+
+    _ensure_app()
+
+    md = "# 策略复盘\n\n- **BTC**: +0.57 USDT\n- **SOL**: 持仓中"
+    bubble = MessageBubble("assistant", "", status="streaming")
+    assert bubble.copy_btn.isVisible() is False
+
+    bubble.finalize_message(
+        content=md,
+        reasoning="",
+        tool_calls=[],
+        cards=[],
+        model="gpt-5",
+        prompt_tokens=10,
+        completion_tokens=20,
+        latency_ms=500,
+        status="done",
+    )
+    assert bubble.copy_btn.isHidden() is False
+
+    copied_all = bubble.copy_markdown(show_dialog=False)
+    assert copied_all == md
+    assert QApplication.clipboard().text() == md
+
+    dialog = MarkdownCopyDialog(md, parent=bubble)
+    assert dialog.editor.toPlainText() == md
+    # 无选区时点复制 -> 复制全部
+    assert dialog.copy_current_or_all() == md
+    assert QApplication.clipboard().text() == md
+
+    # 自由划选部分文本后点复制 -> 仅复制所选
+    cursor = dialog.editor.textCursor()
+    cursor.setPosition(0)
+    cursor.setPosition(6, QTextCursor.MoveMode.KeepAnchor)
+    dialog.editor.setTextCursor(cursor)
+    assert dialog.copy_current_or_all() == "# 策略复盘"
+    assert QApplication.clipboard().text() == "# 策略复盘"
+
+    dialog.deleteLater()
+    bubble.deleteLater()

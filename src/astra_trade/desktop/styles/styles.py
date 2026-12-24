@@ -1441,6 +1441,18 @@ QLabel#ChatMetaLabel {{
     font-family: "JetBrains Mono", "Cascadia Mono", "Consolas", monospace;
     background: transparent;
 }}
+QPushButton#ChatCopyButton {{
+    background: transparent;
+    border: 1px solid {tokens.border};
+    border-radius: 6px;
+    color: {tokens.muted};
+    font-size: 11px;
+    padding: 2px 8px;
+}}
+QPushButton#ChatCopyButton:hover {{
+    color: {tokens.accent};
+    border-color: {tokens.accent};
+}}
 QFrame#ChatTraceCard {{
     background-color: {tokens.surface_alt};
     border: 1px solid {tokens.border};

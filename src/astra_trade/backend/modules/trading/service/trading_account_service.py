@@ -361,7 +361,8 @@ class TradingAccountService:
                     (
                         item["created_at_ms"]
                         for item in executions
-                        if item.get("event_type") == StrategyEventType.FILLED.value
+                        if item.get("event_type")
+                        in {StrategyEventType.FILLED.value, StrategyEventType.POSITION_OPENED.value}
                     ),
                     None,
                 )

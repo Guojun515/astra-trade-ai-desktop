@@ -37,8 +37,8 @@ class KlineLike(Protocol):
         ...
 
 
-# 策略结构止损距离硬上限（相对 ATR 倍数）：防止宽结构止损在名义上限模式下放大单笔风险。
-MAX_STOP_ATR_MULTIPLE: Decimal = Decimal("1.25")
+# 策略结构止损距离硬上限（相对 ATR 倍数）：与默认风控止损倍数保持一致，防止宽结构止损放大单笔风险。
+MAX_STOP_ATR_MULTIPLE: Decimal = Decimal("2.0")
 
 
 class AtrError(ValueError):

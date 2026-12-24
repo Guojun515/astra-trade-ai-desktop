@@ -106,6 +106,8 @@ def _to_protection(row: RiskRecord) -> StopProtection | None:
     if not isinstance(payload, dict):
         payload = {}
     raw_t2 = payload.get("target2_price")
+    raw_init_stop = payload.get("initial_stop_loss_price")
+    raw_excursion = payload.get("excursion")
     return StopProtection(
         protection_id=row.record_id,
         strategy_id=row.strategy_id or "",
@@ -133,6 +135,8 @@ def _to_protection(row: RiskRecord) -> StopProtection | None:
         status=ProtectionStatus(row.status),
         source=ProtectionSource(row.source),
         note=row.reason,
+        initial_stop_loss_price=to_decimal(raw_init_stop) if raw_init_stop is not None else None,
+        excursion=dict(raw_excursion) if isinstance(raw_excursion, dict) else None,
     )
 
 
@@ -366,6 +370,11 @@ class RiskRepository(BaseRepository[RiskRecord]):
             "t1_triggered": protection.t1_triggered,
             "partial_ratio": str(protection.partial_ratio),
             "min_volume": str(protection.min_volume),
+            "initial_stop_loss_price": str(
+                protection.initial_stop_loss_price
+                if protection.initial_stop_loss_price is not None
+                else protection.stop_loss_price
+            ),
         }
         if protection.target2_price is not None:
             payload["target2_price"] = str(protection.target2_price)

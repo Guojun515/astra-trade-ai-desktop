@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -346,6 +346,29 @@ class StrategyRepository(BaseRepository[StrategyInfo]):
                 }
                 for row in rows
             ]
+
+    async def latest_fill_times(self, strategy_ids: Sequence[str]) -> dict[str, int]:
+        """批量查询策略最近一次成交时间（毫秒时间戳）。"""
+        ids = [str(sid) for sid in strategy_ids if str(sid)]
+        if not ids:
+            return {}
+        fill_events = (
+            StrategyEventType.FILLED.value,
+            StrategyEventType.POSITION_OPENED.value,
+        )
+        async with self._session_factory() as session:
+            rows = await session.execute(
+                select(
+                    StrategyExecution.strategy_id,
+                    func.max(StrategyExecution.created_at_ms),
+                )
+                .where(
+                    StrategyExecution.strategy_id.in_(ids),
+                    StrategyExecution.event_type.in_(fill_events),
+                )
+                .group_by(StrategyExecution.strategy_id)
+            )
+            return {str(sid): int(ts) for sid, ts in rows if ts is not None}
 
     async def list_recent_executions(self, *, limit: int = 100) -> list[dict[str, Any]]:
         """按账户读取最近策略执行记录，并附带策略名称与交易对。"""

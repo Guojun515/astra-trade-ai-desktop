@@ -178,10 +178,11 @@ async def test_stop_loss_monitor_writes_exit_cause_and_fill_pnl() -> None:
     assert pl["slippage_abs"] == "0.2"
     assert pl["slippage_pct"] == "0.001980"
     assert pl["mfe_atr"] == "0.2500"
-    assert pl["mae_atr"] == "-0.2500"
+    assert pl["mae_atr"] == "0.0000"
     assert pl["mfe_r"] == "0.5000"
-    assert pl["mae_r"] == "-0.5000"
+    assert pl["mae_r"] == "0.0000"
     assert pl["mfe_price"] == "100.5"
+    assert pl["mae_price"] == "100"
     assert pl["mfe_at_ms"] is not None
     assert status_updates == [("str_ts", StrategyStatus.STOPPED)]
 
@@ -193,7 +194,7 @@ def test_attribution_exit_cause_and_fallback_excursion_fields() -> None:
         classify_exit_cause,
     )
 
-    assert Decimal("1.25") == MAX_STOP_ATR_MULTIPLE
+    assert Decimal("2.0") == MAX_STOP_ATR_MULTIPLE
     prot = _make_protection(entry="100", sl="95", side="long")
     assert classify_exit_cause("grid_overall_stop@90", protection=prot) == "stop_loss"
     assert classify_exit_cause("close:manual_ui", protection=prot) == "manual"
@@ -340,3 +341,56 @@ async def test_stop_loss_close_persists_fills_before_position_closed(
     assert partial_pl["realized_pnl_net"] == str(clean_decimal(expected_pnl - expected_fee))
     assert partial_pl["total_fee"] is None
     assert partial_pl["net_pnl"] is None
+
+
+@pytest.mark.asyncio
+async def test_excursion_uses_initial_stop_and_restores_across_restart() -> None:
+    """移动止损收紧与服务重启后，仍按初始止损计算 1R 并恢复历史 MFE/MAE 极值。"""
+    from astra_trade.backend.modules.trading.common.attribution import ExcursionTracker
+    from astra_trade.common.domain.risk import ProtectionSource
+
+    tracker = ExcursionTracker()
+    restored_prot = StopProtection(
+        protection_id="prot_restart",
+        strategy_id="str_restart",
+        symbol="BTC-USDT",
+        position_side="long",
+        entry_price=Decimal("48101"),
+        atr=Decimal("342.04"),
+        atr_timeframe="1h",
+        atr_period=14,
+        atr_multiplier=Decimal("2"),
+        stop_loss_price=Decimal("48218.84"),
+        initial_stop_loss_price=Decimal("47740.12"),
+        excursion={
+            "mfe_price": "48731.9",
+            "mfe_at_ms": 1798117434000,
+            "mae_price": "48050",
+            "mae_at_ms": 1798110000000,
+        },
+        status=ProtectionStatus.ACTIVE,
+        source=ProtectionSource.LOCAL,
+        note="tightened",
+    )
+
+    class _FakeRisk:
+        async def active_protections(self) -> list[StopProtection]:
+            return [restored_prot]
+
+    class _FakePrices:
+        async def price(self, symbol: str) -> Decimal:
+            return Decimal("48473.8")
+
+    monitor = StopLossMonitor(
+        object(),
+        _FakeRisk(),  # type: ignore[arg-type]
+        _FakePrices(),
+        excursion_tracker=tracker,
+    )
+    count = await monitor.restore()
+    assert count == 1
+    assert "prot_restart" in monitor._trailing_tightened
+    rec = tracker.records["prot_restart"]
+    assert rec["mfe_price"] == Decimal("48731.9")
+    # 初始风险 R = 48101 - 47740.12 = 360.88，(48731.9 - 48101) / 360.88 ≈ 1.7482
+    assert rec["mfe_r"].quantize(Decimal("0.0001")) == Decimal("1.7482")
