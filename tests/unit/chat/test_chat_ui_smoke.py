@@ -666,6 +666,82 @@ def test_chat_input_history_recall_and_slash_skill_picker() -> None:
     assert view.input_bar.active_skills() == []
 
 
+def test_chat_input_multiline_and_soft_wrap_history_navigation() -> None:
+    """多行文本（硬换行与自动软换行）仅在首视觉行按 ↑、末视觉行按 ↓ 时才切换历史。"""
+    from PySide6.QtTest import QTest
+
+    app = _ensure_app()
+    view = ChatView()
+    view.resize(360, 600)
+    view.show()
+    app.processEvents()
+    view.load_session(
+        {
+            "session_id": "cs_multiline",
+            "title": "多行历史测试",
+            "messages": [
+                {"role": "user", "content": "历史第一条"},
+                {"role": "assistant", "content": "答复"},
+                {"role": "user", "content": "历史第二条"},
+            ],
+        }
+    )
+    ed = view.input_bar.editor
+
+    # 1) 硬换行多行草稿：第 2 行按 ↑ 只移到第 1 行，再按 ↑ 才切换历史。
+    ed.setPlainText("第一行\n第二行\n第三行")
+    app.processEvents()
+    cursor = ed.textCursor()
+    cursor.setPosition(len("第一行\n") + 1)
+    ed.setTextCursor(cursor)
+    QTest.keyClick(ed, Qt.Key.Key_Up)
+    assert ed.toPlainText() == "第一行\n第二行\n第三行"
+    assert ed.textCursor().blockNumber() == 0
+    QTest.keyClick(ed, Qt.Key.Key_Up)
+    assert ed.toPlainText() == "历史第二条"
+
+    # 2) 自动软换行长单段：中间视觉行按 ↑ 不切换历史，移至首视觉行再按 ↑ 才切换。
+    long_text = "abcdefghijklmnopqrstuvwxyz" * 6
+    ed.setPlainText(long_text)
+    app.processEvents()
+    layout = ed.document().firstBlock().layout()
+    assert layout is not None and layout.lineCount() >= 3
+
+    # 定位到第 2 条视觉行（index=1）。
+    mid_pos = layout.lineAt(1).textStart() + 1
+    cursor = ed.textCursor()
+    cursor.setPosition(mid_pos)
+    ed.setTextCursor(cursor)
+    QTest.keyClick(ed, Qt.Key.Key_Up)
+    assert ed.toPlainText() == long_text
+    assert ed._is_on_first_visual_line(ed.textCursor()) is True
+    QTest.keyClick(ed, Qt.Key.Key_Up)
+    assert ed.toPlainText() == "历史第二条"
+
+    # 3) 历史条目为自动软换行长文本时：光标在末行，按 ↑ 先移到上一视觉行而不切换更早历史；
+    #    位于非末行时按 ↓ 只下移视觉行，到末行再按 ↓ 才恢复草稿。
+    long_hist = "1234567890abcdefghij" * 8
+    ed.set_history([{"text": "更早历史"}, {"text": long_hist}])
+    ed.setPlainText("当前草稿")
+    cursor = ed.textCursor()
+    cursor.setPosition(0)
+    ed.setTextCursor(cursor)
+    QTest.keyClick(ed, Qt.Key.Key_Up)
+    app.processEvents()
+    assert ed.toPlainText() == long_hist
+    h_layout = ed.document().firstBlock().layout()
+    assert h_layout is not None and h_layout.lineCount() >= 3
+    QTest.keyClick(ed, Qt.Key.Key_Up)
+    assert ed.toPlainText() == long_hist
+    assert ed._is_on_last_visual_line(ed.textCursor()) is False
+    QTest.keyClick(ed, Qt.Key.Key_Down)
+    assert ed.toPlainText() == long_hist
+    assert ed._is_on_last_visual_line(ed.textCursor()) is True
+    QTest.keyClick(ed, Qt.Key.Key_Down)
+    assert ed.toPlainText() == "当前草稿"
+    view.close()
+
+
 def test_chat_input_paste_image_emits_temp_png() -> None:
     """Ctrl+V 粘贴剪贴板图片时应保存为临时 PNG 并触发附件上传信号。"""
     from pathlib import Path

@@ -197,6 +197,27 @@ class _PromptEdit(QPlainTextEdit):
         if self.height() != clamped:
             self.setFixedHeight(clamped)
 
+    def _is_on_first_visual_line(self, cursor: QTextCursor) -> bool:
+        """判断光标是否位于第一条视觉行（同时兼容硬换行与长文本自动软换行）。"""
+        if cursor.blockNumber() != 0:
+            return False
+        layout = cursor.block().layout()
+        if layout is None or layout.lineCount() <= 0:
+            return True
+        line = layout.lineForTextPosition(cursor.positionInBlock())
+        return (not line.isValid()) or line.lineNumber() == 0
+
+    def _is_on_last_visual_line(self, cursor: QTextCursor) -> bool:
+        """判断光标是否位于最后一条视觉行（同时兼容硬换行与长文本自动软换行）。"""
+        last_block = max(0, self.document().blockCount() - 1)
+        if cursor.blockNumber() < last_block:
+            return False
+        layout = cursor.block().layout()
+        if layout is None or layout.lineCount() <= 0:
+            return True
+        line = layout.lineForTextPosition(cursor.positionInBlock())
+        return (not line.isValid()) or line.lineNumber() >= layout.lineCount() - 1
+
     def keyPressEvent(self, event: QKeyEvent) -> None:
         if self._popup_key_handler is not None and self._popup_key_handler(event):
             return
@@ -204,7 +225,7 @@ class _PromptEdit(QPlainTextEdit):
         mods = event.modifiers()
         if key == Qt.Key.Key_Up and mods == Qt.KeyboardModifier.NoModifier and self._history:
             cursor = self.textCursor()
-            if not self.toPlainText() or cursor.blockNumber() == 0:
+            if not self.toPlainText() or self._is_on_first_visual_line(cursor):
                 if self._history_index == -1:
                     self._history_draft = (
                         self._draft_provider()
@@ -227,8 +248,7 @@ class _PromptEdit(QPlainTextEdit):
             and self._history_index != -1
         ):
             cursor = self.textCursor()
-            last_block = max(0, self.document().blockCount() - 1)
-            if cursor.blockNumber() >= last_block:
+            if self._is_on_last_visual_line(cursor):
                 if self._history_index < len(self._history) - 1:
                     self._history_index += 1
                     self._replace_with_history(self._history[self._history_index])
