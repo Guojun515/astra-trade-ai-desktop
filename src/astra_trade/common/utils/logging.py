@@ -22,6 +22,7 @@ import structlog
 import structlog.typing
 
 from astra_trade.common.config.settings import Settings, get_settings
+from astra_trade.common.utils.log_descriptions import add_business_log_description
 
 _METHOD_NAMES = {
     "GET": "查询",
@@ -191,9 +192,10 @@ def configure_logging(level: str | None = None) -> None:
     # 非开发环境使用 JSON，便于后续收集分析。
     renderer: structlog.typing.Processor
     if settings.environment == "development":
-        renderer = structlog.dev.ConsoleRenderer(colors=False)
+        # 主消息列优先展示中文 message，英文 event 作为可检索字段附后。
+        renderer = structlog.dev.ConsoleRenderer(colors=False, event_key="message")
     else:
-        renderer = structlog.processors.JSONRenderer()
+        renderer = structlog.processors.JSONRenderer(ensure_ascii=False)
 
     structlog.configure(
         processors=[
@@ -203,6 +205,8 @@ def configure_logging(level: str | None = None) -> None:
             structlog.processors.add_log_level,
             # 使用 UTC ISO 时间戳，与交易时间口径一致。
             structlog.processors.TimeStamper(fmt="iso", utc=True),
+            # 为英文业务事件键补充中文自然语言说明。
+            add_business_log_description,
             # 附加堆栈信息（如需要）。
             structlog.processors.StackInfoRenderer(),
             # 把异常信息格式化为字符串。

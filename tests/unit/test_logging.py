@@ -2,14 +2,21 @@
 
 from __future__ import annotations
 
+import ast
+import json
 import logging
 import sys
 from pathlib import Path
 
 import pytest
+import structlog
 
 from astra_trade.common.config.settings import Settings
 from astra_trade.common.utils import logging as logging_module
+from astra_trade.common.utils.log_descriptions import (
+    EVENT_DESCRIPTIONS,
+    add_business_log_description,
+)
 
 
 def test_build_handlers_writes_stdout_and_file(tmp_path: Path) -> None:
@@ -92,3 +99,88 @@ def test_describe_access_log_fallback_and_error_status() -> None:
         exc_info=None,
     )
     assert formatter.format(business_record) == "普通业务日志"
+
+
+def test_business_log_description_processor_preserves_explicit_message() -> None:
+    """映射命中时补中文，显式 message 不被覆盖，未映射英文键回退到原事件名。"""
+    event_dict = {"event": "backend.start", "host": "127.0.0.1"}
+    result = add_business_log_description(None, "info", event_dict)
+    assert result["message"] == "后台服务已启动并监听请求"
+    assert result["event"] == "backend.start"
+
+    explicit = add_business_log_description(
+        None,
+        "error",
+        {"event": "backend.already_running", "message": "自定义中文说明"},
+    )
+    assert explicit["message"] == "自定义中文说明"
+
+    fallback = add_business_log_description(None, "info", {"event": "future.unknown_event"})
+    assert fallback["message"] == "future.unknown_event"
+
+
+def test_configure_logging_renders_business_chinese_in_console_and_json(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """开发环境主消息列直接显示中文；非开发 JSON 同时保留英文 event 和中文 message。"""
+    dev_settings = Settings(environment="development", logs_dir=tmp_path / "dev")
+    monkeypatch.setattr(logging_module, "get_settings", lambda: dev_settings)
+    try:
+        logging_module.configure_logging("INFO")
+        structlog.get_logger("astra_trade.test.business_dev").info("backend.start", port=8000)
+        console_output = capsys.readouterr().out
+    finally:
+        logging.basicConfig(force=True)
+        structlog.reset_defaults()
+
+    assert "后台服务已启动并监听请求" in console_output
+    assert "event=backend.start" in console_output
+    assert console_output.index("后台服务已启动并监听请求") < console_output.index("event=backend.start")
+
+    prod_settings = Settings(environment="production", logs_dir=tmp_path / "prod")
+    monkeypatch.setattr(logging_module, "get_settings", lambda: prod_settings)
+    try:
+        logging_module.configure_logging("INFO")
+        structlog.get_logger("astra_trade.test.business_prod").info("backend.start", port=8000)
+        prod_output = capsys.readouterr().out
+    finally:
+        logging.basicConfig(force=True)
+        structlog.reset_defaults()
+
+    json_line = next(line for line in prod_output.splitlines() if line.strip().startswith("{"))
+    payload = json.loads(json_line)
+    assert payload["event"] == "backend.start"
+    assert payload["message"] == "后台服务已启动并监听请求"
+    assert "后台服务已启动并监听请求" in json_line
+
+
+def test_all_business_log_event_keys_have_chinese_descriptions() -> None:
+    """守卫全部英文日志事件键均有中文映射，避免后续新增业务日志再次只剩英文。"""
+    source_root = Path(__file__).resolve().parents[2] / "src" / "astra_trade"
+    log_methods = {"debug", "info", "warning", "error", "exception", "critical"}
+    found_keys: set[str] = set()
+
+    for py_file in source_root.rglob("*.py"):
+        if "migrations" in py_file.parts:
+            continue
+        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        for node in ast.walk(tree):
+            if not (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr in log_methods
+                and node.args
+                and isinstance(node.args[0], ast.Constant)
+                and isinstance(node.args[0].value, str)
+            ):
+                continue
+            key = node.args[0].value
+            if key.isascii():
+                found_keys.add(key)
+
+    missing = sorted(found_keys - EVENT_DESCRIPTIONS.keys())
+    stale = sorted(EVENT_DESCRIPTIONS.keys() - found_keys)
+    assert not missing, f"以下业务日志事件键缺少中文说明：{missing}"
+    assert not stale, f"以下中文日志映射已不再被业务代码使用：{stale}"
