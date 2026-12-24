@@ -657,6 +657,9 @@ async def test_grid_stop_and_exit_records_real_fill_pnl_and_fee(
             self.closed.append(reason)
             return [close_order_1, close_order_2]
 
+    engine = GridStrategyEngine(strategies, _ClosingGridPort(), risk, market, trading_repo)
+    strategy = await strategies.create(grid_strategy(GridMode.LONG))
+    await engine.start(strategy)
     await trading_repo.insert_order(
         OrderRequest(
             symbol="BTC-USDT",
@@ -665,6 +668,7 @@ async def test_grid_stop_and_exit_records_real_fill_pnl_and_fee(
             order_type=OrderType.MARKET,
             position_side=PositionSide.LONG,
             reduce_only=True,
+            strategy_id=strategy.strategy_id,
             idempotency_key="grid_close_1",
         ),
         local_order_id="ord_grid_close_1",
@@ -681,6 +685,7 @@ async def test_grid_stop_and_exit_records_real_fill_pnl_and_fee(
             order_type=OrderType.MARKET,
             position_side=PositionSide.LONG,
             reduce_only=True,
+            strategy_id=strategy.strategy_id,
             idempotency_key="grid_close_2",
         ),
         local_order_id="ord_grid_close_2",
@@ -689,9 +694,51 @@ async def test_grid_stop_and_exit_records_real_fill_pnl_and_fee(
         client_order_id="gc2",
         now_ms=1001,
     )
+    open_order = replace(
+        _empty_order("ord_grid_open_1"),
+        status=OrderStatus.FILLED,
+        strategy_id=strategy.strategy_id,
+        avg_price=Decimal("95"),
+        filled_volume=Decimal("3"),
+    )
+    await trading_repo.insert_order(
+        OrderRequest(
+            symbol="BTC-USDT",
+            side=OrderSide.BUY,
+            volume=Decimal("3"),
+            order_type=OrderType.LIMIT,
+            price=Decimal("95"),
+            position_side=PositionSide.LONG,
+            strategy_id=strategy.strategy_id,
+            idempotency_key="grid_open_1",
+        ),
+        local_order_id="ord_grid_open_1",
+        request_id="req_go_1",
+        idempotency_key="grid_open_1",
+        client_order_id="go1",
+        now_ms=900,
+    )
+    await trading_repo.add_fill(
+        local_order_id="ord_grid_open_1",
+        order=open_order,
+        fill=FillSnapshot(
+            exchange_trade_id="t_go_1",
+            exchange_order_id="eo_go_1",
+            symbol="BTC-USDT",
+            side=OrderSide.BUY,
+            position_side=PositionSide.LONG,
+            price=Decimal("95"),
+            volume=Decimal("3"),
+            fee=Decimal("0.1"),
+            fee_currency="USDT",
+            realized_pnl=Decimal("0"),
+            strategy_id=strategy.strategy_id,
+            created_at_ms=900,
+        ),
+    )
     await trading_repo.add_fill(
         local_order_id="ord_grid_close_1",
-        order=close_order_1,
+        order=replace(close_order_1, strategy_id=strategy.strategy_id),
         fill=FillSnapshot(
             exchange_trade_id="t_gc_1",
             exchange_order_id="eo_gc_1",
@@ -703,12 +750,13 @@ async def test_grid_stop_and_exit_records_real_fill_pnl_and_fee(
             fee=Decimal("0.15"),
             fee_currency="USDT",
             realized_pnl=Decimal("-1.2"),
+            strategy_id=strategy.strategy_id,
             created_at_ms=1000,
         ),
     )
     await trading_repo.add_fill(
         local_order_id="ord_grid_close_2",
-        order=close_order_2,
+        order=replace(close_order_2, strategy_id=strategy.strategy_id),
         fill=FillSnapshot(
             exchange_trade_id="t_gc_2",
             exchange_order_id="eo_gc_2",
@@ -720,20 +768,22 @@ async def test_grid_stop_and_exit_records_real_fill_pnl_and_fee(
             fee=Decimal("0.25"),
             fee_currency="USDT",
             realized_pnl=Decimal("-2.8"),
+            strategy_id=strategy.strategy_id,
             created_at_ms=1001,
         ),
     )
 
-    engine = GridStrategyEngine(strategies, _ClosingGridPort(), risk, market, trading_repo)
-    strategy = await strategies.create(grid_strategy(GridMode.LONG))
-    await engine.start(strategy)
     await engine.stop_and_exit(strategy, reason="grid_overall_stop@91")
 
     events = await strategies.list_executions(strategy.strategy_id)
     closed_ev = next(item for item in events if item["event_type"] == "position_closed")
     pl = closed_ev["payload"]
+    # 离场单口径：仅汇总平仓单 ord_grid_close_1 与 ord_grid_close_2。
     assert pl["fee"] == "0.4"
     assert pl["fee_currency"] == "USDT"
     assert pl["realized_pnl"] == "-4"
     assert pl["realized_pnl_net"] == "-4.4"
+    # 策略全生命周期口径：包含开仓手续费 0.1。
+    assert pl["total_fee"] == "0.5"
+    assert pl["net_pnl"] == "-4.5"
     assert pl["exit_qty"] == "3"

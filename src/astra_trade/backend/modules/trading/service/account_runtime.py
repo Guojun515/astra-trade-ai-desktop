@@ -180,6 +180,7 @@ class AccountRuntime:
             self.market,
             strategy_repository=self.strategy_repository,
             fill_lookup=self.trading_repository.list_fills,
+            strategy_fill_lookup=self.trading_repository.list_fills_by_strategies,
             signal_status=self.signal_status,
             excursion_tracker=self.excursion_tracker,
         )
@@ -192,6 +193,7 @@ class AccountRuntime:
             self.leverage_repository,
             signal_status=self.signal_status,
             fill_lookup=self.trading_repository.list_fills,
+            strategy_fill_lookup=self.trading_repository.list_fills_by_strategies,
             excursion_tracker=self.excursion_tracker,
         )
         self.grid = GridStrategyEngine(

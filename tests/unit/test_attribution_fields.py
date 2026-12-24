@@ -291,6 +291,7 @@ async def test_stop_loss_close_persists_fills_before_position_closed(
         _FakePrices(),
         strategy_repository=_FakeStrategyRepo(),  # type: ignore[arg-type]
         fill_lookup=repo.list_fills,
+        strategy_fill_lookup=repo.list_fills_by_strategies,
     )
     triggered = await monitor.check_once()
     assert triggered == ["prot_1"]
@@ -307,5 +308,35 @@ async def test_stop_loss_close_persists_fills_before_position_closed(
     assert pl["fee"] == str(expected_fee)
     assert pl["realized_pnl"] == str(expected_pnl)
     assert pl["realized_pnl_net"] == str(clean_decimal(expected_pnl - expected_fee))
+    # 策略全生命周期口径：应包含开仓手续费。
+    all_fills = (await repo.list_fills_by_strategies(["str_reg_1"]))["str_reg_1"]
+    assert len(all_fills) == 2
+    total_fee = clean_decimal(sum((f.fee for f in all_fills), Decimal("0")))
+    total_pnl = clean_decimal(sum((f.realized_pnl for f in all_fills), Decimal("0")))
+    assert total_fee > expected_fee
+    assert pl["total_fee"] == str(total_fee)
+    assert pl["net_pnl"] == str(clean_decimal(total_pnl - total_fee))
     assert pl["slippage_abs"] == "1"
     assert pl["slippage_pct"] == "0.010526"
+
+    # 部分止盈（partial=True）不应写入策略级 total_fee / net_pnl。
+    events.clear()
+    await monitor._record_exit_event(
+        prot,
+        SimpleNamespace(
+            local_order_id=pl["local_order_id"],
+            status=OrderStatus.FILLED,
+            avg_price=Decimal("94"),
+            filled_volume=Decimal("1"),
+            updated_at_ms=1798000000000,
+        ),
+        trigger_reason="take_profit_t1",
+        trigger_price=Decimal("105"),
+        partial=True,
+    )
+    assert len(events) == 1
+    partial_pl = events[0]["payload"]
+    assert partial_pl["fee"] == str(expected_fee)
+    assert partial_pl["realized_pnl_net"] == str(clean_decimal(expected_pnl - expected_fee))
+    assert partial_pl["total_fee"] is None
+    assert partial_pl["net_pnl"] is None

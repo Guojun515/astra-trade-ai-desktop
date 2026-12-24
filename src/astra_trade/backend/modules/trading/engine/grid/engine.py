@@ -20,6 +20,7 @@ from astra_trade.backend.modules.trading.common.attribution import (
     build_excursion_fields,
     classify_exit_cause,
     summarize_fills,
+    summarize_strategy_totals,
 )
 from astra_trade.backend.modules.trading.engine.grid.calculator import (
     GridLevel,
@@ -367,6 +368,7 @@ class GridStrategyEngine:
             self._excursion_tracker.discard(protection.protection_id)
         order_ids = [order.local_order_id for order in orders]
         fill_metrics = await self._summarize_orders_fills(order_ids)
+        strategy_totals = await self._summarize_strategy_fills(strategy.strategy_id)
         self._plans.pop(strategy.strategy_id, None)
         self._orders.pop(strategy.strategy_id, None)
         await self._repository.update_status(strategy.strategy_id, StrategyStatus.STOPPED)
@@ -398,10 +400,14 @@ class GridStrategyEngine:
                 **excursion_fields,
                 "exit_price": str(exit_price) if exit_price is not None else None,
                 "exit_qty": str(sum(filled_volumes, Decimal("0"))) if filled_volumes else None,
+                # 离场单口径：仅包含本次平仓订单成交的手续费与盈亏。
                 "fee": fill_metrics["fee"],
                 "fee_currency": fill_metrics["fee_currency"],
                 "realized_pnl": fill_metrics["realized_pnl"],
                 "realized_pnl_net": fill_metrics["realized_pnl_net"],
+                # 策略全生命周期口径：包含开仓与平仓全部手续费。
+                "total_fee": strategy_totals["total_fee"],
+                "net_pnl": strategy_totals["net_pnl"],
                 "closed_at_ms": wait_now,
             },
         )
@@ -409,7 +415,7 @@ class GridStrategyEngine:
         return orders
 
     async def _summarize_orders_fills(self, order_ids: list[str]) -> dict[str, Any]:
-        """从 ``trade_fill`` 汇总平仓订单列表的真实手续费与已实现盈亏。"""
+        """从 ``trade_fill`` 汇总本次平仓订单列表的手续费与已实现盈亏（不含开仓手续费）。"""
         loader = getattr(self._order_repository, "list_fills", None)
         if loader is None or not order_ids:
             return summarize_fills(())
@@ -423,6 +429,18 @@ class GridStrategyEngine:
                 logger.debug("grid.fill_lookup_failed", local_order_id=local_order_id)
                 return summarize_fills(())
         return summarize_fills(fills)
+
+    async def _summarize_strategy_fills(self, strategy_id: str) -> dict[str, Any]:
+        """从 ``trade_fill`` 汇总策略全生命周期（开仓 + 平仓）总手续费与净盈亏。"""
+        loader = getattr(self._order_repository, "list_fills_by_strategies", None)
+        if loader is None or not strategy_id:
+            return summarize_strategy_totals(())
+        try:
+            grouped = await loader([strategy_id])
+        except Exception:
+            logger.debug("grid.fill_lookup_failed", strategy_id=strategy_id, scope="strategy")
+            return summarize_strategy_totals(())
+        return summarize_strategy_totals(grouped.get(strategy_id, ()))
 
     async def _close_linked_signals(self, strategy_id: str, new_status: str = "closed") -> None:
         """策略退出后收口关联的在途信号，避免信号长期停留在持仓中。"""

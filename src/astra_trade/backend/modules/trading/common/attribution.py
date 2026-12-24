@@ -232,7 +232,12 @@ def build_excursion_fields(
 
 
 def summarize_fills(fills: Sequence[FillSnapshot]) -> dict[str, Any]:
-    """汇总真实成交记录的手续费与已实现盈亏（无成交时返回 ``None``，绝不推测）。"""
+    """汇总传入成交集合的手续费与已实现盈亏（无成交时返回 ``None``，绝不推测）。
+
+    说明：在离场事件中传入单笔/本次平仓单成交时，得到的是**离场单口径**的
+    ``fee`` 与 ``realized_pnl_net``（仅扣离场手续费）；如需包含开仓与平仓
+    全部手续费的策略级口径，请使用 :func:`summarize_strategy_totals`。
+    """
     if not fills:
         return {"fee": None, "fee_currency": None, "realized_pnl": None, "realized_pnl_net": None}
     total_fee = clean_decimal(sum((f.fee for f in fills), Decimal("0")))
@@ -247,9 +252,27 @@ def summarize_fills(fills: Sequence[FillSnapshot]) -> dict[str, Any]:
     }
 
 
+def summarize_strategy_totals(fills: Sequence[FillSnapshot]) -> dict[str, Any]:
+    """汇总策略全生命周期成交（开仓 + 平仓）的总手续费与净盈亏。
+
+    与 ``trading_account_service`` 中的策略级 ``net_pnl`` 保持完全同一口径：
+    ``total_fee`` 为全部成交手续费之和，``net_pnl = sum(realized_pnl) - total_fee``。
+    """
+    if not fills:
+        return {"total_fee": None, "net_pnl": None}
+    total_fee = clean_decimal(sum((f.fee for f in fills), Decimal("0")))
+    total_pnl = clean_decimal(sum((f.realized_pnl for f in fills), Decimal("0")))
+    net_pnl = clean_decimal(total_pnl - total_fee)
+    return {
+        "total_fee": str(total_fee),
+        "net_pnl": str(net_pnl),
+    }
+
+
 __all__ = [
     "ExcursionTracker",
     "build_excursion_fields",
     "classify_exit_cause",
     "summarize_fills",
+    "summarize_strategy_totals",
 ]

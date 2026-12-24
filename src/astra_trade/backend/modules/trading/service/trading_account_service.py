@@ -1453,6 +1453,7 @@ class TradingAccountService:
                     "exit_cause": exit_cause,
                     "exit_kind": exit_kind,
                     "unattributable": is_unattributable,
+                    # 策略全生命周期口径（含开仓 + 平仓全部手续费）；区别于 position_closed 的单笔离场口径。
                     "realized_pnl": str(fill_pnl.normalize()) if fill_pnl is not None else None,
                     "fee": str(fill_fee.normalize()) if fill_fee is not None else None,
                     "net_pnl": (

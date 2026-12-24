@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, replace
 from decimal import Decimal
 from typing import Any
@@ -21,6 +21,7 @@ from astra_trade.backend.modules.trading.common.attribution import (
     build_excursion_fields,
     classify_exit_cause,
     summarize_fills,
+    summarize_strategy_totals,
 )
 from astra_trade.backend.modules.trading.engine.direct.planner import build_direct_plan
 from astra_trade.backend.modules.trading.engine.engine import TradingEngine
@@ -76,6 +77,9 @@ class DirectStrategyEngine:
         leverage: LeverageConfigService | None = None,
         signal_status: SignalStatusUpdater | None = None,
         fill_lookup: Callable[[str], Awaitable[list[FillSnapshot]]] | None = None,
+        strategy_fill_lookup: (
+            Callable[[Sequence[str]], Awaitable[dict[str, list[FillSnapshot]]]] | None
+        ) = None,
         excursion_tracker: ExcursionTracker | None = None,
     ) -> None:
         """绑定仓储、交易引擎、风控、行情、AI 决策审计、账户杠杆与成交汇总查询。"""
@@ -87,6 +91,7 @@ class DirectStrategyEngine:
         self._leverage = leverage
         self._signal_status = signal_status
         self._fill_lookup = fill_lookup
+        self._strategy_fill_lookup = strategy_fill_lookup
         self._excursion_tracker = excursion_tracker or ExcursionTracker()
 
     async def _latest_protection_safe(self, strategy_id: str) -> StopProtection | None:
@@ -119,7 +124,7 @@ class DirectStrategyEngine:
         return fields
 
     async def _summarize_order_fills(self, local_order_id: str) -> dict[str, Any]:
-        """从 ``trade_fill`` 汇总真实手续费与已实现盈亏（无成交记录时返回 ``None``，绝不推测）。"""
+        """从 ``trade_fill`` 汇总本次离场单的手续费与已实现盈亏（不含开仓手续费）。"""
         if self._fill_lookup is None or not local_order_id:
             return summarize_fills(())
         try:
@@ -128,6 +133,17 @@ class DirectStrategyEngine:
             logger.debug("direct.fill_lookup_failed", local_order_id=local_order_id)
             return summarize_fills(())
         return summarize_fills(fills)
+
+    async def _summarize_strategy_fills(self, strategy_id: str) -> dict[str, Any]:
+        """从 ``trade_fill`` 汇总策略全生命周期（开仓 + 平仓）总手续费与净盈亏。"""
+        if self._strategy_fill_lookup is None or not strategy_id:
+            return summarize_strategy_totals(())
+        try:
+            grouped = await self._strategy_fill_lookup([strategy_id])
+        except Exception:
+            logger.debug("direct.fill_lookup_failed", strategy_id=strategy_id, scope="strategy")
+            return summarize_strategy_totals(())
+        return summarize_strategy_totals(grouped.get(strategy_id, ()))
 
     async def start(self, strategy: StrategyDefinition) -> DirectRunResult:
         """启动 DIRECT 策略并完成首次开仓。
@@ -464,6 +480,8 @@ class DirectStrategyEngine:
                     "fee_currency": None,
                     "realized_pnl": None,
                     "realized_pnl_net": None,
+                    "total_fee": None,
+                    "net_pnl": None,
                     "closed_at_ms": utc_now_ms(),
                 },
             )
@@ -487,6 +505,7 @@ class DirectStrategyEngine:
                 reason=reason,
             )
         fill_metrics = await self._summarize_order_fills(order.local_order_id)
+        strategy_totals = await self._summarize_strategy_fills(strategy.strategy_id)
         exit_price = Decimal(str(order.avg_price)) if order.avg_price else None
         if exit_price is None:
             try:
@@ -512,10 +531,14 @@ class DirectStrategyEngine:
                 **excursion_fields,
                 "exit_price": str(order.avg_price) if order.avg_price else None,
                 "exit_qty": str(order.filled_volume) if order.filled_volume else None,
+                # 离场单口径：仅包含本次平仓订单成交的手续费与盈亏。
                 "fee": fill_metrics["fee"],
                 "fee_currency": fill_metrics["fee_currency"],
                 "realized_pnl": fill_metrics["realized_pnl"],
                 "realized_pnl_net": fill_metrics["realized_pnl_net"],
+                # 策略全生命周期口径：包含开仓与平仓全部手续费。
+                "total_fee": strategy_totals["total_fee"],
+                "net_pnl": strategy_totals["net_pnl"],
                 "closed_at_ms": order.updated_at_ms,
             },
         )

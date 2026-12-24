@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import replace
 from decimal import ROUND_DOWN, Decimal
 from typing import TYPE_CHECKING, Any
@@ -16,6 +16,7 @@ from astra_trade.backend.modules.trading.common.attribution import (
     build_excursion_fields,
     classify_exit_cause,
     summarize_fills,
+    summarize_strategy_totals,
 )
 from astra_trade.common.domain.risk import ProtectionStatus, StopProtection
 from astra_trade.common.domain.strategy import StrategyEventType, StrategyStatus
@@ -55,6 +56,9 @@ class StopLossMonitor:
         *,
         strategy_repository: StrategyRepository | None = None,
         fill_lookup: Callable[[str], Awaitable[list[FillSnapshot]]] | None = None,
+        strategy_fill_lookup: (
+            Callable[[Sequence[str]], Awaitable[dict[str, list[FillSnapshot]]]] | None
+        ) = None,
         signal_status: SignalStatusUpdater | None = None,
         excursion_tracker: ExcursionTracker | None = None,
     ) -> None:
@@ -63,6 +67,7 @@ class StopLossMonitor:
         self._prices = prices
         self._strategy_repository = strategy_repository
         self._fill_lookup = fill_lookup
+        self._strategy_fill_lookup = strategy_fill_lookup
         self._signal_status = signal_status
         self._protections: dict[str, StopProtection] = {}
         self._trailing_tightened: set[str] = set()
@@ -86,7 +91,7 @@ class StopLossMonitor:
             logger.warning("risk.signal_close_failed", strategy_id=strategy_id, error=str(exc))
 
     async def _summarize_order_fills(self, local_order_id: str) -> dict[str, Any]:
-        """从 ``trade_fill`` 汇总真实手续费与已实现盈亏（无成交时返回 ``None``，绝不推测）。"""
+        """从 ``trade_fill`` 汇总本次离场单的手续费与已实现盈亏（不含开仓手续费）。"""
         if self._fill_lookup is None or not local_order_id:
             return summarize_fills(())
         try:
@@ -95,6 +100,21 @@ class StopLossMonitor:
             logger.debug("risk.stop_fill_lookup_failed", local_order_id=local_order_id)
             return summarize_fills(())
         return summarize_fills(fills)
+
+    async def _summarize_strategy_fills(self, strategy_id: str) -> dict[str, Any]:
+        """从 ``trade_fill`` 汇总策略全生命周期（开仓 + 平仓）总手续费与净盈亏。"""
+        if self._strategy_fill_lookup is None or not strategy_id:
+            return summarize_strategy_totals(())
+        try:
+            grouped = await self._strategy_fill_lookup([strategy_id])
+        except Exception:
+            logger.debug(
+                "risk.stop_fill_lookup_failed",
+                strategy_id=strategy_id,
+                scope="strategy",
+            )
+            return summarize_strategy_totals(())
+        return summarize_strategy_totals(grouped.get(strategy_id, ()))
 
     async def _record_exit_event(
         self,
@@ -115,6 +135,12 @@ class StopLossMonitor:
         )
         local_order_id = str(getattr(order, "local_order_id", "") or "")
         fill_metrics = await self._summarize_order_fills(local_order_id)
+        # 仅在全平时写入策略级 total_fee / net_pnl（开+平全部费用）；部分止盈保持 None。
+        strategy_totals = (
+            summarize_strategy_totals(())
+            if partial
+            else await self._summarize_strategy_fills(protection.strategy_id)
+        )
         status_obj = getattr(order, "status", None)
         status_text = (
             str(getattr(status_obj, "value", status_obj))
@@ -169,10 +195,14 @@ class StopLossMonitor:
                     "partial": partial,
                     "exit_price": str(avg_price) if avg_price else None,
                     "exit_qty": str(filled_vol) if filled_vol else None,
+                    # 离场单口径：仅包含本次平仓订单成交的手续费与盈亏。
                     "fee": fill_metrics["fee"],
                     "fee_currency": fill_metrics["fee_currency"],
                     "realized_pnl": fill_metrics["realized_pnl"],
                     "realized_pnl_net": fill_metrics["realized_pnl_net"],
+                    # 策略全生命周期口径（仅全平时有值）：包含开仓与平仓全部手续费。
+                    "total_fee": strategy_totals["total_fee"],
+                    "net_pnl": strategy_totals["net_pnl"],
                     "closed_at_ms": updated_at,
                 },
             )
@@ -242,6 +272,8 @@ class StopLossMonitor:
                     "fee_currency": None,
                     "realized_pnl": None,
                     "realized_pnl_net": None,
+                    "total_fee": None,
+                    "net_pnl": None,
                     "closed_at_ms": utc_now_ms(),
                 },
             )
