@@ -84,7 +84,7 @@ def _baseline_features(**overrides: Any) -> FeatureVector:
 
 
 def test_entry_gate_default_only_enforces_configurable_gates() -> None:
-    """默认配置仅启用桌面端可配置的 4 项闸门（G0/G3/G6/G11），其余规则暂不拦截。"""
+    """默认配置仅启用核心闸门（G0/G3/G5/G6/G11），其余规则暂不拦截。"""
     cand = _baseline_candidate()
     # 故意触发 G1_POSITION 与 G8_NEWS_COOL，默认 4 项模式下仍应放行。
     fv = _baseline_features(**{"4h.talib.range_position_pct": 92.0})

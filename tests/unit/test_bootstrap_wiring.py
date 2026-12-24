@@ -57,7 +57,8 @@ async def test_bootstrap_wires_in_process_dependencies(bootstrap: BackendBootstr
     assert bootstrap.agent_runtime._intel_service is bootstrap.intel_runtime
     assert bootstrap.intel_runtime._detector._trigger_callback is not None
     assert bootstrap.agent_runtime._event_publisher is not None
-    # 交易侧策略平仓/止损后能直接回写 Agent 信号状态。
+    # 交易侧读取策略关联的 AI 决策，并在平仓/止损后直接回写 Agent 信号状态。
+    assert bootstrap.worker_runtime.decision_lookup is bootstrap.agent_runtime.repository
     assert bootstrap.worker_runtime.signal_status is bootstrap.agent_runtime.signal_repository
 
 

@@ -187,8 +187,17 @@ class AgentService(ContextBuilderMixin, DecisionExecutorMixin, ReverseProbeMixin
                 )
                 target_list = cand_syms or [configured[0]]
                 results = []
+                cand_map = (trigger or {}).get("candidates_by_symbol")
                 for target_symbol in target_list:
                     sub_trigger = dict(trigger or {})
+                    if isinstance(cand_map, Mapping):
+                        sym_payload = cand_map.get(target_symbol)
+                        if isinstance(sym_payload, Mapping):
+                            sub_trigger.update(sym_payload)
+                        else:
+                            sub_trigger.pop("signal_id", None)
+                    sub_trigger.pop("candidates_by_symbol", None)
+                    sub_trigger["symbols"] = [target_symbol]
                     sub_trigger.setdefault("cycle_mode", "setup_review")
                     results.append(
                         await self._run_single(
@@ -468,17 +477,17 @@ class AgentService(ContextBuilderMixin, DecisionExecutorMixin, ReverseProbeMixin
             confidence=result.decision.confidence,
         )
         decision_symbol = str(result.decision.symbol or "").strip().upper()
+        cand_sig_id = (
+            str(context.candidate.get("signal_id") or "")
+            if isinstance(context.candidate, Mapping)
+            else str((trigger or {}).get("signal_id") or "")
+        ) or None
         if decision_symbol and decision_symbol != target_symbol.upper():
             executed = False
             error = f"决策币种 {decision_symbol} 不在本轮目标 {target_symbol}"
             strategy_id = None
             stage = "symbol_rejected"
         else:
-            cand_sig_id = (
-                str(context.candidate.get("signal_id") or "")
-                if isinstance(context.candidate, Mapping)
-                else str((trigger or {}).get("signal_id") or "")
-            ) or None
             executed, error, strategy_id, stage = await self._execute_decision(
                 result.decision,
                 [target_symbol] if allow_open else [],
@@ -487,6 +496,22 @@ class AgentService(ContextBuilderMixin, DecisionExecutorMixin, ReverseProbeMixin
                 decision_id=decision_id,
                 candidate_signal_id=cand_sig_id,
             )
+        if not executed and cand_sig_id and self._signal_repository is not None:
+            terminal_map = {
+                "symbol_rejected": ("vetoed", "SYMBOL_MISMATCH"),
+                "risk_rejected": ("gate_rejected", "RISK_REJECTED"),
+                "start_failed": ("expired", "START_FAILED"),
+            }
+            mapped = terminal_map.get(stage)
+            if mapped is not None:
+                await self._signal_repository.transition_status(
+                    cand_sig_id,
+                    new_status=mapped[0],
+                    expected_statuses=["candidate", "approved"],
+                    reject_code=mapped[1],
+                    execution_id=execution_id,
+                    decision_id=decision_id,
+                )
         monitoring = await self._monitoring_snapshot()
         if strategy_id:
             await self._repository.attach_decision_strategy(decision_id, strategy_id)

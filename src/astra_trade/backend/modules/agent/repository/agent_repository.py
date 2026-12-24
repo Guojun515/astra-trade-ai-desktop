@@ -556,8 +556,28 @@ class AgentRepository(BaseRepository[AgentExecution]):
         elif cleaned_action:
             statement = statement.where(AgentDecision.action == cleaned_action)
         async with self._session_factory() as session:
-            rows = await session.scalars(statement.limit(safe_limit))
-            return [_decision_dict(row) for row in rows]
+            rows = list(await session.scalars(statement.limit(safe_limit)))
+            exec_ids = list({r.execution_id for r in rows if r.execution_id})
+            exec_map: dict[str, tuple[str, str]] = {}
+            if exec_ids:
+                exec_rows = await session.execute(
+                    select(
+                        AgentExecution.execution_id,
+                        AgentExecution.status,
+                        AgentExecution.error,
+                    ).where(AgentExecution.execution_id.in_(exec_ids))
+                )
+                exec_map = {
+                    str(eid): (str(st or ""), str(err or "")) for eid, st, err in exec_rows
+                }
+            result: list[dict[str, Any]] = []
+            for row in rows:
+                item = _decision_dict(row)
+                st, err = exec_map.get(row.execution_id, ("", ""))
+                item["execution_status"] = st
+                item["execution_error"] = err
+                result.append(item)
+            return result
 
     async def list_tool_calls(
         self,

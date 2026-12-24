@@ -42,11 +42,12 @@ ALL_GATE_CODES: frozenset[str] = frozenset(
     }
 )
 
-# 默认仅启用桌面端可配置的 4 项核心闸门；其余规则保留实现，后续按需通过 enabled_gates 逐步开启。
+# 默认启用桌面端可配置的 4 项核心闸门 + G5_STOP_WIDTH（与风控硬上限 2.0×ATR 对齐，避免宽止损无效唤醒 LLM）。
 DEFAULT_ENABLED_GATES: frozenset[str] = frozenset(
     {
         "G0_SCORE",
         "G3_NET_RR",
+        "G5_STOP_WIDTH",
         "G6_HEADROOM",
         "G11_CORR_EXP",
     }

@@ -83,10 +83,11 @@ class BackendBootstrap:
 
         self.prompt_provider = PromptService()
         self.agent_runtime = AgentRuntime(settings, managed_loops=True)
-        # 交易侧策略平仓/止损后需要回写信号状态，直接复用 Agent 仓储实现端口。
+        # 交易侧需要读取 AI 决策明细并在平仓/止损后回写信号状态，复用 Agent 仓储实现端口。
         self.worker_runtime = build_default_runtime(
             settings,
             managed_loops=True,
+            decision_lookup=self.agent_runtime.repository,
             signal_status=self.agent_runtime.signal_repository,
         )
         self.intel_runtime = IntelRuntime(
