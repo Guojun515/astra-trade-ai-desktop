@@ -126,6 +126,7 @@ EVENT_DESCRIPTIONS: dict[str, str] = {
     "direct.signal_close_failed": "直连策略信号平仓或关闭关联仓位失败",
     "direct.signal_sync_failed": "同步直连策略交易信号状态失败",
     "features.optional_provider_load_failed": "加载可选行情特征数据提供器失败，该特征暂时不可用",
+    "grid.fill_lookup_failed": "查询网格策略平仓订单成交明细失败，本次手续费与盈亏按空值处理",
     "grid.signal_close_failed": "关闭网格策略关联交易信号失败",
     # 火币（HTX）交易所接口与交易适配
     "htx.order_details_failed": "查询 HTX 订单详情失败",

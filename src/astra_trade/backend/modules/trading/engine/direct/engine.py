@@ -20,6 +20,7 @@ from astra_trade.backend.modules.trading.common.attribution import (
     ExcursionTracker,
     build_excursion_fields,
     classify_exit_cause,
+    summarize_fills,
 )
 from astra_trade.backend.modules.trading.engine.direct.planner import build_direct_plan
 from astra_trade.backend.modules.trading.engine.engine import TradingEngine
@@ -45,7 +46,7 @@ from astra_trade.common.domain.trading import (
     PositionSide,
     TimeInForce,
 )
-from astra_trade.common.utils.money import clean_decimal, money_text
+from astra_trade.common.utils.money import money_text
 from astra_trade.common.utils.time import utc_now_ms
 
 logger = structlog.get_logger(__name__)
@@ -119,26 +120,14 @@ class DirectStrategyEngine:
 
     async def _summarize_order_fills(self, local_order_id: str) -> dict[str, Any]:
         """从 ``trade_fill`` 汇总真实手续费与已实现盈亏（无成交记录时返回 ``None``，绝不推测）。"""
-        empty = {"fee": None, "fee_currency": None, "realized_pnl": None, "realized_pnl_net": None}
         if self._fill_lookup is None or not local_order_id:
-            return empty
+            return summarize_fills(())
         try:
             fills = await self._fill_lookup(local_order_id)
         except Exception:
             logger.debug("direct.fill_lookup_failed", local_order_id=local_order_id)
-            return empty
-        if not fills:
-            return empty
-        total_fee = clean_decimal(sum((f.fee for f in fills), Decimal("0")))
-        total_pnl = clean_decimal(sum((f.realized_pnl for f in fills), Decimal("0")))
-        net_pnl = clean_decimal(total_pnl - total_fee)
-        currency = next((f.fee_currency for f in fills if f.fee_currency), "")
-        return {
-            "fee": str(total_fee),
-            "fee_currency": currency or None,
-            "realized_pnl": str(total_pnl),
-            "realized_pnl_net": str(net_pnl),
-        }
+            return summarize_fills(())
+        return summarize_fills(fills)
 
     async def start(self, strategy: StrategyDefinition) -> DirectRunResult:
         """启动 DIRECT 策略并完成首次开仓。

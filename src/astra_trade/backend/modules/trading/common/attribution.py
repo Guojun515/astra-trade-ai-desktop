@@ -7,10 +7,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from decimal import Decimal
 from typing import Any
 
 from astra_trade.common.domain.risk import StopProtection
+from astra_trade.common.domain.trading import FillSnapshot
+from astra_trade.common.utils.money import clean_decimal
 from astra_trade.common.utils.time import utc_now_ms
 
 _QUANT = Decimal("0.0001")
@@ -228,8 +231,25 @@ def build_excursion_fields(
     return fields
 
 
+def summarize_fills(fills: Sequence[FillSnapshot]) -> dict[str, Any]:
+    """汇总真实成交记录的手续费与已实现盈亏（无成交时返回 ``None``，绝不推测）。"""
+    if not fills:
+        return {"fee": None, "fee_currency": None, "realized_pnl": None, "realized_pnl_net": None}
+    total_fee = clean_decimal(sum((f.fee for f in fills), Decimal("0")))
+    total_pnl = clean_decimal(sum((f.realized_pnl for f in fills), Decimal("0")))
+    net_pnl = clean_decimal(total_pnl - total_fee)
+    currency = next((f.fee_currency for f in fills if f.fee_currency), "")
+    return {
+        "fee": str(total_fee),
+        "fee_currency": currency or None,
+        "realized_pnl": str(total_pnl),
+        "realized_pnl_net": str(net_pnl),
+    }
+
+
 __all__ = [
     "ExcursionTracker",
     "build_excursion_fields",
     "classify_exit_cause",
+    "summarize_fills",
 ]

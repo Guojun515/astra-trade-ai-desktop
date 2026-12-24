@@ -19,6 +19,7 @@ from astra_trade.backend.modules.trading.common.attribution import (
     ExcursionTracker,
     build_excursion_fields,
     classify_exit_cause,
+    summarize_fills,
 )
 from astra_trade.backend.modules.trading.engine.grid.calculator import (
     GridLevel,
@@ -365,6 +366,7 @@ class GridStrategyEngine:
         if protection is not None:
             self._excursion_tracker.discard(protection.protection_id)
         order_ids = [order.local_order_id for order in orders]
+        fill_metrics = await self._summarize_orders_fills(order_ids)
         self._plans.pop(strategy.strategy_id, None)
         self._orders.pop(strategy.strategy_id, None)
         await self._repository.update_status(strategy.strategy_id, StrategyStatus.STOPPED)
@@ -396,15 +398,31 @@ class GridStrategyEngine:
                 **excursion_fields,
                 "exit_price": str(exit_price) if exit_price is not None else None,
                 "exit_qty": str(sum(filled_volumes, Decimal("0"))) if filled_volumes else None,
-                "fee": None,
-                "fee_currency": None,
-                "realized_pnl": None,
-                "realized_pnl_net": None,
+                "fee": fill_metrics["fee"],
+                "fee_currency": fill_metrics["fee_currency"],
+                "realized_pnl": fill_metrics["realized_pnl"],
+                "realized_pnl_net": fill_metrics["realized_pnl_net"],
                 "closed_at_ms": wait_now,
             },
         )
         await self._close_linked_signals(strategy.strategy_id, "closed")
         return orders
+
+    async def _summarize_orders_fills(self, order_ids: list[str]) -> dict[str, Any]:
+        """从 ``trade_fill`` 汇总平仓订单列表的真实手续费与已实现盈亏。"""
+        loader = getattr(self._order_repository, "list_fills", None)
+        if loader is None or not order_ids:
+            return summarize_fills(())
+        fills = []
+        for local_order_id in order_ids:
+            if not local_order_id:
+                continue
+            try:
+                fills.extend(await loader(local_order_id))
+            except Exception:
+                logger.debug("grid.fill_lookup_failed", local_order_id=local_order_id)
+                return summarize_fills(())
+        return summarize_fills(fills)
 
     async def _close_linked_signals(self, strategy_id: str, new_status: str = "closed") -> None:
         """策略退出后收口关联的在途信号，避免信号长期停留在持仓中。"""
