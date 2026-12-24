@@ -63,15 +63,34 @@ def _fill_summary(cur: sqlite3.Cursor, strategy_id: str) -> dict[str, Any]:
     total_pnl = clean_decimal(sum((Decimal(str(r[5] or 0)) for r in rows), Decimal("0")))
     closing = [r for r in rows if Decimal(str(r[5] or 0)) != 0 or bool(r[7])]
     last_close = closing[-1] if closing else rows[-1]
+    exit_fee = (
+        clean_decimal(sum((Decimal(str(r[3] or 0)) for r in closing), Decimal("0")))
+        if closing
+        else None
+    )
+    exit_pnl = (
+        clean_decimal(sum((Decimal(str(r[5] or 0)) for r in closing), Decimal("0")))
+        if closing
+        else None
+    )
+    exit_pnl_net = (
+        clean_decimal(exit_pnl - exit_fee)
+        if exit_pnl is not None and exit_fee is not None
+        else None
+    )
     currency = next((str(r[4]) for r in rows if r[4]), "")
     return {
         "local_order_id": str(last_close[0] or "") or None,
         "exit_price": str(clean_decimal(Decimal(str(last_close[1] or 0)))) if closing else None,
         "exit_qty": str(clean_decimal(Decimal(str(last_close[2] or 0)))) if closing else None,
-        "fee": str(total_fee),
+        # 离场单口径：与实时 position_closed 一致，仅汇总平仓成交。
+        "fee": str(exit_fee) if exit_fee is not None else None,
         "fee_currency": currency or None,
-        "realized_pnl": str(total_pnl),
-        "realized_pnl_net": str(clean_decimal(total_pnl - total_fee)),
+        "realized_pnl": str(exit_pnl) if exit_pnl is not None else None,
+        "realized_pnl_net": str(exit_pnl_net) if exit_pnl_net is not None else None,
+        # 策略全生命周期口径：含开仓 + 平仓全部手续费，与策略级 net_pnl 一致。
+        "total_fee": str(total_fee),
+        "net_pnl": str(clean_decimal(total_pnl - total_fee)),
         "closed_at_ms": int(last_close[6]) if last_close[6] else None,
         "has_closing": bool(closing),
     }
@@ -132,9 +151,41 @@ def run_backfill(db_path: Path, *, apply: bool = False) -> dict[str, Any]:
             (sid,),
         ).fetchall()
         has_structured = any(json.loads(r[4] or "{}").get("exit_cause") for r in exs)
-        if has_structured:
-            continue
         fills = _fill_summary(cur, sid)
+        if has_structured:
+            # 对已存在结构化 position_closed 但缺失策略级 total_fee / net_pnl 的全平记录补齐字段，
+            # 并将旧回填行（backfill_source 含 +trade_fill）的 fee / realized_pnl_net 统一为离场单口径。
+            if fills:
+                for r in exs:
+                    if r[1] != "position_closed":
+                        continue
+                    payload = json.loads(r[4] or "{}")
+                    if payload.get("partial") or payload.get("unattributable"):
+                        continue
+                    if payload.get("total_fee") is not None and payload.get("net_pnl") is not None:
+                        continue
+                    changed = False
+                    src = str(payload.get("backfill_source") or "")
+                    if src.endswith("+trade_fill"):
+                        for k in ("fee", "fee_currency", "realized_pnl", "realized_pnl_net"):
+                            if fills.get(k) is not None and payload.get(k) != fills.get(k):
+                                payload[k] = fills[k]
+                                changed = True
+                    for k in ("total_fee", "net_pnl"):
+                        if fills.get(k) is not None and payload.get(k) in (None, ""):
+                            payload[k] = fills[k]
+                            changed = True
+                    if changed:
+                        planned_updates.append(
+                            {
+                                "id": r[0],
+                                "strategy_id": sid,
+                                "symbol": sym,
+                                "exit_cause": str(payload.get("exit_cause") or "unknown"),
+                                "payload": payload,
+                            }
+                        )
+            continue
         # 情况 1：已有 early_stop 的 position_closed 行，补齐标准 exit_cause 与真实盈亏。
         early_row = next(
             (
@@ -163,6 +214,8 @@ def run_backfill(db_path: Path, *, apply: bool = False) -> dict[str, Any]:
                 "fee_currency",
                 "realized_pnl",
                 "realized_pnl_net",
+                "total_fee",
+                "net_pnl",
                 "closed_at_ms",
             ):
                 if k in fills and payload.get(k) in (None, ""):
@@ -228,6 +281,8 @@ def run_backfill(db_path: Path, *, apply: bool = False) -> dict[str, Any]:
                 "fee_currency": fills.get("fee_currency"),
                 "realized_pnl": fills.get("realized_pnl"),
                 "realized_pnl_net": fills.get("realized_pnl_net"),
+                "total_fee": fills.get("total_fee"),
+                "net_pnl": fills.get("net_pnl"),
                 "closed_at_ms": fills.get("closed_at_ms") or updated_ms,
             }
             planned_inserts.append(

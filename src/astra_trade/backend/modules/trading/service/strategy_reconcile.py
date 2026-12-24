@@ -36,6 +36,8 @@ async def reconcile_orphan_stopped_strategies(
             "realized_pnl_net": None,
             "fee": None,
             "fee_currency": None,
+            "total_fee": None,
+            "net_pnl": None,
             "backfill_source": "unknown",
             "unattributable": True,
             "last_event_before": item["last_event_type"],
