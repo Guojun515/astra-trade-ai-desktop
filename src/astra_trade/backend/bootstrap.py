@@ -94,6 +94,7 @@ class BackendBootstrap:
             settings,
             prompt_provider=self.prompt_provider,
             trigger_callback=self.agent_runtime.submit_external_trigger,
+            on_model_call=self.agent_runtime.record_model_call,
             managed_loops=True,
         )
         self.agent_runtime.attach_services(

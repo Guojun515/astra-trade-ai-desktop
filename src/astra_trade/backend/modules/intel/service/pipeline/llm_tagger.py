@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
@@ -13,11 +13,14 @@ import structlog
 from astra_trade.backend.infra.ports import PromptProvider
 from astra_trade.backend.modules.intel.repository import IntelRepository
 from astra_trade.backend.modules.llm.adapters import LlmClient
+from astra_trade.common.utils.ids import new_id
 from astra_trade.common.utils.time import utc_now_ms
 
 logger = structlog.get_logger(__name__)
 
 _BATCH_SIZE = 20
+_TASK_CODE = "sentiment_analysis"
+ModelCallAudit = Callable[[dict[str, Any]], Awaitable[None]]
 
 
 def _strip_code_fence(text: str) -> str:
@@ -49,20 +52,69 @@ class LlmTagger:
         intel_repository: IntelRepository,
         *,
         client: LlmClient | None = None,
+        model_id: str = "",
         model_name: str = "",
         prompt_provider: PromptProvider | None = None,
         composer: Any = None,
         daily_token_limit: int = 200_000,
+        on_model_call: ModelCallAudit | None = None,
     ) -> None:
         """初始化批量打标器（``client=None`` 时自动跳过，仅保留规则打分）。"""
         self._repo = intel_repository
         self._client = client
+        self._model_id = model_id
         self._model_name = model_name
         self._provider: PromptProvider = prompt_provider or composer or _default_prompt_provider()
         self._composer = self._provider
         self._daily_token_limit = max(0, int(daily_token_limit))
+        self._on_model_call = on_model_call
         self._daily_date = ""
         self._daily_tokens = 0
+
+    async def _audit_model_call(
+        self,
+        *,
+        execution_id: str,
+        messages: list[dict[str, str]],
+        item_count: int,
+        model_name: str,
+        response_text: str = "",
+        prompt_tokens: int = 0,
+        completion_tokens: int = 0,
+        latency_ms: int = 0,
+        status: str = "ok",
+        error: str = "",
+    ) -> None:
+        """记录舆情打标模型调用审计；写库失败只记告警，不阻断打标流程。"""
+        if self._on_model_call is None:
+            return
+        payload = {
+            "execution_id": execution_id,
+            "model_id": self._model_id,
+            "model": model_name or self._model_name or getattr(self._client, "model", ""),
+            "task": _TASK_CODE,
+            "status": status,
+            "request": {
+                "subtask": "tagging",
+                "item_count": item_count,
+                "messages": messages,
+                "temperature": 0.1,
+                "max_tokens": 4096,
+            },
+            "response": response_text,
+            "prompt_tokens": int(prompt_tokens or 0),
+            "completion_tokens": int(completion_tokens or 0),
+            "latency_ms": int(latency_ms or 0),
+            "error": error,
+        }
+        try:
+            await self._on_model_call(payload)
+        except Exception as exc:
+            logger.warning(
+                "intel.model_call_audit_failed",
+                subtask="tagging",
+                error=str(exc),
+            )
 
     def _within_token_budget(self) -> bool:
         """检查当天是否仍有可用 Token 配额。"""
@@ -107,17 +159,45 @@ class LlmTagger:
             "intel.tagging",
             variables={"items_block": "\n".join(blocks)},
         )
+        messages = [{"role": "user", "content": composed.content}]
+        exec_id = new_id("itl")
+        started_ms = utc_now_ms()
         try:
             resp = await self._client.complete(
-                [{"role": "user", "content": composed.content}],
+                messages,
                 temperature=0.1,
                 max_tokens=4096,
             )
         except Exception as exc:
-            logger.warning("intel.llm_tagger_failed", error=str(exc) or type(exc).__name__)
+            err_msg = str(exc) or type(exc).__name__
+            latency_ms = max(0, utc_now_ms() - started_ms)
+            await self._audit_model_call(
+                execution_id=exec_id,
+                messages=messages,
+                item_count=len(pending),
+                model_name=self._model_name,
+                latency_ms=latency_ms,
+                status="error",
+                error=err_msg,
+            )
+            logger.warning("intel.llm_tagger_failed", error=err_msg)
             return 0
 
-        self._daily_tokens += int(resp.prompt_tokens) + int(resp.completion_tokens)
+        latency_ms = max(0, utc_now_ms() - started_ms)
+        prompt_tok = int(resp.prompt_tokens)
+        comp_tok = int(resp.completion_tokens)
+        self._daily_tokens += prompt_tok + comp_tok
+        await self._audit_model_call(
+            execution_id=exec_id,
+            messages=messages,
+            item_count=len(pending),
+            model_name=resp.model,
+            response_text=resp.content,
+            prompt_tokens=prompt_tok,
+            completion_tokens=comp_tok,
+            latency_ms=latency_ms,
+            status="ok",
+        )
         parsed = self._parse_array(resp.content)
         if not parsed:
             return 0
@@ -151,6 +231,14 @@ class LlmTagger:
                 scored_by=model_label,
             )
             updated += 1
+        logger.info(
+            "intel.llm_tagger_completed",
+            items=len(pending),
+            updated=updated,
+            prompt_tokens=prompt_tok,
+            completion_tokens=comp_tok,
+            latency_ms=latency_ms,
+        )
         return updated
 
     @staticmethod

@@ -389,6 +389,10 @@ class AgentRuntime:
         self._account_scope = dict(scope)
         return self._account_scope
 
+    async def record_model_call(self, payload: dict[str, Any]) -> None:
+        """供外部运行时（如舆情打标与总结）记录模型调用审计并推送实时事件。"""
+        await self._on_model_call(payload)
+
     async def _on_model_call(self, payload: dict[str, Any]) -> None:
         """持久化模型调用（附账户归属），并推送给交易运行时的实时事件总线。"""
         scope = self._account_scope

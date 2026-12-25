@@ -4,15 +4,20 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any
 
 import structlog
 
 from astra_trade.backend.infra.ports import PromptProvider
 from astra_trade.backend.modules.llm.adapters import LlmClient
+from astra_trade.common.utils.ids import new_id
+from astra_trade.common.utils.time import utc_now_ms
 
 logger = structlog.get_logger(__name__)
+
+_TASK_CODE = "sentiment_analysis"
+ModelCallAudit = Callable[[dict[str, Any]], Awaitable[None]]
 
 
 def _default_prompt_provider() -> PromptProvider:
@@ -51,13 +56,65 @@ class NarrativeGenerator:
         self,
         *,
         client: LlmClient | None = None,
+        model_id: str = "",
+        model_name: str = "",
         prompt_provider: PromptProvider | None = None,
         composer: Any = None,
+        on_model_call: ModelCallAudit | None = None,
     ) -> None:
         """初始化态势简报生成器。"""
         self._client = client
+        self._model_id = model_id
+        self._model_name = model_name
         self._provider: PromptProvider = prompt_provider or composer or _default_prompt_provider()
         self._composer = self._provider
+        self._on_model_call = on_model_call
+
+    async def _audit_model_call(
+        self,
+        *,
+        execution_id: str,
+        symbol: str,
+        messages: list[dict[str, str]],
+        model_name: str,
+        response_text: str = "",
+        prompt_tokens: int = 0,
+        completion_tokens: int = 0,
+        latency_ms: int = 0,
+        status: str = "ok",
+        error: str = "",
+    ) -> None:
+        """记录舆情态势总结模型调用审计；写库失败只记告警，不阻断主流程。"""
+        if self._on_model_call is None:
+            return
+        payload = {
+            "execution_id": execution_id,
+            "model_id": self._model_id,
+            "model": model_name or self._model_name or getattr(self._client, "model", ""),
+            "task": _TASK_CODE,
+            "status": status,
+            "request": {
+                "subtask": "narrative",
+                "symbol": symbol,
+                "messages": messages,
+                "temperature": 0.2,
+                "max_tokens": 1024,
+            },
+            "response": response_text,
+            "prompt_tokens": int(prompt_tokens or 0),
+            "completion_tokens": int(completion_tokens or 0),
+            "latency_ms": int(latency_ms or 0),
+            "error": error,
+        }
+        try:
+            await self._on_model_call(payload)
+        except Exception as exc:
+            logger.warning(
+                "intel.model_call_audit_failed",
+                subtask="narrative",
+                symbol=symbol,
+                error=str(exc),
+            )
 
     async def generate_if_dirty(
         self,
@@ -103,20 +160,55 @@ class NarrativeGenerator:
             "intel.narrative",
             variables={"context_block": context_block},
         )
+        messages = [{"role": "user", "content": composed.content}]
+        exec_id = new_id("itl")
+        started_ms = utc_now_ms()
         try:
             resp = await self._client.complete(
-                [{"role": "user", "content": composed.content}],
+                messages,
                 temperature=0.2,
                 max_tokens=1024,
+            )
+            latency_ms = max(0, utc_now_ms() - started_ms)
+            prompt_tok = int(resp.prompt_tokens)
+            comp_tok = int(resp.completion_tokens)
+            await self._audit_model_call(
+                execution_id=exec_id,
+                symbol=symbol,
+                messages=messages,
+                model_name=resp.model,
+                response_text=resp.content,
+                prompt_tokens=prompt_tok,
+                completion_tokens=comp_tok,
+                latency_ms=latency_ms,
+                status="ok",
+            )
+            logger.info(
+                "intel.narrative_generated",
+                symbol=symbol,
+                prompt_tokens=prompt_tok,
+                completion_tokens=comp_tok,
+                latency_ms=latency_ms,
             )
             text = resp.content.strip()
             if text:
                 return text[:300], fingerprint, True
         except Exception as exc:
+            err_msg = str(exc) or type(exc).__name__
+            latency_ms = max(0, utc_now_ms() - started_ms)
+            await self._audit_model_call(
+                execution_id=exec_id,
+                symbol=symbol,
+                messages=messages,
+                model_name=self._model_name,
+                latency_ms=latency_ms,
+                status="error",
+                error=err_msg,
+            )
             logger.warning(
                 "intel.narrative_llm_failed",
                 symbol=symbol,
-                error=str(exc) or type(exc).__name__,
+                error=err_msg,
             )
         return fallback, fingerprint, False
 
