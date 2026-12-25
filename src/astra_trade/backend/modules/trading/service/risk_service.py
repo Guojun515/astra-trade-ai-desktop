@@ -435,6 +435,10 @@ class RiskManager:
             source=source,
             note=note,
             initial_stop_loss_price=stop_price,
+            trailing_stop_enabled=config.trailing_stop_enabled,
+            breakeven_trigger_atr=config.breakeven_trigger_atr,
+            breakeven_fee_buffer=config.breakeven_fee_buffer,
+            trailing_stop_atr=config.trailing_stop_atr,
         )
         await self._repository.add_protection(protection)
         logger.info(
@@ -485,7 +489,8 @@ class RiskManager:
         tighter = new_stop_price > current if side == "long" else new_stop_price < current
         if not tighter:
             raise RiskRejectedError("止损只能收紧，不能放宽")
-        payload = record.get("payload") if isinstance(record.get("payload"), dict) else {}
+        raw_payload = record.get("payload")
+        payload: dict[str, Any] = raw_payload if isinstance(raw_payload, dict) else {}
         payload_updates = (
             None
             if "initial_stop_loss_price" in payload

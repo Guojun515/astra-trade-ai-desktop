@@ -105,4 +105,21 @@ class RiskRecord(Base):
     updated_at_ms: Mapped[int] = mapped_column(BigInteger, default=utc_now_ms, onupdate=utc_now_ms)
 
 
-__all__ = ["RiskConfigRow", "RiskRecord", "RiskSymbolOverride"]
+class TradingProfileRow(Base):
+    """统一交易方案模板：联动信号配置与风控风格参数，绝不包含账户安全底线字段。"""
+
+    __tablename__ = "trading_profile"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    profile_id: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    name: Mapped[str] = mapped_column(String(64), unique=True)
+    description: Mapped[str] = mapped_column(String(256), default="")
+    is_builtin: Mapped[bool] = mapped_column(Boolean, default=False)
+    sort_order: Mapped[int] = mapped_column(Integer, default=100)
+    setup_params_json: Mapped[str] = mapped_column(Text, default="{}")
+    risk_params_json: Mapped[str] = mapped_column(Text, default="{}")
+    created_at_ms: Mapped[int] = mapped_column(BigInteger, default=utc_now_ms)
+    updated_at_ms: Mapped[int] = mapped_column(BigInteger, default=utc_now_ms, onupdate=utc_now_ms)
+
+
+__all__ = ["RiskConfigRow", "RiskRecord", "RiskSymbolOverride", "TradingProfileRow"]

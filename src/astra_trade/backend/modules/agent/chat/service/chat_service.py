@@ -670,11 +670,55 @@ class ChatRuntime:
             if not supported:
                 raise ValueError(f"不支持的机会引擎配置项: {key}")
             updates = _build_setup_setting_update(cur_setup, field_name, new_value)
+            if field_name in {"trend_timeframe", "structure_timeframe", "trigger_timeframe"}:
+                tf_order = {"15m": 15, "30m": 30, "1h": 60, "4h": 240, "1d": 1440, "1w": 10080}
+                merged_tfs = {
+                    "trend_timeframe": str(
+                        updates.get("trend_timeframe") or cur_setup.get("trend_timeframe") or "1d"
+                    ),
+                    "structure_timeframe": str(
+                        updates.get("structure_timeframe")
+                        or cur_setup.get("structure_timeframe")
+                        or "4h"
+                    ),
+                    "trigger_timeframe": str(
+                        updates.get("trigger_timeframe")
+                        or cur_setup.get("trigger_timeframe")
+                        or "1h"
+                    ),
+                }
+                t_m = tf_order.get(merged_tfs["trigger_timeframe"], 0)
+                s_m = tf_order.get(merged_tfs["structure_timeframe"], 0)
+                d_m = tf_order.get(merged_tfs["trend_timeframe"], 0)
+                if not (0 < t_m < s_m <= d_m):
+                    raise ValueError(
+                        "周期层级须满足 触发周期 < 结构周期 ≤ 大势周期"
+                        f"（当前: {merged_tfs['trigger_timeframe']} / "
+                        f"{merged_tfs['structure_timeframe']} / {merged_tfs['trend_timeframe']}）"
+                    )
             updated_setup = await sig_repo.update_setup_config(
                 updates,
                 exchange_id=exchange_id,
                 account_id=account_id,
             )
+            # 同步记忆风格参数到当前扫盘周期对应的内置方案（与桌面端行为一致）
+            cycle = str(updated_setup.get("scan_profile") or "").strip().lower()
+            cycle_pid = {
+                "intraday": "builtin_intraday",
+                "swing": "builtin_swing",
+                "position": "builtin_position",
+            }.get(cycle)
+            if cycle_pid and field_name not in {"mode"}:
+                try:
+                    from astra_trade.backend.modules.trading.service import update_trading_profile
+
+                    await update_trading_profile(
+                        self._session_factory,
+                        cycle_pid,
+                        {"setup_params": updated_setup},
+                    )
+                except Exception:
+                    logger.debug("chat.setup_profile_sync_skipped", profile_id=cycle_pid)
             _, saved_value = _read_setup_setting(updated_setup, field_name)
             if saved_value is None:
                 saved_value = new_value
@@ -704,6 +748,71 @@ class ChatRuntime:
             "new_value": saved_value,
         }
 
+    async def _apply_trading_profile_change(
+        self,
+        profile_id: str,
+        *,
+        reason: str = "",
+        actor: str = "agent_chat",
+        exchange_id: int = 0,
+        account_id: int = 0,
+    ) -> dict[str, Any]:
+        """联动应用交易方案的信号与风控风格参数（保留全部账户安全底线）。"""
+        from astra_trade.backend.modules.trading.service import (
+            FORBIDDEN_SAFETY_KEYS,
+            get_trading_profile,
+        )
+
+        pid = (profile_id or "").strip()
+        if not pid:
+            raise ValueError("profile_id 不能为空")
+        profile = await get_trading_profile(self._session_factory, pid)
+        if profile is None:
+            raise ValueError(f"交易方案不存在: {pid}")
+        provider = self._trading_service_provider
+        trading_service = provider() if callable(provider) else provider
+        if trading_service is None or not hasattr(trading_service, "update_risk_config"):
+            raise ValueError("交易服务未挂载风控配置更新能力")
+
+        sig_repo = SignalRepository(self._session_factory)
+        cur_setup = await sig_repo.get_setup_config(
+            exchange_id=exchange_id, account_id=account_id
+        )
+        setup_updates = dict(profile["setup_params"])
+        raw_ov = cur_setup.get("gate_overrides")
+        merged_ov = dict(raw_ov) if isinstance(raw_ov, Mapping) else {}
+        prof_ov = setup_updates.get("gate_overrides")
+        if isinstance(prof_ov, Mapping):
+            merged_ov.update(dict(prof_ov))
+        setup_updates["gate_overrides"] = merged_ov
+        updated_setup = await sig_repo.update_setup_config(
+            setup_updates, exchange_id=exchange_id, account_id=account_id
+        )
+
+        risk_updates = {
+            k: v
+            for k, v in dict(profile["risk_params"]).items()
+            if k not in FORBIDDEN_SAFETY_KEYS
+        }
+        updated_risk = await trading_service.update_risk_config(risk_updates, updated_by=actor)
+        try:
+            await record_config_change(
+                "trading_profile.apply",
+                None,
+                pid,
+                reason=reason or f"对话模式应用交易方案 {profile.get('name') or pid}",
+                changed_by=actor,
+            )
+        except Exception:
+            logger.debug("chat.profile_change_audit_skipped", profile_id=pid)
+        return {
+            "status": "applied",
+            "profile": profile,
+            "setup_config": updated_setup,
+            "risk_config": updated_risk,
+            "kept_safety_fields": sorted(FORBIDDEN_SAFETY_KEYS),
+        }
+
     async def _execute_confirmed_action(
         self,
         _action_id: str,
@@ -714,6 +823,14 @@ class ChatRuntime:
     ) -> dict[str, Any]:
         """人工点击确认后真实执行配置修改或策略写操作。"""
         if action_type == "propose_setting_change":
+            if str(payload.get("_tool_name") or "") == "apply_trading_profile":
+                return await self._apply_trading_profile_change(
+                    str(payload.get("profile_id") or ""),
+                    reason=str(payload.get("reason") or ""),
+                    actor="chat_confirmed",
+                    exchange_id=int(payload.get("exchange_id") or 0),
+                    account_id=account_id,
+                )
             return await self._apply_setting_change(
                 str(payload.get("config_key") or ""),
                 payload.get("new_value"),
@@ -1162,6 +1279,80 @@ class ChatRuntime:
                 account_id=account_id,
             )
 
+        async def _list_trading_profiles() -> dict[str, Any]:
+            from astra_trade.backend.modules.trading.service import (
+                list_trading_profiles as _list_profiles_svc,
+            )
+            from astra_trade.backend.modules.trading.service import matches_profile
+
+            items = await _list_profiles_svc(self._session_factory)
+            matched_id: str | None = None
+            try:
+                cur_setup = await SignalRepository(self._session_factory).get_setup_config(
+                    exchange_id=exchange_id, account_id=account_id
+                )
+                cur_risk = (
+                    await trading_service.get_risk_config()
+                    if trading_service is not None and hasattr(trading_service, "get_risk_config")
+                    else None
+                )
+                for item in items:
+                    if matches_profile(item, cur_setup, cur_risk):
+                        matched_id = str(item["profile_id"])
+                        break
+            except Exception as exc:
+                logger.debug("chat.trading_profile_match_skipped", error=str(exc))
+            return {"items": items, "matched_profile_id": matched_id}
+
+        async def _apply_trading_profile(profile_id: str, reason: str) -> dict[str, Any]:
+            from astra_trade.backend.modules.trading.service import get_trading_profile
+
+            pid = profile_id.strip()
+            profile = await get_trading_profile(self._session_factory, pid)
+            if profile is None:
+                raise ToolError(f"交易方案不存在: {pid}")
+            if permission_mode == "ask":
+                rec = self.action_manager.propose(
+                    session_id=session_id,
+                    action_type="propose_setting_change",
+                    risk_level="L3",
+                    payload={
+                        "_tool_name": "apply_trading_profile",
+                        "profile_id": pid,
+                        "reason": reason,
+                        "exchange_id": exchange_id,
+                    },
+                    preview={
+                        "profile_id": pid,
+                        "profile_name": profile.get("name"),
+                        "setup_params": profile.get("setup_params"),
+                        "risk_params": profile.get("risk_params"),
+                        "kept_safety_fields": [
+                            "enable_trading",
+                            "global_stop",
+                            "stop_loss_enabled",
+                            "max_leverage",
+                            "max_total_position_amount",
+                        ],
+                    },
+                    exchange_id=exchange_id,
+                    account_id=account_id,
+                    trade_env=trade_env,
+                    reason=reason or f"应用交易方案 {profile.get('name') or pid}",
+                )
+                return {
+                    "status": "pending_confirm",
+                    "action_card": rec.to_dict(),
+                    "message": "已生成方案切换确认卡片，请点击确认后生效",
+                }
+            return await self._apply_trading_profile_change(
+                pid,
+                reason=reason,
+                actor="agent_chat_auto",
+                exchange_id=exchange_id,
+                account_id=account_id,
+            )
+
         deps = ChatToolDeps(
             exports_dir=self.exports_dir,
             datasets_dir=self.datasets_dir,
@@ -1178,6 +1369,10 @@ class ChatRuntime:
             list_signals=_list_signals,
             get_agent_config_safe=_get_agent_config_safe,
             update_setting=_update_setting if permission_mode in {"ask", "auto"} else None,
+            list_trading_profiles=_list_trading_profiles,
+            apply_trading_profile=(
+                _apply_trading_profile if permission_mode in {"ask", "auto"} else None
+            ),
             mask_amounts_provider=lambda: bool(self.limits.privacy_mask_amounts),
         )
         registry = build_tool_registry(
@@ -1196,7 +1391,7 @@ class ChatRuntime:
                 "execute_trade": "propose_strategy",
             }
             for tool in registry.definitions():
-                if not tool.write or tool.name == "update_setting":
+                if not tool.write or tool.name in {"update_setting", "apply_trading_profile"}:
                     wrapped.register(tool)
                     continue
                 act_type = action_map.get(tool.name, "propose_strategy_change")

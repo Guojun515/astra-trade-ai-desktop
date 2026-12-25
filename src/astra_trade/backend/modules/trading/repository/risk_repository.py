@@ -108,6 +108,10 @@ def _to_protection(row: RiskRecord) -> StopProtection | None:
     raw_t2 = payload.get("target2_price")
     raw_init_stop = payload.get("initial_stop_loss_price")
     raw_excursion = payload.get("excursion")
+    raw_trail_enabled = payload.get("trailing_stop_enabled")
+    raw_be_trigger = payload.get("breakeven_trigger_atr")
+    raw_be_buffer = payload.get("breakeven_fee_buffer")
+    raw_trail_atr = payload.get("trailing_stop_atr")
     return StopProtection(
         protection_id=row.record_id,
         strategy_id=row.strategy_id or "",
@@ -137,6 +141,12 @@ def _to_protection(row: RiskRecord) -> StopProtection | None:
         note=row.reason,
         initial_stop_loss_price=to_decimal(raw_init_stop) if raw_init_stop is not None else None,
         excursion=dict(raw_excursion) if isinstance(raw_excursion, dict) else None,
+        trailing_stop_enabled=(
+            bool(raw_trail_enabled) if raw_trail_enabled is not None else None
+        ),
+        breakeven_trigger_atr=to_decimal(raw_be_trigger) if raw_be_trigger is not None else None,
+        breakeven_fee_buffer=to_decimal(raw_be_buffer) if raw_be_buffer is not None else None,
+        trailing_stop_atr=to_decimal(raw_trail_atr) if raw_trail_atr is not None else None,
     )
 
 
@@ -378,6 +388,14 @@ class RiskRepository(BaseRepository[RiskRecord]):
         }
         if protection.target2_price is not None:
             payload["target2_price"] = str(protection.target2_price)
+        if protection.trailing_stop_enabled is not None:
+            payload["trailing_stop_enabled"] = bool(protection.trailing_stop_enabled)
+        if protection.breakeven_trigger_atr is not None:
+            payload["breakeven_trigger_atr"] = str(protection.breakeven_trigger_atr)
+        if protection.breakeven_fee_buffer is not None:
+            payload["breakeven_fee_buffer"] = str(protection.breakeven_fee_buffer)
+        if protection.trailing_stop_atr is not None:
+            payload["trailing_stop_atr"] = str(protection.trailing_stop_atr)
         await self.add_record(
             RiskRecordType.PROTECTION,
             record_id=protection.protection_id,

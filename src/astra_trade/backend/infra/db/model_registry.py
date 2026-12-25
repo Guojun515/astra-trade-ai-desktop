@@ -60,6 +60,7 @@ from astra_trade.backend.modules.trading.models.entity import (
     TradeFill,
     TradeOrder,
     TradePosition,
+    TradingProfileRow,
 )
 
 

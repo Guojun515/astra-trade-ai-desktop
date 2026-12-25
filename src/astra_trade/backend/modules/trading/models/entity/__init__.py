@@ -13,6 +13,9 @@ if TYPE_CHECKING:
     from astra_trade.backend.modules.trading.models.entity.risk import (
         RiskSymbolOverride as RiskSymbolOverride,
     )
+    from astra_trade.backend.modules.trading.models.entity.risk import (
+        TradingProfileRow as TradingProfileRow,
+    )
     from astra_trade.backend.modules.trading.models.entity.strategy import (
         StrategyDirectConfig as StrategyDirectConfig,
     )
@@ -39,6 +42,7 @@ _EXPORT_MODULES: dict[str, str] = {
     "RiskConfigRow": "astra_trade.backend.modules.trading.models.entity.risk",
     "RiskRecord": "astra_trade.backend.modules.trading.models.entity.risk",
     "RiskSymbolOverride": "astra_trade.backend.modules.trading.models.entity.risk",
+    "TradingProfileRow": "astra_trade.backend.modules.trading.models.entity.risk",
     "StrategyDirectConfig": "astra_trade.backend.modules.trading.models.entity.strategy",
     "StrategyExecution": "astra_trade.backend.modules.trading.models.entity.strategy",
     "StrategyGridConfig": "astra_trade.backend.modules.trading.models.entity.strategy",
@@ -63,6 +67,7 @@ __all__ = [
     "RiskConfigRow",
     "RiskRecord",
     "RiskSymbolOverride",
+    "TradingProfileRow",
     "StrategyDirectConfig",
     "StrategyExecution",
     "StrategyGridConfig",
