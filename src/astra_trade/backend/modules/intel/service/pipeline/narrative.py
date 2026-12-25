@@ -84,7 +84,7 @@ class NarrativeGenerator:
         latency_ms: int = 0,
         status: str = "ok",
         error: str = "",
-        max_tokens: int = 1024,
+        max_tokens: int = 4096,
     ) -> None:
         """记录舆情态势总结模型调用审计；写库失败只记告警，不阻断主流程。"""
         if self._on_model_call is None:
@@ -164,9 +164,9 @@ class NarrativeGenerator:
         )
         messages = [{"role": "user", "content": composed.content}]
         exec_id = new_id("itl")
-        # 简报要求纯文本，不能启用默认 json_object 响应格式；推理模型首轮 1024
-        # 可能被 reasoning_content 耗尽，遇到空正文时提高到 4096 补试一次。
-        for attempt_max_tokens, retry_on_empty in ((1024, True), (4096, False)):
+        # 简报要求纯文本，不能启用默认 json_object 响应格式；推理模型首轮 4096
+        # 可能被 reasoning_content 耗尽，遇到空正文时提高到 8192 补试一次。
+        for attempt_max_tokens, retry_on_empty in ((4096, True), (8192, False)):
             started_ms = utc_now_ms()
             try:
                 resp = await self._client.complete(

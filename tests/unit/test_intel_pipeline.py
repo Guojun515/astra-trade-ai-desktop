@@ -145,7 +145,7 @@ async def test_llm_tagger_batch_and_token_budget(tmp_path: Path) -> None:
 
 
 async def test_narrative_empty_content_retries_with_larger_budget() -> None:
-    """推理模型首轮耗尽输出预算时提高到 4096 重试，两次调用审计均记录真实 Token。"""
+    """推理模型首轮 4096 耗尽输出预算时提高到 8192 重试，审计记录真实 Token。"""
     from astra_trade.backend.modules.llm.errors import LlmInvalidResponse
 
     class _RetryClient:
@@ -167,9 +167,9 @@ async def test_narrative_empty_content_retries_with_larger_budget() -> None:
             self.max_tokens_seen.append(max_tokens)
             if len(self.max_tokens_seen) == 1:
                 raise LlmInvalidResponse(
-                    "LLM 响应缺少 content（finish_reason=length，completion_tokens=1024）",
+                    "LLM 响应缺少 content（finish_reason=length，completion_tokens=4096）",
                     prompt_tokens=180,
-                    completion_tokens=1024,
+                    completion_tokens=4096,
                     model=self.model,
                 )
             return ModelResponse(
@@ -195,13 +195,14 @@ async def test_narrative_empty_content_retries_with_larger_budget() -> None:
 
     assert called is True
     assert "避险情绪" in text
-    assert client.max_tokens_seen == [1024, 4096]
+    assert client.max_tokens_seen == [4096, 8192]
     assert len(audits) == 2
     assert audits[0]["status"] == "error"
     assert audits[0]["prompt_tokens"] == 180
-    assert audits[0]["completion_tokens"] == 1024
+    assert audits[0]["completion_tokens"] == 4096
+    assert audits[0]["request"]["max_tokens"] == 4096
     assert audits[1]["status"] == "ok"
-    assert audits[1]["request"]["max_tokens"] == 4096
+    assert audits[1]["request"]["max_tokens"] == 8192
 
 
 async def test_narrative_dirty_flag_and_aggregator(tmp_path: Path) -> None:
@@ -221,6 +222,7 @@ async def test_narrative_dirty_flag_and_aggregator(tmp_path: Path) -> None:
     assert called1 is True
     assert fake_client.calls == 1
     assert fake_client.kwargs[0]["response_format"] is False
+    assert fake_client.kwargs[0]["max_tokens"] == 4096
 
     # 输入完全不变：直接复用，零模型调用。
     text2, fp2, called2 = await gen.generate_if_dirty(
