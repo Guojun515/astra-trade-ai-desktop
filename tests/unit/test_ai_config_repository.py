@@ -209,3 +209,29 @@ async def test_agent_config_roundtrip(
     assert saved == loaded
     assert loaded.symbols == ("BTC-USDT", "SOL-USDT")
     assert not hasattr(loaded, "provider_id")
+
+
+async def test_dynamic_ai_task_binding_roundtrip(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """验证动态注册的任务（如 sentiment_analysis）可正常绑定与解绑，未注册任务仍报错。"""
+    from astra_trade.common.domain.ai_tasks import register_ai_task
+
+    register_ai_task("sentiment_analysis", "舆情打标与总结")
+    providers = _provider_repository(session_factory)
+    models = AIModelRepository(session_factory)
+    bindings = AITaskBindingRepository(session_factory)
+    provider = await providers.save(
+        name="Gemini", provider_type="openai_compatible", base_url="u"
+    )
+    model = await models.save(
+        provider_id=provider.provider_id, model_name="gemini-helium", is_default=True
+    )
+
+    bound = await bindings.bind("sentiment_analysis", model.model_id)
+    assert bound is not None
+    assert bound.task == "sentiment_analysis"
+    assert bound.model_id == model.model_id
+    assert await bindings.bind("sentiment_analysis", None) is None
+    with pytest.raises(ValueError, match="未知任务"):
+        await bindings.bind("nonexistent_task", model.model_id)
