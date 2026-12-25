@@ -389,7 +389,12 @@ class StopLossMonitor:
         避免正常回踩震荡提前扫出产生保本手续费磨损。
         """
         config = await self._risk.config_for(protection.symbol)
-        if not config.trailing_stop_enabled:
+        trail_enabled = (
+            protection.trailing_stop_enabled
+            if protection.trailing_stop_enabled is not None
+            else config.trailing_stop_enabled
+        )
+        if not trail_enabled:
             return
         if protection.target2_price is not None and not protection.t1_triggered:
             init_stop = protection.initial_stop_loss_price or protection.stop_loss_price
@@ -401,11 +406,26 @@ class StopLossMonitor:
             )
             if init_risk > 0 and favorable < init_risk * Decimal("1.2"):
                 return
+        be_trigger = (
+            protection.breakeven_trigger_atr
+            if protection.breakeven_trigger_atr is not None
+            else config.breakeven_trigger_atr
+        )
+        be_buffer = (
+            protection.breakeven_fee_buffer
+            if protection.breakeven_fee_buffer is not None
+            else config.breakeven_fee_buffer
+        )
+        trail_atr = (
+            protection.trailing_stop_atr
+            if protection.trailing_stop_atr is not None
+            else config.trailing_stop_atr
+        )
         candidate = protection.trailing_stop_candidate(
             price,
-            breakeven_trigger_atr=config.breakeven_trigger_atr,
-            breakeven_fee_buffer=config.breakeven_fee_buffer,
-            trailing_stop_atr=config.trailing_stop_atr,
+            breakeven_trigger_atr=be_trigger,
+            breakeven_fee_buffer=be_buffer,
+            trailing_stop_atr=trail_atr,
         )
         if candidate is None:
             return
@@ -444,7 +464,12 @@ class StopLossMonitor:
             return
 
         config = await self._risk.config_for(protection.symbol)
-        fee_buf = max(config.breakeven_fee_buffer, Decimal("0.0015"))
+        raw_fee_buf = (
+            protection.breakeven_fee_buffer
+            if protection.breakeven_fee_buffer is not None
+            else config.breakeven_fee_buffer
+        )
+        fee_buf = max(raw_fee_buf, Decimal("0.0015"))
         be_stop = (
             protection.entry_price * (Decimal("1") + fee_buf)
             if protection.position_side == "long"

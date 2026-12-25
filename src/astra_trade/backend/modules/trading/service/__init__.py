@@ -18,6 +18,30 @@ if TYPE_CHECKING:
     from astra_trade.backend.modules.trading.service.position_service import (
         PositionManager as PositionManager,
     )
+    from astra_trade.backend.modules.trading.service.profile_service import (
+        FORBIDDEN_SAFETY_KEYS as FORBIDDEN_SAFETY_KEYS,
+    )
+    from astra_trade.backend.modules.trading.service.profile_service import (
+        create_trading_profile as create_trading_profile,
+    )
+    from astra_trade.backend.modules.trading.service.profile_service import (
+        delete_trading_profile as delete_trading_profile,
+    )
+    from astra_trade.backend.modules.trading.service.profile_service import (
+        get_trading_profile as get_trading_profile,
+    )
+    from astra_trade.backend.modules.trading.service.profile_service import (
+        list_trading_profiles as list_trading_profiles,
+    )
+    from astra_trade.backend.modules.trading.service.profile_service import (
+        matches_profile as matches_profile,
+    )
+    from astra_trade.backend.modules.trading.service.profile_service import (
+        reset_trading_profile as reset_trading_profile,
+    )
+    from astra_trade.backend.modules.trading.service.profile_service import (
+        update_trading_profile as update_trading_profile,
+    )
     from astra_trade.backend.modules.trading.service.query_service import (
         UnknownStrategyAction as UnknownStrategyAction,
     )
@@ -172,6 +196,14 @@ _EXPORT_MODULES: dict[str, str] = {
     "strategy_payload": "astra_trade.backend.modules.trading.service.query_service",
     "sync_leverage": "astra_trade.backend.modules.trading.service.query_service",
     "test_exchange": "astra_trade.backend.modules.trading.service.query_service",
+    "FORBIDDEN_SAFETY_KEYS": "astra_trade.backend.modules.trading.service.profile_service",
+    "create_trading_profile": "astra_trade.backend.modules.trading.service.profile_service",
+    "delete_trading_profile": "astra_trade.backend.modules.trading.service.profile_service",
+    "get_trading_profile": "astra_trade.backend.modules.trading.service.profile_service",
+    "list_trading_profiles": "astra_trade.backend.modules.trading.service.profile_service",
+    "matches_profile": "astra_trade.backend.modules.trading.service.profile_service",
+    "reset_trading_profile": "astra_trade.backend.modules.trading.service.profile_service",
+    "update_trading_profile": "astra_trade.backend.modules.trading.service.profile_service",
     "update_risk_config": "astra_trade.backend.modules.trading.service.query_service",
     "runtime_summary": "astra_trade.backend.modules.trading.service.runtime",
 }
@@ -186,6 +218,7 @@ def __getattr__(name: str) -> Any:
 
 
 __all__ = [
+    "FORBIDDEN_SAFETY_KEYS",
     "AccountManager",
     "AccountRuntime",
     "OrderManager",
@@ -200,7 +233,9 @@ __all__ = [
     "close_position",
     "create_strategy",
     "create_strategy_from_runtime",
+    "create_trading_profile",
     "delete_risk_override",
+    "delete_trading_profile",
     "edit_strategy",
     "edit_strategy_from_runtime",
     "get_account_pnl",
@@ -208,6 +243,7 @@ __all__ = [
     "get_pnl_analysis",
     "get_risk_config",
     "get_strategy_detail",
+    "get_trading_profile",
     "list_accounts",
     "list_events",
     "list_leverage",
@@ -215,9 +251,12 @@ __all__ = [
     "list_positions",
     "list_risk_records",
     "list_strategies",
+    "list_trading_profiles",
+    "matches_profile",
     "migrate_strategy",
     "migrate_strategy_from_runtime",
     "reload_runtime",
+    "reset_trading_profile",
     "run_strategy_action",
     "runtime_state",
     "runtime_summary",
@@ -228,4 +267,5 @@ __all__ = [
     "sync_leverage",
     "test_exchange",
     "update_risk_config",
+    "update_trading_profile",
 ]

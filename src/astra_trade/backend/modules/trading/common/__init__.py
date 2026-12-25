@@ -18,6 +18,27 @@ if TYPE_CHECKING:
     from astra_trade.backend.modules.trading.common.attribution import (
         classify_exit_cause as classify_exit_cause,
     )
+    from astra_trade.backend.modules.trading.common.profiles import (
+        DEFAULT_TRADING_PROFILES as DEFAULT_TRADING_PROFILES,
+    )
+    from astra_trade.backend.modules.trading.common.profiles import (
+        FORBIDDEN_SAFETY_KEYS as FORBIDDEN_SAFETY_KEYS,
+    )
+    from astra_trade.backend.modules.trading.common.profiles import (
+        default_profile_for_cycle as default_profile_for_cycle,
+    )
+    from astra_trade.backend.modules.trading.common.profiles import (
+        default_profile_for_id as default_profile_for_id,
+    )
+    from astra_trade.backend.modules.trading.common.profiles import (
+        matches_profile as matches_profile,
+    )
+    from astra_trade.backend.modules.trading.common.profiles import (
+        sanitize_risk_params as sanitize_risk_params,
+    )
+    from astra_trade.backend.modules.trading.common.profiles import (
+        sanitize_setup_params as sanitize_setup_params,
+    )
     from astra_trade.backend.modules.trading.common.risk_helpers import (
         _grid_overall_stop as _grid_overall_stop,
     )
@@ -61,6 +82,13 @@ _EXPORT_MODULES: dict[str, str] = {
     "ExcursionTracker": "astra_trade.backend.modules.trading.common.attribution",
     "build_excursion_fields": "astra_trade.backend.modules.trading.common.attribution",
     "classify_exit_cause": "astra_trade.backend.modules.trading.common.attribution",
+    "DEFAULT_TRADING_PROFILES": "astra_trade.backend.modules.trading.common.profiles",
+    "FORBIDDEN_SAFETY_KEYS": "astra_trade.backend.modules.trading.common.profiles",
+    "default_profile_for_cycle": "astra_trade.backend.modules.trading.common.profiles",
+    "default_profile_for_id": "astra_trade.backend.modules.trading.common.profiles",
+    "matches_profile": "astra_trade.backend.modules.trading.common.profiles",
+    "sanitize_risk_params": "astra_trade.backend.modules.trading.common.profiles",
+    "sanitize_setup_params": "astra_trade.backend.modules.trading.common.profiles",
     "AccountSnapshot": "astra_trade.common.domain.trading",
     "CancelOutcome": "astra_trade.common.domain.trading",
     "ExchangeOrder": "astra_trade.common.domain.trading",
@@ -95,6 +123,8 @@ def __getattr__(name: str) -> Any:
 
 
 __all__ = [
+    "DEFAULT_TRADING_PROFILES",
+    "FORBIDDEN_SAFETY_KEYS",
     "AccountSnapshot",
     "CancelOutcome",
     "ExchangeOrder",
@@ -118,6 +148,11 @@ __all__ = [
     "_strategy_notional",
     "build_excursion_fields",
     "classify_exit_cause",
+    "default_profile_for_cycle",
+    "default_profile_for_id",
+    "matches_profile",
+    "sanitize_risk_params",
+    "sanitize_setup_params",
     "stop_distance_for_config",
     "total_occupied_notional",
 ]

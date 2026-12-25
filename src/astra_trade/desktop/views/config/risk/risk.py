@@ -87,6 +87,7 @@ class RiskPage(BasePage):
         tokens = context.theme.tokens
         self._last_config: dict[str, Any] = {}
         self._overrides: dict[str, dict[str, Any]] = {}
+        self._active_cycle: str = ""
         self._global_stop = False
         # 表单存在未保存修改；自动刷新不得回填表单。
         self._dirty = False
@@ -95,6 +96,10 @@ class RiskPage(BasePage):
         # 最近一次保存时刻；早于它发起的响应可能带着旧配置，直接丢弃。
         self._saved_at_ms = 0
 
+        self.cycle_badge = StatusBadge("跟随周期：--", "info", self)
+        self.cycle_badge.setToolTip(
+            "风控风格参数跟随「信号配置」中的扫盘周期自动联动；本页保存后会自动记忆到对应周期方案。"
+        )
         self.global_stop_state = StatusBadge("全局停止：未知", "warning", self)
         self.kill_button = QPushButton("全局停止新开仓", self)
         self.kill_button.setObjectName("Danger")
@@ -109,6 +114,7 @@ class RiskPage(BasePage):
         save.setFixedWidth(150)
         save.setCursor(Qt.CursorShape.PointingHandCursor)
         save.clicked.connect(self.save)
+        self.add_header_action(self.cycle_badge)
         self.add_header_action(self.global_stop_state)
         self.add_header_action(self.kill_button)
         self.add_header_action(reset)
@@ -617,9 +623,19 @@ class RiskPage(BasePage):
                 equity = float(acct.get("equity") or acct.get("available") or 0.0)
         except Exception:
             equity = 0.0
+        active_cycle = ""
+        try:
+            ex_id = int(self.context.exchange_id) or None
+            acc_id = int(self.context.account_id) or None
+            setup_cfg = client.setup_config(exchange_id=ex_id, account_id=acc_id)
+            if isinstance(setup_cfg, dict):
+                active_cycle = str(setup_cfg.get("scan_profile") or "")
+        except Exception:
+            active_cycle = ""
         return {
             "config": client.risk_config(**account_args),
             "equity": equity,
+            "active_cycle": active_cycle,
             "fetched_at_ms": started_ms,
         }
 
@@ -632,6 +648,11 @@ class RiskPage(BasePage):
         if not isinstance(data, dict):
             return
         config = data.get("config") if isinstance(data.get("config"), dict) else {}
+        active_cycle = str(data.get("active_cycle") or "").strip().lower()
+        if active_cycle:
+            self._active_cycle = active_cycle
+            labels = {"intraday": "日内", "swing": "波段", "position": "中长线", "custom": "自定义"}
+            self.cycle_badge.set_status(f"跟随周期：{labels.get(active_cycle, active_cycle)}", "info")
         fetched_at_ms = int(data.get("fetched_at_ms") or 0)
         raw_equity = data.get("equity")
         if isinstance(raw_equity, (int, float)) and raw_equity > 0:
@@ -719,6 +740,32 @@ class RiskPage(BasePage):
             self._apply_config(self._last_config)
             self.status.setText("已恢复为上次加载的配置")
 
+    def _collect_risk_style_params(self) -> dict[str, Any]:
+        """收集当前风控页面的风格参数（不含安全底线字段），供交易方案保存/更新使用。"""
+        return {
+            "atr_timeframe": self.atr_timeframe.currentText(),
+            "atr_period": self.atr_period.value(),
+            "atr_multiplier": str(self.atr_multiplier.value()),
+            "take_profit_mode": current_value(self.take_profit_mode),
+            "take_profit": (
+                str(self.take_profit.value())
+                if current_value(self.take_profit_mode) == "MANUAL"
+                else None
+            ),
+            "take_profit_atr_multiplier": (
+                str(self.take_profit_atr_multiplier.value())
+                if self.take_profit_atr_multiplier.value() > 0
+                else None
+            ),
+            "trailing_stop_enabled": self.trailing_stop_enabled.isChecked(),
+            "breakeven_trigger_atr": str(self.breakeven_trigger_atr.value()),
+            "breakeven_fee_buffer": str(round(self.breakeven_fee_buffer_pct.value() / 100.0, 6)),
+            "trailing_stop_atr": str(self.trailing_stop_atr.value()),
+            "reverse_probe_enabled": self.reverse_probe_enabled.isChecked(),
+            "reverse_min_confidence": str(self.reverse_min_confidence.value()),
+            "reverse_cooldown_seconds": int(self.reverse_cooldown_minutes.value() * 60),
+        }
+
     def save(self) -> None:
         """保存配置。"""
         if not confirm(
@@ -759,10 +806,29 @@ class RiskPage(BasePage):
         if not isinstance(result, dict):
             error(self, "保存失败", self.context.last_error_exc or self.context.last_error)
             return
+        # 同步记忆风格参数到当前扫盘周期对应的方案（下次在信号配置切回该周期时自动还原）
+        cycle_map = {
+            "intraday": "builtin_intraday",
+            "swing": "builtin_swing",
+            "position": "builtin_position",
+        }
+        prof_id = cycle_map.get(self._active_cycle)
+        if prof_id:
+            self.context.call(
+                "update_trading_profile",
+                prof_id,
+                {"risk_params": self._collect_risk_style_params()},
+            )
         self._dirty = False
         self._saved_at_ms = utc_now_ms()
         self.status.setText("已保存，正在刷新…")
-        show_toast(self, "风控配置已保存", self.context.theme.tokens, level="success")
+        cycle_labels = {"intraday": "日内", "swing": "波段", "position": "中长线"}
+        suffix = (
+            f"并记忆到「{cycle_labels[self._active_cycle]}」方案"
+            if self._active_cycle in cycle_labels
+            else ""
+        )
+        show_toast(self, f"风控配置已保存{suffix}", self.context.theme.tokens, level="success")
         self.refresh(force=True)
 
     def toggle_kill_switch(self) -> None:

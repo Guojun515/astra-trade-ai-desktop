@@ -316,6 +316,11 @@ class StopProtection:
     note: str = ""
     initial_stop_loss_price: Decimal | None = None
     excursion: dict[str, Any] | None = None
+    # 开仓时快照的追踪与保本参数，确保切换交易方案不影响已持仓位。
+    trailing_stop_enabled: bool | None = None
+    breakeven_trigger_atr: Decimal | None = None
+    breakeven_fee_buffer: Decimal | None = None
+    trailing_stop_atr: Decimal | None = None
 
     def should_trigger(self, mark_price: Decimal) -> bool:
         """判断当前价格是否触发止损。

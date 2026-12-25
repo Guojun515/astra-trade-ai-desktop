@@ -298,6 +298,52 @@ class BackendApiClient:
         """风控记录。"""
         return _as_list(self._get_json("/api/risk/records", limit=limit, **_account(account_id)))
 
+    def trading_profiles(self, account_id: int | None = None) -> dict[str, Any]:
+        """查询全部统一交易方案及当前账户匹配状态。"""
+        payload = self._get_json("/api/trading-profiles", **_account(account_id))
+        return payload if isinstance(payload, dict) else {"items": [], "matched_profile_id": None}
+
+    def create_trading_profile(
+        self,
+        payload: dict[str, Any],
+        account_id: int | None = None,
+    ) -> dict[str, Any]:
+        """创建自定义交易方案。"""
+        result = self._post_json("/api/trading-profiles", payload, params=_account(account_id))
+        return result if isinstance(result, dict) else {}
+
+    def update_trading_profile(
+        self,
+        profile_id: str,
+        payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        """更新交易方案（支持修改内置或自定义方案）。"""
+        result = self._put_json(f"/api/trading-profiles/{profile_id}", payload)
+        return result if isinstance(result, dict) else {}
+
+    def reset_trading_profile(self, profile_id: str) -> dict[str, Any]:
+        """恢复内置交易方案为出厂默认。"""
+        result = self._post_json(f"/api/trading-profiles/{profile_id}/reset", {})
+        return result if isinstance(result, dict) else {}
+
+    def delete_trading_profile(self, profile_id: str) -> dict[str, Any]:
+        """删除自定义交易方案。"""
+        result = self._delete_json(f"/api/trading-profiles/{profile_id}")
+        return result if isinstance(result, dict) else {}
+
+    def apply_trading_profile(
+        self,
+        profile_id: str,
+        account_id: int | None = None,
+    ) -> dict[str, Any]:
+        """一键联动应用交易方案到当前账户的信号配置与风控配置。"""
+        result = self._post_json(
+            f"/api/trading-profiles/{profile_id}/apply",
+            {},
+            params=_account(account_id),
+        )
+        return result if isinstance(result, dict) else {}
+
     def market(
         self,
         symbol: str,

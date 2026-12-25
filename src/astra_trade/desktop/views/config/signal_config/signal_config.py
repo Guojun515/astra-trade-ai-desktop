@@ -38,10 +38,46 @@ _PROFILE_TIMEFRAMES: dict[str, tuple[str, str, str]] = {
     "position": ("1w", "1d", "4h"),
 }
 
+_PROFILE_DEFAULT_VALID_BARS: dict[str, int] = {
+    "intraday": 4,
+    "swing": 3,
+    "position": 3,
+}
+
+_TIMEFRAME_OPTIONS: tuple[tuple[str, str], ...] = (
+    ("15m", "15 分钟 (15m)"),
+    ("30m", "30 分钟 (30m)"),
+    ("1h", "1 小时 (1h)"),
+    ("4h", "4 小时 (4h)"),
+    ("1d", "1 天 (1d)"),
+    ("1w", "1 周 (1w)"),
+)
+
+_TIMEFRAME_MINUTES: dict[str, int] = {
+    "15m": 15,
+    "30m": 30,
+    "1h": 60,
+    "4h": 240,
+    "1d": 1440,
+    "1w": 10080,
+}
+
 _MODE_BADGE: dict[str, tuple[str, str]] = {
     "live": ("实盘复核 (live)", "success"),
     "shadow": ("影子观察 (shadow)", "info"),
     "off": ("已关闭 (off)", "warning"),
+}
+
+_CYCLE_PROFILE_ID: dict[str, str] = {
+    "intraday": "builtin_intraday",
+    "swing": "builtin_swing",
+    "position": "builtin_position",
+}
+
+_CYCLE_LABEL: dict[str, str] = {
+    "intraday": "日内",
+    "swing": "波段",
+    "position": "中长线",
 }
 
 
@@ -61,6 +97,8 @@ class SignalConfigPage(BasePage):
         )
         tokens = context.theme.tokens
         self._config: dict[str, Any] = {}
+        self._profiles_by_cycle: dict[str, dict[str, Any]] = {}
+        self._saved_profile: str = ""
         self._applying = False
         self._dirty = False
 
@@ -98,7 +136,7 @@ class SignalConfigPage(BasePage):
         # 卡片 1：扫盘与准入参数
         self.scan_panel = Panel(
             "扫盘与准入参数",
-            "按当前账户独立生效；不同账户可分别配置日内/波段周期与风险预算。",
+            "按账户独立生效；须满足 触发周期 < 结构周期 ≤ 大势周期，保存后自动记忆到对应周期方案。",
             self,
         )
         grid = FieldGrid(columns=3, parent=self.scan_panel)
@@ -112,10 +150,65 @@ class SignalConfigPage(BasePage):
 
         self.profile_combo = ComboBox(self.scan_panel)
         self.profile_combo.setFixedHeight(36)
-        self.profile_combo.addItem("波段 (1d/4h/1h)", "swing")
-        self.profile_combo.addItem("日内 (4h/1h/15m)", "intraday")
-        self.profile_combo.addItem("中长线 (1w/1d/4h)", "position")
-        grid.add(Field("扫盘周期预设", self.profile_combo, width=0, parent=self.scan_panel))
+        self.profile_combo.addItem("日内 (intraday)", "intraday")
+        self.profile_combo.addItem("波段 (swing)", "swing")
+        self.profile_combo.addItem("中长线 (position)", "position")
+        grid.add(
+            Field(
+                "扫盘周期预设",
+                self.profile_combo,
+                hint="切换自动载入方案并联动风控风格参数",
+                width=0,
+                parent=self.scan_panel,
+            )
+        )
+
+        self.valid_bars_spin = QSpinBox(self.scan_panel)
+        self.valid_bars_spin.setRange(1, 48)
+        self.valid_bars_spin.setValue(3)
+        self.valid_bars_spin.setSuffix(" 根")
+        self.valid_bars_spin.setFixedHeight(36)
+        self.valid_bars_field = Field(
+            "信号有效根数",
+            self.valid_bars_spin,
+            hint="按触发周期计算",
+            width=0,
+            parent=self.scan_panel,
+        )
+        grid.add(self.valid_bars_field)
+
+        self.trend_tf_combo = self._make_tf_combo()
+        grid.add(
+            Field(
+                "大势周期 (Trend)",
+                self.trend_tf_combo,
+                hint="判断多空大方向，过滤逆势信号",
+                width=0,
+                parent=self.scan_panel,
+            )
+        )
+
+        self.struct_tf_combo = self._make_tf_combo()
+        grid.add(
+            Field(
+                "结构周期 (Structure)",
+                self.struct_tf_combo,
+                hint="识别支撑阻力、形态与止损 ATR",
+                width=0,
+                parent=self.scan_panel,
+            )
+        )
+
+        self.trig_tf_combo = self._make_tf_combo()
+        grid.add(
+            Field(
+                "触发周期 (Trigger)",
+                self.trig_tf_combo,
+                hint="收盘触发扫盘与精确入场确认",
+                width=0,
+                parent=self.scan_panel,
+            )
+        )
 
         self.min_score_spin = QSpinBox(self.scan_panel)
         self.min_score_spin.setRange(0, 100)
@@ -169,9 +262,17 @@ class SignalConfigPage(BasePage):
         )
         self.scan_panel.add_widget(grid)
 
+        hint_row = QHBoxLayout()
+        hint_row.setContentsMargins(0, 0, 0, 0)
         self.status_hint = QLabel("修改后点击右上角「保存信号配置」生效", self.scan_panel)
         self.status_hint.setObjectName("Muted")
-        self.scan_panel.add_widget(self.status_hint)
+        hint_row.addWidget(self.status_hint, 1)
+        self.restore_preset_btn = QPushButton("恢复当前周期默认", self.scan_panel)
+        self.restore_preset_btn.setObjectName("Ghost")
+        self.restore_preset_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.restore_preset_btn.clicked.connect(self._restore_cycle_defaults)
+        hint_row.addWidget(self.restore_preset_btn)
+        self.scan_panel.add_layout(hint_row)
         self.content.addWidget(self.scan_panel)
 
         # 卡片 2：启用入场形态
@@ -231,12 +332,117 @@ class SignalConfigPage(BasePage):
 
         # 连接变更监听
         self.mode_combo.currentIndexChanged.connect(self._mark_dirty)
-        self.profile_combo.currentIndexChanged.connect(self._mark_dirty)
+        self.profile_combo.currentIndexChanged.connect(self._on_profile_changed)
+        self.trend_tf_combo.currentIndexChanged.connect(self._mark_dirty)
+        self.struct_tf_combo.currentIndexChanged.connect(self._mark_dirty)
+        self.trig_tf_combo.currentIndexChanged.connect(self._on_trigger_or_bars_changed)
+        self.valid_bars_spin.valueChanged.connect(self._on_trigger_or_bars_changed)
         self.min_score_spin.valueChanged.connect(self._mark_dirty)
         self.min_rr_spin.valueChanged.connect(self._mark_dirty)
         self.max_same_dir_spin.valueChanged.connect(self._mark_dirty)
         self.min_headroom_r_spin.valueChanged.connect(self._mark_dirty)
         self.risk_pct_spin.valueChanged.connect(self._mark_dirty)
+
+    def _make_tf_combo(self) -> ComboBox:
+        cb = ComboBox(self.scan_panel)
+        cb.setFixedHeight(36)
+        for code, label in _TIMEFRAME_OPTIONS:
+            cb.addItem(label, code)
+        return cb
+
+    def _update_valid_hint(self) -> None:
+        trig = str(self.trig_tf_combo.currentData() or "1h")
+        bars = int(self.valid_bars_spin.value())
+        total_min = _TIMEFRAME_MINUTES.get(trig, 60) * bars
+        if total_min >= 1440 and total_min % 1440 == 0:
+            dur = f"{total_min // 1440} 天"
+        elif total_min >= 60 and total_min % 60 == 0:
+            dur = f"{total_min // 60} 小时"
+        elif total_min >= 60:
+            dur = f"{total_min / 60:.1f} 小时"
+        else:
+            dur = f"{total_min} 分钟"
+        self.valid_bars_field.hint.setText(f"按触发周期计，约 {dur} 有效")
+
+    def _on_trigger_or_bars_changed(self, *_args: Any) -> None:
+        self._update_valid_hint()
+        self._mark_dirty()
+
+    def _restore_cycle_defaults(self) -> None:
+        """恢复当前选中周期的出厂默认参数（填回表单并重置内置预设）。"""
+        prof_key = str(self.profile_combo.currentData() or "swing")
+        prof_id = _CYCLE_PROFILE_ID.get(prof_key)
+        trend_tf, struct_tf, trig_tf = _PROFILE_TIMEFRAMES.get(prof_key, ("1d", "4h", "1h"))
+        valid_bars = _PROFILE_DEFAULT_VALID_BARS.get(prof_key, 3)
+
+        def _apply_local(setup_params: dict[str, Any]) -> None:
+            merged = {
+                **self._config,
+                **setup_params,
+                "mode": str(self.mode_combo.currentData() or self._config.get("mode") or "shadow"),
+                "scan_profile": prof_key,
+            }
+            self._apply_form(merged)
+            self._dirty = True
+            self.status_hint.setText(
+                f"已恢复「{_CYCLE_LABEL.get(prof_key, prof_key)}」出厂默认参数，点击「保存信号配置」生效"
+            )
+
+        if prof_id:
+            res = self.context.call("reset_trading_profile", prof_id)
+            if isinstance(res, dict) and isinstance(res.get("setup_params"), dict):
+                self._profiles_by_cycle[prof_key] = res
+                _apply_local(res["setup_params"])
+                show_toast(
+                    self,
+                    f"已恢复「{_CYCLE_LABEL.get(prof_key, prof_key)}」默认方案",
+                    self.context.theme.tokens,
+                    level="success",
+                )
+                return
+        _apply_local(
+            {
+                "trend_timeframe": trend_tf,
+                "structure_timeframe": struct_tf,
+                "trigger_timeframe": trig_tf,
+                "signal_valid_bars": valid_bars,
+            }
+        )
+
+    def _on_profile_changed(self, *_args: Any) -> None:
+        """切换扫盘周期预设时自动载入该周期已保存的方案参数（含三层周期与有效根数）。"""
+        if self._applying:
+            return
+        prof_key = str(self.profile_combo.currentData() or "swing")
+        profile = self._profiles_by_cycle.get(prof_key)
+        if profile is not None and isinstance(profile.get("setup_params"), dict):
+            merged = {
+                **self._config,
+                **profile["setup_params"],
+                "mode": str(self.mode_combo.currentData() or self._config.get("mode") or "shadow"),
+                "scan_profile": prof_key,
+            }
+            self._apply_form(merged)
+            self._dirty = True
+            label = str(profile.get("name") or _CYCLE_LABEL.get(prof_key, prof_key))
+            self.status_hint.setText(
+                f"已载入「{label}」配置（修改后以保存为准），点击「保存信号配置」生效并同步风控风格参数"
+            )
+            return
+        trend_tf, struct_tf, trig_tf = _PROFILE_TIMEFRAMES.get(prof_key, ("1d", "4h", "1h"))
+        self._applying = True
+        for combo, tf in (
+            (self.trend_tf_combo, trend_tf),
+            (self.struct_tf_combo, struct_tf),
+            (self.trig_tf_combo, trig_tf),
+        ):
+            idx = combo.findData(tf)
+            if idx >= 0:
+                combo.setCurrentIndex(idx)
+        self.valid_bars_spin.setValue(_PROFILE_DEFAULT_VALID_BARS.get(prof_key, 3))
+        self._update_valid_hint()
+        self._applying = False
+        self._mark_dirty()
 
     def _mark_dirty(self, *_args: Any) -> None:
         if self._applying:
@@ -260,21 +466,66 @@ class SignalConfigPage(BasePage):
         self.refresh(force=True)
 
     def fetch_data(self, client: BackendApiClient) -> dict[str, Any]:
-        """按当前账户作用域读取 ``setup_config``。"""
+        """按当前账户作用域读取 ``setup_config`` 与交易方案列表。"""
         ex_id = int(self.context.exchange_id) or None
         acc_id = int(self.context.account_id) or None
-        return client.setup_config(exchange_id=ex_id, account_id=acc_id)
+        cfg = client.setup_config(exchange_id=ex_id, account_id=acc_id)
+        try:
+            profiles = client.trading_profiles(account_id=acc_id)
+        except Exception:
+            profiles = {"items": [], "matched_profile_id": None}
+        return {"config": cfg, "profiles": profiles}
 
     def apply_data(self, data: Any) -> None:
-        """回填信号配置表单；有未保存修改时保留用户当前编辑。"""
+        """回填信号配置表单与交易方案条；有未保存修改时保留用户当前编辑。"""
         if not isinstance(data, dict):
             return
-        self._config = dict(data)
-        mode = str(data.get("mode") or "shadow")
+        if "config" in data and isinstance(data["config"], dict):
+            cfg = data["config"]
+            profiles = data.get("profiles")
+            if isinstance(profiles, dict):
+                self._profiles_by_cycle = {}
+                for item in profiles.get("items") or []:
+                    if not isinstance(item, dict):
+                        continue
+                    sp = item.get("setup_params")
+                    cycle = str(sp.get("scan_profile") or "") if isinstance(sp, dict) else ""
+                    if cycle and item.get("is_builtin"):
+                        self._profiles_by_cycle[cycle] = item
+        else:
+            cfg = data
+        self._config = dict(cfg)
+        self._saved_profile = str(cfg.get("scan_profile") or "")
+        mode = str(cfg.get("mode") or "shadow")
         badge_text, badge_tone = _MODE_BADGE.get(mode, (mode, "neutral"))
         self.mode_badge.set_status(badge_text, badge_tone)
         if not self._dirty:
-            self._apply_form(data)
+            self._apply_form(cfg)
+
+    def _collect_setup_style_params(self) -> dict[str, Any]:
+        """收集当前信号配置表单的风格参数（含自定义三层周期与有效根数）。"""
+        prof = str(self.profile_combo.currentData() or "swing")
+        def_trend, def_struct, def_trig = _PROFILE_TIMEFRAMES.get(prof, ("1d", "4h", "1h"))
+        trend_tf = str(self.trend_tf_combo.currentData() or def_trend)
+        struct_tf = str(self.struct_tf_combo.currentData() or def_struct)
+        trig_tf = str(self.trig_tf_combo.currentData() or def_trig)
+        existing_ov = self._config.get("gate_overrides")
+        merged_ov = dict(existing_ov) if isinstance(existing_ov, dict) else {}
+        merged_ov["min_headroom_r"] = round(float(self.min_headroom_r_spin.value()), 2)
+        merged_ov["risk_per_trade_pct"] = round(float(self.risk_pct_spin.value()) / 100.0, 4)
+        merged_ov["enabled_gates"] = [code for code, cb in self.gate_boxes.items() if cb.isChecked()]
+        return {
+            "scan_profile": prof,
+            "trend_timeframe": trend_tf,
+            "structure_timeframe": struct_tf,
+            "trigger_timeframe": trig_tf,
+            "signal_valid_bars": int(self.valid_bars_spin.value()),
+            "min_score": int(self.min_score_spin.value()),
+            "min_rr": float(f"{self.min_rr_spin.value():.2f}"),
+            "max_same_direction": int(self.max_same_dir_spin.value()),
+            "enabled_setups": [code for code, cb in self.setup_boxes.items() if cb.isChecked()],
+            "gate_overrides": merged_ov,
+        }
 
     def _apply_form(self, cfg: dict[str, Any]) -> None:
         self._applying = True
@@ -287,6 +538,22 @@ class SignalConfigPage(BasePage):
         p_idx = self.profile_combo.findData(prof)
         if p_idx >= 0:
             self.profile_combo.setCurrentIndex(p_idx)
+
+        def_trend, def_struct, def_trig = _PROFILE_TIMEFRAMES.get(prof, ("1d", "4h", "1h"))
+        for combo, raw_tf, fallback_tf in (
+            (self.trend_tf_combo, cfg.get("trend_timeframe"), def_trend),
+            (self.struct_tf_combo, cfg.get("structure_timeframe"), def_struct),
+            (self.trig_tf_combo, cfg.get("trigger_timeframe"), def_trig),
+        ):
+            idx = combo.findData(str(raw_tf or fallback_tf))
+            if idx >= 0:
+                combo.setCurrentIndex(idx)
+
+        raw_bars = cfg.get("signal_valid_bars")
+        self.valid_bars_spin.setValue(
+            int(raw_bars) if raw_bars not in (None, "", 0) else _PROFILE_DEFAULT_VALID_BARS.get(prof, 3)
+        )
+        self._update_valid_hint()
 
         if cfg.get("min_score") is not None:
             self.min_score_spin.setValue(int(cfg["min_score"]))
@@ -337,7 +604,21 @@ class SignalConfigPage(BasePage):
     def save(self) -> None:
         """保存当前账户的机会信号与闸门配置。"""
         prof = str(self.profile_combo.currentData() or "swing")
-        trend_tf, struct_tf, trig_tf = _PROFILE_TIMEFRAMES.get(prof, ("1d", "4h", "1h"))
+        def_trend, def_struct, def_trig = _PROFILE_TIMEFRAMES.get(prof, ("1d", "4h", "1h"))
+        trend_tf = str(self.trend_tf_combo.currentData() or def_trend)
+        struct_tf = str(self.struct_tf_combo.currentData() or def_struct)
+        trig_tf = str(self.trig_tf_combo.currentData() or def_trig)
+        t_m = _TIMEFRAME_MINUTES.get(trig_tf, 60)
+        s_m = _TIMEFRAME_MINUTES.get(struct_tf, 240)
+        d_m = _TIMEFRAME_MINUTES.get(trend_tf, 1440)
+        if not (t_m < s_m <= d_m):
+            show_toast(
+                self,
+                "周期层级须满足：触发周期 < 结构周期 ≤ 大势周期",
+                self.context.theme.tokens,
+                level="error",
+            )
+            return
         existing_ov = self._config.get("gate_overrides")
         merged_ov = dict(existing_ov) if isinstance(existing_ov, dict) else {}
         merged_ov["min_headroom_r"] = round(float(self.min_headroom_r_spin.value()), 2)
@@ -351,6 +632,7 @@ class SignalConfigPage(BasePage):
             "trend_timeframe": trend_tf,
             "structure_timeframe": struct_tf,
             "trigger_timeframe": trig_tf,
+            "signal_valid_bars": int(self.valid_bars_spin.value()),
             "min_score": int(self.min_score_spin.value()),
             "min_rr": f"{self.min_rr_spin.value():.2f}",
             "max_same_direction": int(self.max_same_dir_spin.value()),
@@ -360,29 +642,68 @@ class SignalConfigPage(BasePage):
         self.save_btn.set_loading(True)
         ex_id = int(self.context.exchange_id) or None
         acc_id = int(self.context.account_id) or None
+        switched_cycle = bool(self._saved_profile and prof != self._saved_profile)
+        style_params = self._collect_setup_style_params()
+        prof_id = _CYCLE_PROFILE_ID.get(prof)
+
+        def _save_all(client: BackendApiClient) -> dict[str, Any]:
+            saved = client.update_setup_config(payload, exchange_id=ex_id, account_id=acc_id)
+            synced_risk = False
+            sync_error = ""
+            if prof_id:
+                try:
+                    # 1) 将用户对当前周期的修改写回对应方案，下次切回自动载入
+                    client.update_trading_profile(prof_id, {"setup_params": style_params})
+                    # 2) 若切换了周期，同步将目标周期的风控风格参数写入 risk_config（保留安全底线）
+                    if switched_cycle:
+                        prof_data = self._profiles_by_cycle.get(prof)
+                        risk_params = (
+                            prof_data.get("risk_params") if isinstance(prof_data, dict) else None
+                        )
+                        if isinstance(risk_params, dict) and risk_params:
+                            client.update_risk_config(dict(risk_params), account_id=acc_id)
+                            synced_risk = True
+                except Exception as exc:
+                    sync_error = str(exc)
+            return {"config": saved, "synced_risk": synced_risk, "sync_error": sync_error}
 
         def done(result: Any) -> None:
             self.save_btn.set_loading(False)
-            if isinstance(result, dict):
-                self._config = dict(result)
+            synced_risk = False
+            sync_error = ""
+            cfg_res = result
+            if isinstance(result, dict) and "config" in result:
+                cfg_res = result["config"]
+                synced_risk = bool(result.get("synced_risk"))
+                sync_error = str(result.get("sync_error") or "")
+            if isinstance(cfg_res, dict):
+                self._config = dict(cfg_res)
+                self._saved_profile = str(cfg_res.get("scan_profile") or prof)
                 self._dirty = False
                 self._apply_form(self._config)
                 mode = str(self._config.get("mode") or "shadow")
                 badge_text, badge_tone = _MODE_BADGE.get(mode, (mode, "neutral"))
                 self.mode_badge.set_status(badge_text, badge_tone)
-            show_toast(self, "信号配置已保存", self.context.theme.tokens, level="success")
+            if sync_error:
+                show_toast(
+                    self,
+                    f"信号配置已保存，但风控/方案同步失败: {sync_error}",
+                    self.context.theme.tokens,
+                    level="warning",
+                )
+                return
+            msg = (
+                f"信号配置已保存，并已同步「{_CYCLE_LABEL.get(prof, prof)}」风控风格参数"
+                if synced_risk
+                else f"信号配置已保存并记忆到「{_CYCLE_LABEL.get(prof, prof)}」方案"
+            )
+            show_toast(self, msg, self.context.theme.tokens, level="success")
 
         def failed(message: str) -> None:
             self.save_btn.set_loading(False)
             show_toast(self, f"保存失败: {message}", self.context.theme.tokens, level="error")
 
-        self.context.fetch_async(
-            lambda client: client.update_setup_config(
-                payload, exchange_id=ex_id, account_id=acc_id
-            ),
-            done,
-            failed,
-        )
+        self.context.fetch_async(_save_all, done, failed)
 
 
 __all__ = ["SignalConfigPage"]

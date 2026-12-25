@@ -60,6 +60,8 @@ class ChatToolDeps:
     list_signals: Callable[[str, str, str, bool, int, int], Awaitable[dict[str, Any]]] | None = None
     get_agent_config_safe: Callable[[], Awaitable[dict[str, Any]]] | None = None
     update_setting: Callable[[str, Any, str], Awaitable[dict[str, Any]]] | None = None
+    list_trading_profiles: Callable[[], Awaitable[dict[str, Any]]] | None = None
+    apply_trading_profile: Callable[[str, str], Awaitable[dict[str, Any]]] | None = None
     mask_amounts_provider: Callable[[], bool] = lambda: False
 
 
@@ -595,7 +597,9 @@ def build_chat_tools(deps: ChatToolDeps) -> ToolRegistry:
             ToolDefinition(
                 "update_setting",
                 "修改系统配置项（支持 risk.*、agent.*、setup.*、chat.* 非 L4 参数，如 risk.breakeven_trigger_atr、"
-                "risk.trailing_stop_atr、agent.max_tool_calls、setup.min_score、setup.min_net_rr、setup.mode）；"
+                "risk.trailing_stop_atr、agent.max_tool_calls、setup.min_score、setup.min_net_rr、setup.mode、"
+                "setup.trend_timeframe、setup.structure_timeframe、setup.trigger_timeframe、setup.signal_valid_bars）；"
+                "修改周期时校验 触发 < 结构 ≤ 大势，并自动记忆到对应扫盘周期预设。"
                 "询问模式下会生成确认卡片，自动模式下直接生效（强制止损与 API 凭证永远禁止修改）。",
                 update_setting,
                 write=True,
@@ -616,6 +620,56 @@ def build_chat_tools(deps: ChatToolDeps) -> ToolRegistry:
                         },
                     },
                     "required": ["config_key", "new_value"],
+                },
+            )
+        )
+    if deps.list_trading_profiles is not None:
+        _list_prof_fn = deps.list_trading_profiles
+
+        async def list_trading_profiles(_: Mapping[str, Any]) -> dict[str, Any]:
+            return _apply_redaction(await _list_prof_fn())
+
+        registry.register(
+            ToolDefinition(
+                "list_trading_profiles",
+                "只读查询全部统一交易方案（含可编辑的日内/波段/中长线三层周期、signal_valid_bars、信号参数与风控风格参数）及当前账户匹配的 matched_profile_id。",
+                list_trading_profiles,
+                enabled_for=("chat",),
+                schema={"type": "object", "properties": {}},
+            )
+        )
+    if deps.apply_trading_profile is not None:
+        _apply_prof_fn = deps.apply_trading_profile
+
+        async def apply_trading_profile(args: Mapping[str, Any]) -> dict[str, Any]:
+            profile_id = str(args.get("profile_id") or "").strip()
+            if not profile_id:
+                raise ToolError("profile_id 不能为空")
+            reason = str(args.get("reason") or "").strip()
+            return await _apply_prof_fn(profile_id, reason)
+
+        registry.register(
+            ToolDefinition(
+                "apply_trading_profile",
+                "将指定统一交易方案联动应用到当前账户的信号配置（setup_config）与风控风格参数（risk_config）；"
+                "账户安全底线（交易开关、全局停止、强制止损、最大杠杆、总名义额度）永不覆盖；"
+                "询问模式下会生成确认卡片，自动模式下直接生效。",
+                apply_trading_profile,
+                write=True,
+                enabled_for=("chat",),
+                schema={
+                    "type": "object",
+                    "properties": {
+                        "profile_id": {
+                            "type": "string",
+                            "description": "方案 ID，如 builtin_intraday / builtin_swing / builtin_position 或自定义 prof_*",
+                        },
+                        "reason": {
+                            "type": "string",
+                            "description": "切换方案原因说明（用于确认卡片与审计日志）",
+                        },
+                    },
+                    "required": ["profile_id"],
                 },
             )
         )

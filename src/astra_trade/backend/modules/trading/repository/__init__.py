@@ -9,6 +9,9 @@ if TYPE_CHECKING:
     from astra_trade.backend.modules.trading.repository.risk_repository import (
         RiskRepository as RiskRepository,
     )
+    from astra_trade.backend.modules.trading.repository.profile_repository import (
+        TradingProfileRepository as TradingProfileRepository,
+    )
     from astra_trade.backend.modules.trading.repository.strategy_repository import (
         StrategyRepository as StrategyRepository,
     )
@@ -18,6 +21,7 @@ if TYPE_CHECKING:
 
 _EXPORT_MODULES: dict[str, str] = {
     "RiskRepository": "astra_trade.backend.modules.trading.repository.risk_repository",
+    "TradingProfileRepository": "astra_trade.backend.modules.trading.repository.profile_repository",
     "StrategyRepository": "astra_trade.backend.modules.trading.repository.strategy_repository",
     "TradingRepository": "astra_trade.backend.modules.trading.repository.trading_repository",
 }
@@ -33,6 +37,7 @@ def __getattr__(name: str) -> Any:
 
 __all__ = [
     "RiskRepository",
+    "TradingProfileRepository",
     "StrategyRepository",
     "TradingRepository",
 ]
