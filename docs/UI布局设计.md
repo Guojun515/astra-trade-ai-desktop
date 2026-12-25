@@ -106,7 +106,7 @@
 
 ### 4.2 AI Agent 工作台（`ai_agent`）
 
-AI Agent 页把自动研判监控与多会话对话放在同一页面（导航仍是 13 页，不另增第 14 个菜单）：
+AI Agent 页把自动研判监控与多会话对话放在同一页面（导航当前共 15 页，含独立的「舆情配置」与「信号配置」）：
 
 - **左侧工作流/会话栏**：位于 `QSplitter` 中，可拖拽宽度（最小 `220px`、最大 `280px`、初始约 **`236px`**），含搜索框、可折叠 **`工作流 (1)`** 分区（「自动研判分析流」入口卡，带运行状态徽章与研判计数）以及可折叠 **`对话 (n)`** 分区（`+ 新对话`、重命名、搜索、切换会话）。
 - **右侧 `QStackedWidget` 在两个视图间切换**（不是页签组件）：
@@ -173,7 +173,7 @@ AI Agent 页把自动研判监控与多会话对话放在同一页面（导航�
 
 ### 6.1 风控配置（`risk`，账户级）
 
-- **页头右侧操作区**依次有：全局停止状态徽章（`全局停止：正常` / `全局停止：已停止新开仓`，位于右侧操作区而非紧贴左侧标题）、实心红色 `Danger` 按钮 **`全局停止新开仓`**、`重置`、`保存风控配置`。
+- **页头右侧操作区**依次有：**`跟随周期：...` 状态徽章**（显示当前账户扫盘周期，风格参数与信号配置页联动）、全局停止状态徽章（`全局停止：正常` / `全局停止：已停止新开仓`，位于右侧操作区而非紧贴左侧标题）、实心红色 `Danger` 按钮 **`全局停止新开仓`**、`重置`、`保存风控配置`。保存风控配置时自动将风格参数记忆回当前周期对应的 `trading_profile`（`enable_trading`、`global_stop`、`stop_loss_enabled`、`max_leverage`、`max_total_position_amount` 等安全底线永不写入方案）。
 - 一级 `UnderlineTabs`：**`全局风控`**、**`交易对覆盖`**（无 `(n)` 动态数量后缀，不是“币种覆盖 (n)”）。
 - **全局风控页签**：
   - 上半区双卡：
@@ -224,9 +224,9 @@ AI Agent 页把自动研判监控与多会话对话放在同一页面（导航�
 
 ### 6.6 信号配置（`signal_config`，账户级）
 
-独立菜单页面（`account_scoped = True`，`requires_account = False`），页头带模式徽章、「查看机会信号 →」、「刷新」「重置」「保存信号配置」；下方 **3 张卡**：
+独立菜单页面（`account_scoped = True`，`requires_account = True`），作为统一交易方案与扫盘周期的唯一联动入口。页头带模式徽章、「查看信号流水 →」、「刷新」「重置」「保存信号配置」；下方 **3 张卡**：
 
-1. **扫盘与准入参数**：机会引擎模式（`shadow / live / off`）、扫盘周期预设（`swing / intraday / position`）、最低准入评分（G0）、最低扣费净 RR（G3）、同向并发上限（G11）、前方结构空间（G6）、**单笔以损定仓比例**（`gate_overrides.risk_per_trade_pct`，默认 `1.00%`，`0%` 退回名义上限）。
+1. **扫盘与准入参数**：机会引擎模式（`shadow / live / off`）、扫盘周期预设（按周期由短到长排序：`日内 / 波段 / 中长线`，切换自动载入对应 `trading_profile` 并联动同步风控风格参数）、信号有效根数（`1..48`，带按触发周期动态换算的时长提示）、可编辑三层周期 `大势周期 (Trend) / 结构周期 (Structure) / 触发周期 (Trigger)`（可选 `15m / 30m / 1h / 4h / 1d / 1w`，须满足 `触发 < 结构 ≤ 大势`）、最低准入评分（G0）、最低扣费净 RR（G3）、同向并发上限（G11）、前方结构空间（G6）、**单笔以损定仓比例**（`gate_overrides.risk_per_trade_pct`，默认 `1.00%`，`0%` 退回名义上限）。卡片底部含说明提示与 **`恢复当前周期默认`** 按钮；保存后自动记忆回对应周期方案。
 2. **启用的入场形态**：勾选 `S1 趋势回踩`、`S2 突破回踩`、`S3 震荡回归`（默认推荐 S1 + S3）。
 3. **硬性入场闸门（G0–G12）**：13 项可视化勾选，「应用推荐组合」（默认 9 项：`G0/G1/G2/G3/G4/G5/G6/G9/G11`）与「全选」。
 
@@ -323,7 +323,7 @@ desktop/                                          # src/astra_trade/desktop（�
 │   ├── app_icon.ico
 │   └── app_icon.png
 ├── layouts/
-│   ├── main_window.py                            # create_main_window、13 页懒加载注册、顶栏/托盘/快捷键接线
+│   ├── main_window.py                            # create_main_window、15 页懒加载注册、顶栏/托盘/快捷键接线
 │   ├── startup_loading.py                        # AstraSplashScreen 启动页
 │   └── tray.py                                   # install_tray（静态应用图标）
 ├── stores/
@@ -352,7 +352,7 @@ desktop/                                          # src/astra_trade/desktop（�
 │   │   ├── empty_state.py / loading.py / event_log.py / event_params.py
 │   │   └── message_dialog.py / confirm_dialog.py / toast.py
 │   ├── layout/
-│   │   ├── sidebar.py                            # 4 组 13 项导航、236/64px 折叠、版本号与状态灯
+│   │   ├── sidebar.py                            # 4 组 15 项导航、236/64px 折叠、版本号与状态灯
 │   │   ├── top_status_bar.py                     # 64px 顶栏、状态胶囊、环境徽章、账户选择、全局停止/恢复
 │   │   └── close_dialog.py                       # CloseDialog / CloseDecision
 │   ├── trading/
