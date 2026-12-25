@@ -85,6 +85,72 @@ def test_ma_legend_tracks_crosshair_and_returns_to_latest() -> None:
     app.processEvents()
 
 
+def test_atr14_and_visible_extrema_update_with_range_and_match_domain_formula() -> None:
+    """图例应显示 Wilder ATR14（与后端公式一致）及可视区间高低点，并在平移/缩放时实时更新。"""
+    from decimal import Decimal
+    from types import SimpleNamespace
+
+    from astra_trade.common.domain.atr import calculate_atr
+    from astra_trade.desktop.components.charts.market_chart import MarketChart
+    from astra_trade.desktop.styles.tokens import DARK_TOKENS
+
+    app = _app()
+    chart = MarketChart(DARK_TOKENS)
+    chart.resize(900, 520)
+    bars = _bars(50)
+    # 前段放一个更高点、后段放一个更低点，验证缩放/平移时只取当前可视区间极值。
+    bars[5]["high"] = "49500"
+    bars[45]["low"] = "47100"
+    chart.set_klines(bars, reset_view=True)
+    chart.show()
+    app.processEvents()
+
+    # 校验 ATR14 数值与 common.domain.atr.calculate_atr 完全一致。
+    kline_objs = [
+        SimpleNamespace(
+            closed=True,
+            open_time_ms=b["open_time_ms"],
+            high=Decimal(b["high"]),
+            low=Decimal(b["low"]),
+            close=Decimal(b["close"]),
+        )
+        for b in bars
+    ]
+    expected_atr = float(calculate_atr(kline_objs, period=14))
+    assert chart._atr_values[-1] is not None
+    assert chart._atr_values[-1] == pytest.approx(expected_atr, rel=1e-9)
+    legend = chart._legend.text()
+    assert "ATR14:" in legend
+    assert "可视高:" not in legend
+    assert "可视低:" not in legend
+
+    # 缩小视窗只看前 20 根（包含 index=5 的 49500，不包含 index=45 的 47100）。
+    chart._set_x_range(0, 20)
+    app.processEvents()
+    assert chart._visible_high == (5, 49500.0)
+    assert chart._visible_low is not None and chart._visible_low[1] == 47900.0
+    assert "49,500" in chart._visible_high_label.toPlainText()
+    assert chart._visible_high_label.isVisible()
+    assert chart._visible_low_label.isVisible()
+
+    # 平移到后 20 根（包含 index=45 的 47100，不包含 index=5 的 49500）。
+    chart._set_x_range(30, 50)
+    app.processEvents()
+    assert chart._visible_low == (45, 47100.0)
+    assert chart._visible_high is not None and chart._visible_high[1] < 49500.0
+    assert "47,100" in chart._visible_low_label.toPlainText()
+
+    # 悬停再离开后，ATR14 与可视高低点标牌仍保持可见且未丢失。
+    chart._on_mouse_moved(chart._plot.getViewBox().mapViewToScene(pg_point(40, 48000)))
+    chart._clear_hover()
+    assert "ATR14:" in chart._legend.text()
+    assert chart._visible_high_label.isVisible()
+    assert chart._visible_low_label.isVisible()
+
+    chart.deleteLater()
+    app.processEvents()
+
+
 def pg_point(x: float, y: float) -> Any:
     """构造图表坐标点。"""
     import pyqtgraph as pg
