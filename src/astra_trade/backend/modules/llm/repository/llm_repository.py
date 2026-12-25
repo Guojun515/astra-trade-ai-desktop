@@ -305,7 +305,7 @@ class AITaskBindingRepository(BaseRepository[AITaskBinding]):
         """绑定任务到模型；``model_id`` 为空时解除绑定。
 
         Raises:
-            ValueError: 任务未在 AI 任务注册表中注册。
+            ValueError: 任务未注册、模型未启用或模型所属供应商未启用。
             KeyError: 模型不存在。
         """
         if task not in get_ai_task_codes():
@@ -320,6 +320,13 @@ class AITaskBindingRepository(BaseRepository[AITaskBinding]):
             model = await session.scalar(select(AIModel).where(AIModel.model_id == model_id))
             if model is None:
                 raise KeyError(f"模型不存在: {model_id}")
+            if not model.enabled:
+                raise ValueError(f"模型未启用，不能绑定任务: {model.model_name}")
+            provider_enabled = await session.scalar(
+                select(AIProvider.enabled).where(AIProvider.provider_id == model.provider_id)
+            )
+            if not provider_enabled:
+                raise ValueError(f"模型所属供应商未启用，不能绑定任务: {model.model_name}")
             if row is None:
                 row = AITaskBinding(task=task, model_id=model_id)
                 session.add(row)

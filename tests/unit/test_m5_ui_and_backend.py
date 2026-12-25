@@ -288,6 +288,37 @@ def test_agent_config_fetch_apply_and_prompt_titles() -> None:
     importlib.util.find_spec("PySide6") is None,
     reason="未安装 PySide6（uv sync --extra ui）",
 )
+def test_agent_config_task_binding_only_lists_enabled_models() -> None:
+    """任务模型绑定下拉框只列出已启用且供应商已启用的模型。"""
+    from PySide6.QtWidgets import QApplication
+
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.views.config.agent_config.agent_config import AgentConfigPage
+
+    QApplication.instance() or QApplication([])
+    page = AgentConfigPage(DesktopContext())
+    page._tasks = [
+        {"task": "sentiment_analysis", "label": "舆情打标与总结", "model_id": "m_disabled"}
+    ]
+    page._models = [
+        {"model_id": "m_enabled", "label": "启用模型", "enabled": True, "provider_enabled": True},
+        {"model_id": "m_disabled", "label": "停用模型", "enabled": False, "provider_enabled": True},
+        {"model_id": "m_prov_off", "label": "供应商停用模型", "enabled": True, "provider_enabled": False},
+    ]
+
+    page._render_tasks()
+
+    combo = page._task_combos["sentiment_analysis"]
+    options = [combo.itemData(i) for i in range(combo.count())]
+    assert options == ["", "m_enabled"]
+    assert combo.currentIndex() == 0
+    page.close()
+
+
+@pytest.mark.skipif(
+    importlib.util.find_spec("PySide6") is None,
+    reason="未安装 PySide6（uv sync --extra ui）",
+)
 def test_agent_config_trade_mode_applies_uppercase_and_lowercase() -> None:
     """AgentConfigPage 正确回填后端大写 trade_mode（DIRECT/GRID/AUTO）并保持选中项一致。"""
     from PySide6.QtWidgets import QApplication

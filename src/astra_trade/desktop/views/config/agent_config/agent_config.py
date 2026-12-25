@@ -1845,7 +1845,11 @@ class AgentConfigPage(BasePage):
             combo = ComboBox(self.tasks_panel)
             combo.addItem("跟随全局默认模型", "")
             for m in self._models:
+                if not m.get("enabled", True) or not m.get("provider_enabled", True):
+                    continue
                 mid = str(m.get("model_id") or "")
+                if not mid:
+                    continue
                 text = str(m.get("label") or m.get("model_name") or mid)
                 combo.addItem(text, mid)
             combo.setCurrentIndex(max(combo.findData(current_mid), 0))
@@ -1854,7 +1858,7 @@ class AgentConfigPage(BasePage):
             row.addWidget(combo, 1)
             self._tasks_rows_layout.addLayout(row)
             self._task_combos[task_key] = combo
-        self.tasks_hint.setText("绑定变更保存后对下次 Agent 运行生效")
+        self.tasks_hint.setText("仅展示已启用模型的选项；保存后立即对后续调用生效")
         self._applying = False
 
     def _apply_setup_form(self) -> None:

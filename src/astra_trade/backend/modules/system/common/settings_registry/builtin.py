@@ -554,7 +554,7 @@ _AGENT_SPECS: tuple[SettingSpec, ...] = (
         level_loosen=RiskLevel.L2,
         reader="GET /api/ai/tasks",
         writer="PUT /api/ai/tasks/sentiment_analysis",
-        requires_reload=("agent",),
+        requires_reload=("agent", "intel"),
     ),
 )
 

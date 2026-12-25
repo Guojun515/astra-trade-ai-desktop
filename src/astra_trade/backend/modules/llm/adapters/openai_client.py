@@ -78,6 +78,7 @@ class OpenAIClient:
                 token 预算先花在 ``reasoning_content`` 上，``max_tokens`` 偏小时
                 正文为空且 ``finish_reason=length``；连通测试只确认链路可用，
                 应放行这类响应，真正分析场景仍要求正文。
+            reasoning_effort: 可选推理强度，非空时透传给模型接口。
 
         Raises:
             LlmUnavailable: 缺少 Key、网络错误、超时或非 2xx。
@@ -135,18 +136,35 @@ class OpenAIClient:
             raise LlmInvalidResponse("LLM 响应缺少 choices")
         message = choices[0].get("message") if isinstance(choices[0], dict) else None
         content = message.get("content") if isinstance(message, dict) else None
+        raw_usage = data.get("usage")
+        usage = raw_usage if isinstance(raw_usage, dict) else {}
+        prompt_tokens = int(usage.get("prompt_tokens") or 0)
+        completion_tokens = int(usage.get("completion_tokens") or 0)
         if not isinstance(content, str) or not content.strip():
             # 推理模型可能把预算全部用在 reasoning 上，正文为空；探测场景放行。
             if not allow_empty:
-                raise LlmInvalidResponse("LLM 响应缺少 content")
+                finish_reason = (
+                    str(choices[0].get("finish_reason") or "")
+                    if isinstance(choices[0], dict)
+                    else ""
+                )
+                has_reasoning = bool(
+                    isinstance(message, dict) and message.get("reasoning_content")
+                )
+                hint = "，推理内容占用了输出预算" if finish_reason == "length" and has_reasoning else ""
+                raise LlmInvalidResponse(
+                    f"LLM 响应缺少 content（finish_reason={finish_reason or '未知'}，"
+                    f"completion_tokens={completion_tokens}{hint}）",
+                    prompt_tokens=prompt_tokens,
+                    completion_tokens=completion_tokens,
+                    model=str(data.get("model") or self.model),
+                )
             content = content if isinstance(content, str) else ""
-        raw_usage = data.get("usage")
-        usage = raw_usage if isinstance(raw_usage, dict) else {}
         return ModelResponse(
             content=content,
             model=str(data.get("model") or self.model),
-            prompt_tokens=int(usage.get("prompt_tokens") or 0),
-            completion_tokens=int(usage.get("completion_tokens") or 0),
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
             latency_ms=latency_ms,
             raw=data,
         )

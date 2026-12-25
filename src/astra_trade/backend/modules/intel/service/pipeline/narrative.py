@@ -11,6 +11,7 @@ import structlog
 
 from astra_trade.backend.infra.ports import PromptProvider
 from astra_trade.backend.modules.llm.adapters import LlmClient
+from astra_trade.backend.modules.llm.service import LlmInvalidResponse
 from astra_trade.common.utils.ids import new_id
 from astra_trade.common.utils.time import utc_now_ms
 
@@ -83,6 +84,7 @@ class NarrativeGenerator:
         latency_ms: int = 0,
         status: str = "ok",
         error: str = "",
+        max_tokens: int = 1024,
     ) -> None:
         """记录舆情态势总结模型调用审计；写库失败只记告警，不阻断主流程。"""
         if self._on_model_call is None:
@@ -98,7 +100,7 @@ class NarrativeGenerator:
                 "symbol": symbol,
                 "messages": messages,
                 "temperature": 0.2,
-                "max_tokens": 1024,
+                "max_tokens": max_tokens,
             },
             "response": response_text,
             "prompt_tokens": int(prompt_tokens or 0),
@@ -162,13 +164,48 @@ class NarrativeGenerator:
         )
         messages = [{"role": "user", "content": composed.content}]
         exec_id = new_id("itl")
-        started_ms = utc_now_ms()
-        try:
-            resp = await self._client.complete(
-                messages,
-                temperature=0.2,
-                max_tokens=1024,
-            )
+        # 简报要求纯文本，不能启用默认 json_object 响应格式；推理模型首轮 1024
+        # 可能被 reasoning_content 耗尽，遇到空正文时提高到 4096 补试一次。
+        for attempt_max_tokens, retry_on_empty in ((1024, True), (4096, False)):
+            started_ms = utc_now_ms()
+            try:
+                resp = await self._client.complete(
+                    messages,
+                    temperature=0.2,
+                    max_tokens=attempt_max_tokens,
+                    response_format=False,
+                )
+            except Exception as exc:
+                err_msg = str(exc) or type(exc).__name__
+                latency_ms = max(0, utc_now_ms() - started_ms)
+                empty_retryable = (
+                    retry_on_empty
+                    and isinstance(exc, LlmInvalidResponse)
+                    and "缺少 content" in err_msg
+                )
+                await self._audit_model_call(
+                    execution_id=exec_id,
+                    symbol=symbol,
+                    messages=messages,
+                    model_name=str(getattr(exc, "model", "") or "") or self._model_name,
+                    prompt_tokens=int(getattr(exc, "prompt_tokens", 0) or 0),
+                    completion_tokens=int(getattr(exc, "completion_tokens", 0) or 0),
+                    latency_ms=latency_ms,
+                    status="error",
+                    error=err_msg,
+                    max_tokens=attempt_max_tokens,
+                )
+                logger.warning(
+                    "intel.narrative_llm_failed",
+                    symbol=symbol,
+                    error=err_msg,
+                    max_tokens=attempt_max_tokens,
+                    retry_with_larger_budget=empty_retryable,
+                )
+                if empty_retryable:
+                    continue
+                return fallback, fingerprint, False
+
             latency_ms = max(0, utc_now_ms() - started_ms)
             prompt_tok = int(resp.prompt_tokens)
             comp_tok = int(resp.completion_tokens)
@@ -182,34 +219,20 @@ class NarrativeGenerator:
                 completion_tokens=comp_tok,
                 latency_ms=latency_ms,
                 status="ok",
-            )
-            logger.info(
-                "intel.narrative_generated",
-                symbol=symbol,
-                prompt_tokens=prompt_tok,
-                completion_tokens=comp_tok,
-                latency_ms=latency_ms,
+                max_tokens=attempt_max_tokens,
             )
             text = resp.content.strip()
             if text:
+                logger.info(
+                    "intel.narrative_generated",
+                    symbol=symbol,
+                    prompt_tokens=prompt_tok,
+                    completion_tokens=comp_tok,
+                    latency_ms=latency_ms,
+                )
                 return text[:300], fingerprint, True
-        except Exception as exc:
-            err_msg = str(exc) or type(exc).__name__
-            latency_ms = max(0, utc_now_ms() - started_ms)
-            await self._audit_model_call(
-                execution_id=exec_id,
-                symbol=symbol,
-                messages=messages,
-                model_name=self._model_name,
-                latency_ms=latency_ms,
-                status="error",
-                error=err_msg,
-            )
-            logger.warning(
-                "intel.narrative_llm_failed",
-                symbol=symbol,
-                error=err_msg,
-            )
+            if retry_on_empty:
+                continue
         return fallback, fingerprint, False
 
 

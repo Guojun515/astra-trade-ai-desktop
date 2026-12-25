@@ -142,10 +142,14 @@ class IntelRuntime:
             await self._scheduler.stop_all()
             self._scheduler = None
         await self.source_repository.ensure_defaults()
-        await self._configure_llm()
+        await self.reload_llm()
         if not self._managed_loops:
             await self._start_sources()
         logger.info("intel.reloaded")
+
+    async def reload_llm(self) -> None:
+        """仅刷新舆情模型路由，不重启资讯源调度器或聚合循环。"""
+        await self._configure_llm()
 
     async def _configure_llm(self) -> None:
         """从主库读取 ``sentiment_analysis`` 绑定模型；未绑定时回退默认模型。"""

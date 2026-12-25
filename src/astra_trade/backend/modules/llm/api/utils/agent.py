@@ -13,3 +13,12 @@ async def reload_agent(ctx: GatewayContext) -> None:
         agent = ctx.agent_runtime
         if agent is not None and hasattr(agent, "reload"):
             await agent.reload()
+
+
+async def reload_llm_runtimes(ctx: GatewayContext) -> None:
+    """模型或任务绑定变更后，刷新缓存了模型客户端的 Agent 与舆情运行时。"""
+    await reload_agent(ctx)
+    with suppress(Exception):
+        intel = ctx.intel_runtime
+        if intel is not None and hasattr(intel, "reload_llm"):
+            await intel.reload_llm()

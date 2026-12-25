@@ -1088,9 +1088,12 @@ async def test_deepseek_client_accepts_empty_content_when_probing() -> None:
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
         deepseek = OpenAIClient("key", client=client)
-        # 真实分析场景拿不到正文就该失败，不能被探测开关放宽。
-        with pytest.raises(LlmInvalidResponse):
+        # 真实分析场景拿不到正文就该失败，不能被探测开关放宽，并保留已消耗 Token。
+        with pytest.raises(LlmInvalidResponse) as exc_info:
             await deepseek.complete([{"role": "user", "content": "ping"}], max_tokens=32)
+        assert exc_info.value.prompt_tokens == 3
+        assert exc_info.value.completion_tokens == 32
+        assert "finish_reason=length" in str(exc_info.value)
         probed = await deepseek.complete(
             [{"role": "user", "content": "ping"}],
             max_tokens=32,
