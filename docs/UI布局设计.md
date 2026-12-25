@@ -49,7 +49,7 @@
 
 ### 左侧导航（展开 236px / 收起 64px）
 
-品牌区右侧有显性折叠按钮（整体收起/展开并持久化状态）；选中态为浅蓝胶囊 + 左侧 `3px` 蓝色指示条，导航按钮高度 `34px`。分组标题是静态 `QLabel`，不支持单独折叠分组。当前 **4 个分组、13 个菜单项**（与 `main_window.py` 注册顺序一致）：
+品牌区右侧有显性折叠按钮（整体收起/展开并持久化状态）；选中态为胶囊高亮 + 左侧 `3px` 指示条，导航按钮高度 `34px`。分组标题是静态 `QLabel`，不支持单独折叠分组。当前 **4 个分组、15 个菜单项**（与 `main_window.py` 注册顺序一致）：
 
 | 分组 | 页面 ID | 菜单名称 | `account_scoped` / `requires_account` | 核心职责 |
 |---|---|---|---|---|
@@ -63,7 +63,9 @@
 |  | `ai_logs` | 模型日志与审计 | `False` / `False` | 模型调用明细、工具调用、Token 用量统计 |
 | **配置** | `exchange` | 交易所配置 | `False` / `False` | 交易所对接列表、下属账户与杠杆、连接凭证与限频重试 |
 |  | `llm` | 模型配置 | `False` / `False` | 模型供应商列表、可用模型池与供应商连接配置（不含任务绑定） |
-|  | `agent_config` | Agent 配置 | `False` / `False` | 运行与绑定（含扫盘/任务绑定/对话设置/记忆）、提示词与 Skill、工具与 MCP、舆情与数据源 |
+|  | `agent_config` | Agent 配置 | `False` / `False` | 运行与绑定（调度/任务绑定）、对话与记忆、提示词与 Skill、工具与 MCP（4 个纯 AI 页签） |
+|  | `sentiment_config` | 舆情配置 | `False` / `False` | 全局舆情数据源启停、采集周期、预算、保留天数、API Key 与 RSS 地址 |
+|  | `signal_config` | 信号配置 | `True` / `False` | 账户级机会引擎模式、扫盘预设、评分/RR/G6、以损定仓比例、启用形态与 13 项硬闸门 |
 |  | `risk` | 风控配置 | `True` / `True` | 全局风控与交易对覆盖、全局停止入口 |
 |  | `settings` | 系统设置 | `False` / `False` | 常规偏好（主题 / 配色 / K 线基准 / 托盘 / 关闭行为）与运行维护（目录 / 缓存 / 服务状态） |
 
@@ -198,27 +200,37 @@ AI Agent 页把自动研判监控与多会话对话放在同一页面（导航�
 
 ### 6.4 Agent 配置（`agent_config`，全局级）
 
-页头常驻 `刷新` 按钮，下方 **4 个 `UnderlineTabs`**：
+页头常驻 `刷新` 按钮，下方 **4 个纯 AI `UnderlineTabs`**：
 
-1. **运行与绑定**（自上而下 **5 张卡**，不是 3 张或 4 张）：
+1. **运行与绑定**（**2 张卡**）：
    - 「调度参数配置」：启用 Agent 开关、分析间隔（秒，默认 300，范围 10～86400）、交易模式（自动选择 / 直接交易 / 网格交易）、每次调用工具上限、监控交易对标签输入（默认 `BTC-USDT`、`ETH-USDT`，至少 1 个且属于交易所可用交易对），右下角 `保存调度配置`。
-   - 「机会发现与扫盘配置」：6 个可编辑控件——机会引擎模式（`shadow / live / off`）、扫盘周期预设（UI 仅 `swing / intraday / position`）、最低准入评分、最低扣费净 RR、同向并发上限、前方结构空间（G6），右下角 `保存扫盘配置`（精确默认值与 `signal_valid_bars` 覆盖坑见《交易配置指南》）。注：卡片副标题代码文案仍残留“12 项闸门”字样，实际代码闸门为 13 项。
-   - 「任务模型绑定」：**固定包含 5 个基础任务**——行情分析（`market_analysis`）、策略决策与持仓监控（`strategy_decision`）、工具调用（`tool_call`）、对话助手（`chat`）、对话辅助（摘要/标题，`chat_aux`）；并随后端 `register_ai_task()` 注册的扩展任务（例如启用 Intel 后的舆情任务）动态增加下拉行（`chat`/`chat_aux` 不是动态条件项，始终存在）。留空回退全局默认模型；右下角有 `管理模型供应商 →` 与 `保存绑定`。
+   - 「任务模型绑定」：**固定包含 5 个基础任务**——行情分析（`market_analysis`）、策略决策与持仓监控（`strategy_decision`）、工具调用（`tool_call`）、对话助手（`chat`）、对话辅助（摘要/标题，`chat_aux`）；并随后端 `register_ai_task()` 注册的扩展任务（例如启用 Intel 后的舆情任务）动态增加下拉行。留空回退全局默认模型；右下角有 `管理模型供应商 →` 与 `保存绑定`。
+2. **对话与记忆**（**2 张卡**）：
    - 「对话设置」：每轮工具调用上限、每小时 L3 上限、每日 Token 预算、仅允许本地模型、云端金额脱敏。
    - 「记忆管理」：全局或账户级长期记忆的新增（`memory_dialog.py`）、编辑、启停和删除（运行时持久化在 `sys_config` 的 `chat.memories`）。
-2. **提示词与 Skill**：顶部 `SegmentedControl` 切换两个二级视图：
+3. **提示词与 Skill**：顶部 `SegmentedControl` 切换两个二级视图：
    - 「系统提示词」：左侧提示词条目列表（带运行中与触发方式徽章），右侧支持 `编辑`、`保存覆盖`、`恢复默认`、`组合预览` 与 `复制`（通过 HTTP API 读写后端，不直接 import 后端模板）。
-   - 「已安装 Skill」：管理已安装 Skill（版本/风险等级/描述、启用/停用开关、删除），支持导入本地 **`.zip`**（UI 文件选择框只选 zip；后端 API 另支持服务端目录或 zip 的 `source_path`），新包默认停用。启用的 Skill 可在 AI Agent 对话输入框中按会话勾选激活。
-   - 「市场索引 / 市场」弹窗：默认内置源为 **`skills.sh`（不可删除）**，支持浏览、搜索与一键安装；通过「管理源」可添加 HTTPS `index.json` 索引地址或自定义 GitHub `owner/repo`（或 GitHub URL，例如 `anthropics/skills`）并删除自定义源。旧版预置的 `anthropics/skills` 等内置源不再自动出现在默认列表中（但仍可作为自定义仓库地址添加）。
-3. **工具与 MCP**：
+   - 「已安装 Skill」：管理已安装 Skill（版本/风险等级/描述、启用/停用开关、删除），支持导入本地 **`.zip`**，新包默认停用。启用的 Skill 可在 AI Agent 对话输入框中按会话勾选激活。
+   - 「市场索引 / 市场」弹窗：默认内置源为 **`skills.sh`（不可删除）**，支持浏览、搜索与一键安装；通过「管理源」可添加 HTTPS `index.json` 索引地址或自定义 GitHub `owner/repo` 并删除自定义源。
+4. **工具与 MCP**：
    - 二级胶囊切换 `内置工具` 与 `外部 MCP 服务`。
-   - 「内置工具」只读展示代码中硬编码的 8 项内置工具清单及只读/写徽章（**没有工具开关控件**，虽然面板副标题有“管理开关”字样）。
-   - 「外部 MCP 服务」**已有完整管理表单，不再是占位提示**：可下拉选择 `本地命令（stdio）` 或 `远程 HTTP（Streamable）`（`streamable_http`），填写名称、命令/URL 后「添加工具源」，对已添加源启停、删除；后端另有连通测试（`test`）与授权（`grants`）API。
-   - 「官方 Registry」按钮打开可视化弹窗，由后台请求 `https://registry.modelcontextprotocol.io/v0.1/servers` 搜索/浏览并一键添加。
-   - **运行时边界**：当前 `ChatRuntime._build_tool_service` 只装配内置工具，尚未把外部 MCP 工具注入对话模型的工具表。因此 UI 可管理外部源，但对话模型现阶段还调用不到这些外部 MCP 工具。
-4. **舆情与数据源**：左侧免费数据源列表，右侧编辑启用开关、采集周期、月度预算上限、完整正文保留天数（默认 3 天）、摘要/快照保留天数（默认 30 天）、API Key 以及 RSS 数据源的 **`RSS 订阅地址` 多行输入框**。
+   - 「内置工具」只读展示内置工具清单及只读/写徽章。
+   - 「外部 MCP 服务」可下拉选择 `本地命令（stdio）` 或 `远程 HTTP（Streamable）`（`streamable_http`），填写名称、命令/URL 后「添加工具源」，支持启停、删除与「官方 Registry」浏览添加。
+   - **运行时边界**：当前 `ChatRuntime._build_tool_service` 只装配内置工具，尚未把外部 MCP 工具注入对话模型的工具表。
 
-### 6.5 系统设置（`settings`，全局级）
+### 6.5 舆情配置（`sentiment_config`，全局级）
+
+复用 `AgentSentimentTab` 独立为菜单页面（`account_scoped = False`）：左侧免费数据源列表，右侧编辑启用开关、采集周期、月度预算上限、完整正文保留天数（默认 3 天）、摘要/快照保留天数（默认 30 天）、API Key 以及 RSS 数据源的 **`RSS 订阅地址` 多行输入框**。
+
+### 6.6 信号配置（`signal_config`，账户级）
+
+独立菜单页面（`account_scoped = True`，`requires_account = False`），页头带模式徽章、「查看机会信号 →」、「刷新」「重置」「保存信号配置」；下方 **3 张卡**：
+
+1. **扫盘与准入参数**：机会引擎模式（`shadow / live / off`）、扫盘周期预设（`swing / intraday / position`）、最低准入评分（G0）、最低扣费净 RR（G3）、同向并发上限（G11）、前方结构空间（G6）、**单笔以损定仓比例**（`gate_overrides.risk_per_trade_pct`，默认 `1.00%`，`0%` 退回名义上限）。
+2. **启用的入场形态**：勾选 `S1 趋势回踩`、`S2 突破回踩`、`S3 震荡回归`（默认推荐 S1 + S3）。
+3. **硬性入场闸门（G0–G12）**：13 项可视化勾选，「应用推荐组合」（默认 9 项：`G0/G1/G2/G3/G4/G5/G6/G9/G11`）与「全选」。
+
+### 6.7 系统设置（`settings`，全局级）
 
 使用 2 个 `UnderlineTabs`：
 
@@ -231,29 +243,33 @@ AI Agent 页把自动研判监控与多会话对话放在同一页面（导航�
 
 ### 7.1 语义颜色（`styles/tokens.py`）
 
-业务配色原则上使用语义 token（路径为 `desktop/styles/tokens.py`，不是旧目录 `theme/tokens.py`）。19 个 token 及色值如下：
+业务配色原则上使用语义 token（路径为 `desktop/styles/tokens.py`）：深色采用 **Linear 暗黑极简**，浅色采用 **Stripe 浅色极简**，红绿涨跌色（`up` / `down` / `up_soft` / `down_soft`）参考百度股市通调整。21 个 token（含派生浅底色）及色值如下：
 
-| Token | 用途 | 深色主题 | 浅色主题 |
+| Token | 用途 | 深色主题 (Linear) | 浅色主题 (Stripe) |
 |---|---|---|---|
-| `bg` | 窗口背景 | `#0A0E14` | `#F4F6FA` |
-| `surface` | 卡片/表格背景 | `#11171F` | `#FFFFFF` |
-| `elevated` | 浮层/抽屉/悬停 | `#161E28` | `#F8FAFC` |
-| `surface_alt` | 次级表面/输入框底 | `#0E141C` | `#F6F8FC` |
-| `border` | 卡片边框/分割线 | `#1E2936` | `#E2E8F0` |
-| `border_strong` | 输入框默认描边/悬停强边框 | `#334155` | `#CBD5E1` |
-| `row_line` | 表格行底线 | `#1B2430` | `#F1F5F9` |
-| `text` | 主文字 | `#E6EDF3` | `#0F172A` |
-| `muted` | 次要文字 | `#8B98A9` | `#64748B` |
-| `accent` | 主操作/选中/Tab 指示线 | `#3B82F6` | `#2563EB` |
-| `accent_hover` | 强调色悬停 | `#60A5FA` | `#1D4ED8` |
-| `accent_soft` | 强调色浅底 | `#17263D` | `#EFF6FF` |
+| `bg` | 窗口背景 | `#090A0C` | `#F6F9FC` |
+| `surface` | 卡片/表格背景 | `#111215` | `#FFFFFF` |
+| `elevated` | 浮层/抽屉/悬停 | `#1C1E23` | `#FFFFFF` |
+| `surface_alt` | 次级表面/输入框底 | `#16181C` | `#F8FAFC` |
+| `border` | 卡片边框/分割线 | `#1F2127` | `#E3E8EE` |
+| `border_strong` | 输入框默认描边/悬停强边框 | `#2E313B` | `#CBD5E1` |
+| `row_line` | 表格行底线 | `#181A1F` | `#F1F5F9` |
+| `text` | 主文字 | `#F4F5F7` | `#0A2540` |
+| `muted` | 次要文字 | `#8A8F98` | `#526071` |
+| `accent` | 主操作/选中/Tab 指示线 | `#5E6AD2` | `#635BFF` |
+| `accent_hover` | 强调色悬停 | `#6E7BF2` | `#5248E5` |
+| `accent_soft` | 强调色浅底 | `#191C2E` | `#F1F0FF` |
 | `on_accent` | 强调色上的文字/图标 | `#FFFFFF` | `#FFFFFF` |
-| `up` | 上涨/盈利（红涨） | `#EA3943` | `#D92D20` |
-| `down` | 下跌/亏损（绿跌） | `#16C784` | `#12B76A` |
-| `warning` | 警告/实盘警示 | `#F5A623` | `#DC6803` |
-| `warning_soft` | 警告浅底 | `#33270F` | `#FDF3E1` |
-| `danger` | 危险操作/错误 | `#E5484D` | `#D92D20` |
-| `danger_soft` | 错误横幅背景 | `#3A1D22` | `#FEECEC` |
+| `up` | 上涨/盈利（红涨，参考百度股市通） | `#F54645` | `#EC3434` |
+| `up_soft` | 上涨柔和胶囊浅底（派生属性） | `#2E1618` | `#FFF0F0` |
+| `down` | 下跌/亏损（绿跌，参考百度股市通） | `#1AC470` | `#00A854` |
+| `down_soft` | 下跌柔和胶囊浅底（派生属性） | `#0E281B` | `#ECF9F1` |
+| `warning` | 警告/实盘警示 | `#F59E0B` | `#B54708` |
+| `warning_soft` | 警告浅底 | `#292010` | `#FFFAEB` |
+| `danger` | 危险操作/错误 | `#EF4444` | `#D92D20` |
+| `danger_soft` | 错误横幅背景 | `#2B1518` | `#FEF3F2` |
+
+> 聊天相关样式已从 `desktop/styles/styles.py` 拆分至 `desktop/styles/chat_styles.py`，主样式与对话样式共同遵循上述 token。
 
 ### 7.2 视觉与密度原则（含代码现状说明）
 
@@ -386,10 +402,15 @@ desktop/                                          # src/astra_trade/desktop（�
         │   ├── ai_provider_dialog.py / ai_model_dialog.py（含图片视觉开关）/ ai_model_logs_dialog.py
         │   └── ai.py                             # 旧 AI 聚合页类（文件存在，但 MainWindow 未导入挂载）
         ├── agent_config/
-        │   ├── agent_config.py                   # AgentConfigPage（4 主签；运行与绑定含 5 卡）
-        │   ├── agent_sentiment_tab.py            # 舆情数据源配置子视图（含 RSS 地址）
+        │   ├── agent_config.py                   # AgentConfigPage（4 纯 AI 主签：运行与绑定 / 对话与记忆 / 提示词与 Skill / 工具与 MCP）
+        │   ├── agent_sentiment_tab.py            # 舆情数据源配置子视图（被独立舆情配置页复用）
+        │   ├── advanced_gates_dialog.py          # 共享闸门/形态常量与高级闸门弹窗
         │   ├── market_dialogs.py                 # Skill 市场/源管理、官方 MCP Registry 弹窗
         │   └── memory_dialog.py                  # 长期记忆新增/编辑弹窗
+        ├── sentiment_config/
+        │   └── sentiment_config.py               # SentimentConfigPage（全局级独立舆情配置页）
+        ├── signal_config/
+        │   └── signal_config.py                  # SignalConfigPage（账户级独立信号配置页）
         ├── risk/
         │   ├── risk.py                           # RiskPage
         │   └── risk_override_dialog.py
