@@ -140,3 +140,36 @@ def test_analysis_request_queue_cooldown_merge_and_daily_limit() -> None:
     )
     assert fourth.accepted is False
     assert "每日外部触发上限" in fourth.reject_reason
+
+
+def test_analysis_request_queue_preserves_per_symbol_signal_id() -> None:
+    """合并多个 setup_candidate 请求时，应按币种保留各自 signal_id，禁止后入队覆盖前者。"""
+    queue = AnalysisRequestQueue(symbol_cooldown_seconds=600.0, daily_external_limit=10)
+    queue.submit(
+        AnalysisRequest(
+            reason="setup_candidate",
+            symbols=("ETH-USDT",),
+            priority=1,
+            payload={"signal_id": "sig_eth", "score": 65},
+        ),
+        enforce_limits=False,
+    )
+    res = queue.submit(
+        AnalysisRequest(
+            reason="setup_candidate",
+            symbols=("SOL-USDT",),
+            priority=1,
+            payload={"signal_id": "sig_sol", "score": 75},
+        ),
+        enforce_limits=False,
+    )
+    assert res.accepted is True
+    assert res.merged is True
+    popped = queue.pop_pending()
+    assert popped is not None
+    assert popped.symbols == ("ETH-USDT", "SOL-USDT")
+    cand_map = popped.payload["candidates_by_symbol"]
+    assert cand_map["ETH-USDT"]["signal_id"] == "sig_eth"
+    assert cand_map["ETH-USDT"]["score"] == 65
+    assert cand_map["SOL-USDT"]["signal_id"] == "sig_sol"
+    assert cand_map["SOL-USDT"]["score"] == 75

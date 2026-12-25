@@ -571,10 +571,26 @@ class DecisionExecutorMixin:
         t2 = Decimal(str(signal["target2"])) if signal.get("target2") is not None else None
         is_long = decision.direction == "long"
 
-        # 二次闸门 G10_PRICE_DRIFT：读取最新价防止复核期间拉飞追单或已跌穿止损。
+        # 读取账户 setup_config，以精确匹配主结构周期 ATR 并获取可选的以损定仓比例。
+        setup_cfg: dict[str, Any] = {}
+        scope = getattr(self, "_account_scope", None) or {}
+        if hasattr(signal_repo, "get_setup_config"):
+            try:
+                raw_cfg = await signal_repo.get_setup_config(
+                    exchange_id=int(scope.get("exchange_id") or 0),
+                    account_id=int(scope.get("account_id") or 0),
+                )
+                if isinstance(raw_cfg, Mapping):
+                    setup_cfg = dict(raw_cfg)
+            except Exception:
+                setup_cfg = {}
+
+        # 二次闸门 G10_PRICE_DRIFT：读取主结构周期 ATR 防止复核期间拉飞追单或已跌穿止损。
         feats = signal.get("features") if isinstance(signal.get("features"), Mapping) else {}
+        preferred_s_tf = str(setup_cfg.get("structure_timeframe") or "").strip().lower()
+        tf_candidates = (preferred_s_tf, "1h", "4h", "1d") if preferred_s_tf else ("1h", "4h", "1d")
         s_atr_val = None
-        for tf_key in ("4h", "1h", "1d"):
+        for tf_key in dict.fromkeys(k for k in tf_candidates if k):
             bucket = feats.get(tf_key)
             if isinstance(bucket, Mapping) and bucket.get("atr14") is not None:
                 s_atr_val = _decimal_or_none(bucket.get("atr14"))
@@ -650,6 +666,19 @@ class DecisionExecutorMixin:
         cand_reasons = [str(r) for r in (signal.get("reasons") or [])]
         if any("强制半仓" in r for r in cand_reasons):
             size_factor = min(size_factor, Decimal("0.5"))
+        # 若 setup_config.gate_overrides 或 risk_cfg 指定了 risk_per_trade_pct，启用以损定仓；
+        # 未指定时默认 0.01（1% 净值），设 <=0 可显式切回名义上限口径。
+        raw_gate_ov = setup_cfg.get("gate_overrides")
+        gate_ov: Mapping[str, Any] = raw_gate_ov if isinstance(raw_gate_ov, Mapping) else {}
+        raw_risk_pct = risk_cfg.get("risk_per_trade_pct")
+        if raw_risk_pct is None and "risk_per_trade_pct" in gate_ov:
+            raw_risk_pct = gate_ov.get("risk_per_trade_pct")
+        parsed_risk_pct = _decimal_or_none(raw_risk_pct)
+        effective_risk_pct: Decimal | None = (
+            None
+            if (raw_risk_pct is not None and (parsed_risk_pct is None or parsed_risk_pct <= 0))
+            else (parsed_risk_pct if parsed_risk_pct is not None else Decimal("0.01"))
+        )
         sizing = compute_risk_position_size(
             equity=equity,
             available=available,
@@ -660,8 +689,7 @@ class DecisionExecutorMixin:
             leverage=lev,
             max_position_amount=max_pos,
             remaining_total_notional=remaining_total,
-            # 与 check_strategy_risk 统一为名义上限口径，不再用 risk_per_trade_pct 隐式截断仓位。
-            risk_per_trade_pct=None,
+            risk_per_trade_pct=effective_risk_pct,
             size_factor=size_factor,
         )
         if not sizing.approved:

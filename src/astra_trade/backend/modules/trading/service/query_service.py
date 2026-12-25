@@ -249,11 +249,17 @@ async def get_account_pnl(
     # 累计盈亏：全历史成交的已实现盈亏扣除手续费。
     realized_all, fees_all, fill_count_all = await repository.realized_pnl_totals()
     total_pnl: str | None = None
+    fee_wear_pct: str | None = None
     if fill_count_all > 0:
         total_pnl = str(clean_decimal(realized_all - fees_all))
+        if realized_all > 0:
+            fee_wear_pct = str((fees_all / realized_all * Decimal("100")).quantize(Decimal("0.1")))
     return {
         "range_pnl": range_pnl,
         "total_pnl": total_pnl,
+        "gross_pnl_all": str(clean_decimal(realized_all)) if fill_count_all > 0 else None,
+        "total_fees_all": str(clean_decimal(fees_all)) if fill_count_all > 0 else None,
+        "fee_wear_pct": fee_wear_pct,
         "latest_equity": str(latest_equity) if latest_equity is not None else None,
         "updated_at_ms": latest.updated_at_ms if latest is not None else None,
     }
@@ -582,6 +588,8 @@ def _occupied_notional(item: Any, snapshot: dict[str, Any]) -> tuple[Decimal, st
     Returns:
         ``(名义占用, 来源)``；来源为 ``position`` / ``plan`` / ``config`` / ``none``。
     """
+    if item.status in {StrategyStatus.STOPPED, StrategyStatus.EXPIRED}:
+        return Decimal("0"), "none"
     if item.mode is StrategyMode.GRID:
         plan = snapshot["plans"].get(item.strategy_id)
         if plan is not None:

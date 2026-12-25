@@ -25,6 +25,7 @@ class TopStatusBar(QFrame):
     """进程状态、账户切换与全局停止。"""
 
     global_stop_clicked = Signal()
+    emergency_close_clicked = Signal()
     notifications_clicked = Signal()
     account_switched = Signal(int)
     status_clicked = Signal(str)
@@ -33,13 +34,13 @@ class TopStatusBar(QFrame):
         """创建顶部栏。"""
         super().__init__(parent)
         self.setObjectName("TopBar")
-        self.setFixedHeight(64)
+        self.setFixedHeight(54)
         self._tokens = tokens
         self._account_ids: list[int] = []
         self._account_items: list[dict[str, Any]] = []
 
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(22, 10, 22, 10)
+        layout.setContentsMargins(20, 8, 20, 8)
         layout.setSpacing(10)
 
         self._crumb_section = QLabel("总览", self)
@@ -119,9 +120,17 @@ class TopStatusBar(QFrame):
         self.notify_button.clicked.connect(self.notifications_clicked.emit)
         layout.addWidget(self.notify_button)
 
+        self.emergency_close_button = QPushButton("一键全平", self)
+        self.emergency_close_button.setObjectName("Ghost")
+        self.emergency_close_button.setMinimumHeight(32)
+        self.emergency_close_button.setToolTip("撤销全部未成交挂单并市价平掉当前账户全部持仓（需二次确认）")
+        self.emergency_close_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.emergency_close_button.clicked.connect(self.emergency_close_clicked.emit)
+        layout.addWidget(self.emergency_close_button)
+
         self.stop_button = QPushButton("全局停止", self)
         self.stop_button.setObjectName("Danger")
-        self.stop_button.setMinimumHeight(36)
+        self.stop_button.setMinimumHeight(32)
         self.stop_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.stop_button.clicked.connect(self.global_stop_clicked.emit)
         layout.addWidget(self.stop_button)
@@ -289,6 +298,15 @@ class TopStatusBar(QFrame):
         account_id = self._account_ids[index]
         if account_id > 0:
             self.account_switched.emit(account_id)
+
+    def set_notification_count(self, count: int) -> None:
+        """更新通知铃铛的未读数量提示。"""
+        if count > 0:
+            self.notify_button.setText(str(min(count, 99)))
+            self.notify_button.setToolTip(f"通知（{count} 条告警记录，点击查看）")
+        else:
+            self.notify_button.setText("")
+            self.notify_button.setToolTip("通知（暂无新告警）")
 
     def set_kill_switch(self, enabled: bool) -> None:
         """同步全局停止按钮文字与状态。"""

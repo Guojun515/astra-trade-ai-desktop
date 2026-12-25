@@ -97,6 +97,36 @@ DEFAULT_FALLBACK_PROMPT = (
     "请使用中文清晰回答行情、账户、持仓、策略与文档分析问题，禁止编造数据。"
 )
 
+_SETUP_FIELD_ALIASES: dict[str, str] = {"min_net_rr": "min_rr"}
+_SETUP_GATE_OVERRIDE_FIELDS: frozenset[str] = frozenset(
+    {"enabled_gates", "min_headroom_r", "risk_per_trade_pct"}
+)
+
+
+def _read_setup_setting(cur_setup: Mapping[str, Any], field_name: str) -> tuple[bool, Any]:
+    """按 settings_registry 字段名读取 ``setup_config`` 顶层或 ``gate_overrides`` 嵌套值。"""
+    if field_name in _SETUP_GATE_OVERRIDE_FIELDS:
+        raw_ov = cur_setup.get("gate_overrides")
+        ov = raw_ov if isinstance(raw_ov, Mapping) else {}
+        return True, ov.get(field_name)
+    target = _SETUP_FIELD_ALIASES.get(field_name, field_name)
+    if target in cur_setup:
+        return True, cur_setup.get(target)
+    return False, None
+
+
+def _build_setup_setting_update(
+    cur_setup: Mapping[str, Any], field_name: str, new_value: Any
+) -> dict[str, Any]:
+    """按 settings_registry 字段名构造 ``SignalRepository.update_setup_config`` 更新字典。"""
+    if field_name in _SETUP_GATE_OVERRIDE_FIELDS:
+        raw_ov = cur_setup.get("gate_overrides")
+        ov = dict(raw_ov) if isinstance(raw_ov, Mapping) else {}
+        ov[field_name] = new_value
+        return {"gate_overrides": ov}
+    target = _SETUP_FIELD_ALIASES.get(field_name, field_name)
+    return {target: new_value}
+
 
 def _session_to_dict(row: ChatSessionRecord) -> dict[str, Any]:
     return {
@@ -636,15 +666,18 @@ class ChatRuntime:
             cur_setup = await sig_repo.get_setup_config(
                 exchange_id=exchange_id, account_id=account_id
             )
-            if field_name not in cur_setup:
+            supported, old_value = _read_setup_setting(cur_setup, field_name)
+            if not supported:
                 raise ValueError(f"不支持的机会引擎配置项: {key}")
-            old_value = cur_setup.get(field_name)
+            updates = _build_setup_setting_update(cur_setup, field_name, new_value)
             updated_setup = await sig_repo.update_setup_config(
-                {field_name: new_value},
+                updates,
                 exchange_id=exchange_id,
                 account_id=account_id,
             )
-            saved_value = updated_setup.get(field_name, new_value)
+            _, saved_value = _read_setup_setting(updated_setup, field_name)
+            if saved_value is None:
+                saved_value = new_value
         elif key.startswith("chat."):
             field_name = key[len("chat.") :]
             cur_chat = self.get_chat_settings()
@@ -1074,7 +1107,7 @@ class ChatRuntime:
                 cur_setup = await SignalRepository(self._session_factory).get_setup_config(
                     exchange_id=exchange_id, account_id=account_id
                 )
-                old_value = cur_setup.get(key[len("setup.") :])
+                _, old_value = _read_setup_setting(cur_setup, key[len("setup.") :])
             elif key.startswith("chat."):
                 old_value = self.get_chat_settings().get(key[len("chat.") :])
             # 校验参数边界与风险等级
@@ -1361,6 +1394,7 @@ class ChatRuntime:
         *,
         attachment_ids: list[str] | None = None,
         model_id: str | None = None,
+        reasoning_effort: str | None = None,
     ) -> dict[str, Any]:
         """写入用户消息并异步启动只读对话轮次，立即返回 ``run_id``。"""
         text = (content or "").strip()
@@ -1397,6 +1431,7 @@ class ChatRuntime:
                 session_id=session_id,
                 run_id=run_id,
                 preferred_model_id=model_id or sess.model_id,
+                reasoning_effort=str(reasoning_effort or "").strip().lower(),
                 active_skills=turn_active_skills,
                 cancel_event=cancel_event,
             ),
@@ -1429,6 +1464,7 @@ class ChatRuntime:
         session_id: str,
         run_id: str,
         preferred_model_id: str,
+        reasoning_effort: str = "",
         active_skills: tuple[str, ...] = (),
         cancel_event: asyncio.Event,
     ) -> None:
@@ -1496,6 +1532,13 @@ class ChatRuntime:
                     account_label=account_label,
                 )
 
+            from astra_trade.backend.modules.llm.constants import resolve_reasoning_effort
+
+            effective_effort = resolve_reasoning_effort(
+                reasoning_effort,
+                allowed=model_cfg.reasoning_efforts,
+                default=model_cfg.default_reasoning_effort,
+            )
             tool_cap = self.limits.max_tool_calls_per_turn
             graph = ReadonlyChatGraph(
                 client=client,
@@ -1507,6 +1550,7 @@ class ChatRuntime:
                 temperature=float(model_cfg.temperature),
                 supports_tools=bool(model_cfg.supports_tools),
                 supports_stream=bool(model_cfg.supports_stream),
+                reasoning_effort=effective_effort,
                 checkpointer=self._checkpointer,
                 emit=_on_event,
                 cancel_event=cancel_event,

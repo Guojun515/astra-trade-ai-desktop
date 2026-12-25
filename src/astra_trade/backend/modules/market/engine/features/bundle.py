@@ -286,6 +286,12 @@ class DataBundle:
     bars: Mapping[str, BarFrame]
     derivatives: Mapping[str, Any] = field(default_factory=dict)
     live_price: Decimal | None = None
+    # 可选历史衍生品序列：{metric_key: (ts_ms_array, value_array)}，供 compute_series 零泄露对齐。
+    derivative_series: Mapping[str, tuple[NDArray[np.int64], NDArray[np.float64]]] = field(
+        default_factory=dict
+    )
+    # 可选大盘基准（BTC-USDT）多周期已收盘 K 线，供 BenchmarkFeatureProvider 计算相对强弱。
+    benchmark_bars: Mapping[str, BarFrame] = field(default_factory=dict)
 
     def frame(self, timeframe: str) -> BarFrame | None:
         """按归一化周期名读取对应 BarFrame。"""
@@ -298,17 +304,27 @@ class DataBundle:
         return None
 
     def truncate_at(self, as_of_ms: int) -> DataBundle:
-        """将所有周期的 K 线严格截断至 ``as_of_ms`` 时刻已收盘的范围。"""
+        """将所有周期的 K 线、衍生品序列与基准 K 线严格截断至 ``as_of_ms`` 时刻。"""
         sliced = {
             normalize_timeframe(tf): bar_frame.slice_closed_at(as_of_ms)
             for tf, bar_frame in self.bars.items()
         }
+        sliced_bench = {
+            normalize_timeframe(tf): bar_frame.slice_closed_at(as_of_ms)
+            for tf, bar_frame in self.benchmark_bars.items()
+        }
+        sliced_deriv: dict[str, tuple[NDArray[np.int64], NDArray[np.float64]]] = {}
+        for k, (ts_arr, val_arr) in self.derivative_series.items():
+            mask = ts_arr <= as_of_ms
+            sliced_deriv[k] = (ts_arr[mask], val_arr[mask])
         return DataBundle(
             symbol=self.symbol,
             as_of_ms=as_of_ms,
             bars=sliced,
             derivatives=self.derivatives,
             live_price=None,
+            derivative_series=sliced_deriv,
+            benchmark_bars=sliced_bench,
         )
 
 

@@ -609,14 +609,35 @@ class BackendApiClient:
         result = self._post_json("/api/agent/signals/scan", body, timeout=120.0)
         return result if isinstance(result, dict) else {}
 
-    def setup_config(self) -> dict[str, Any]:
+    def setup_config(
+        self,
+        *,
+        exchange_id: int | None = None,
+        account_id: int | None = None,
+    ) -> dict[str, Any]:
         """读取机会引擎模式与扫盘周期预设配置。"""
-        payload = self._get_json("/api/agent/setup-config")
+        params: dict[str, Any] = {}
+        if exchange_id and exchange_id > 0:
+            params["exchange_id"] = int(exchange_id)
+        if account_id and account_id > 0:
+            params["account_id"] = int(account_id)
+        payload = self._get_json("/api/agent/setup-config", **params)
         return payload if isinstance(payload, dict) else {}
 
-    def update_setup_config(self, payload: dict[str, Any]) -> dict[str, Any]:
+    def update_setup_config(
+        self,
+        payload: dict[str, Any],
+        *,
+        exchange_id: int | None = None,
+        account_id: int | None = None,
+    ) -> dict[str, Any]:
         """更新机会引擎模式与扫盘周期预设配置。"""
-        result = self._put_json("/api/agent/setup-config", payload)
+        params: dict[str, Any] = {}
+        if exchange_id and exchange_id > 0:
+            params["exchange_id"] = int(exchange_id)
+        if account_id and account_id > 0:
+            params["account_id"] = int(account_id)
+        result = self._put_json("/api/agent/setup-config", payload, params=params or None)
         return result if isinstance(result, dict) else {}
 
     def exchanges(self) -> list[dict[str, Any]]:
@@ -811,6 +832,23 @@ class BackendApiClient:
         """查询第三方情绪指标序列。"""
         payload = self._get_json("/api/intel/history", symbol=symbol, metric=metric, window=window)
         return payload if isinstance(payload, dict) else {"available": False, "items": []}
+
+    def skills(self) -> list[dict[str, Any]]:
+        """获取已安装的 Skill 包列表（复用共享连接池）。"""
+        return _as_list(self._get_json("/api/skills"))
+
+    def tool_sources(self) -> list[dict[str, Any]]:
+        """获取工具源/MCP 列表（复用共享连接池）。"""
+        return _as_list(self._get_json("/api/tool-sources"))
+
+    def chat_settings(self) -> dict[str, Any]:
+        """获取对话全局设置（复用共享连接池）。"""
+        payload = self._get_json("/api/chat/settings")
+        return payload if isinstance(payload, dict) else {}
+
+    def chat_memories(self) -> list[dict[str, Any]]:
+        """获取长期记忆列表（复用共享连接池）。"""
+        return _as_list(self._get_json("/api/chat/memories"))
 
     def market_derivatives(
         self,

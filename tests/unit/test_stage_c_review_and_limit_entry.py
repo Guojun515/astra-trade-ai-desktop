@@ -361,9 +361,9 @@ async def test_executor_sizing_uses_worker_symbol_leverage(
     assert result.executed is True
     created = backend.created_params[0]
     assert created["leverage"] == 10
-    # 方案 1（名义上限口径）：max_position_amount 1000 × size_factor 0.5 = 500 USDT 名义，
-    # 按 Worker 实际 10x 杠杆占 50.0000 USDT 保证金。
-    assert Decimal(str(created["amount"])) == Decimal("50.0000")
+    # 以损定仓口径：权益 1000 × risk_per_trade_pct 1% × size_factor 0.5 = 5 USDT 风险预算，
+    # 按止损距 2 + 双边费率 0.12 = 2.12/张，向下取整为 2 张 -> 名义 200 USDT / 10x = 20.0000 保证金。
+    assert Decimal(str(created["amount"])) == Decimal("20.0000")
 
 
 async def test_executor_migrates_pending_direct_strategy_on_new_signal(

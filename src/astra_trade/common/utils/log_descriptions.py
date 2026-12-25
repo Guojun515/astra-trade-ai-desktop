@@ -153,7 +153,10 @@ EVENT_DESCRIPTIONS: dict[str, str] = {
     "intel.llm_client_init_failed": "初始化舆情分析专用大模型客户端失败",
     "intel.llm_config_unavailable": "舆情大模型配置不可用，相关智能标注与摘要功能降级",
     "intel.llm_tagger_budget_exhausted": "舆情大模型打标 token 预算已用尽，后续条目改用非大模型规则处理",
+    "intel.llm_tagger_completed": "舆情资讯大模型批量打标与浓缩摘要已完成",
     "intel.llm_tagger_failed": "调用大模型对资讯进行舆情打标失败",
+    "intel.model_call_audit_failed": "写入舆情大模型调用审计记录失败，不影响打标与摘要主流程",
+    "intel.narrative_generated": "已调用大模型生成市场舆情态势简报",
     "intel.narrative_llm_failed": "调用大模型生成舆情叙事摘要失败",
     "intel.reloaded": "舆情服务配置已重新加载",
     "intel.retention_cleanup_failed": "清理过期舆情与新闻历史数据失败",
@@ -181,6 +184,7 @@ EVENT_DESCRIPTIONS: dict[str, str] = {
     "order.snapshot_unchanged": "订单状态快照与本地记录一致，无需重复更新",
     "order.submit_unknown": "提交订单后未能确认交易所受理结果，进入对账核实而非直接重试下单",
     # 风控、止损与移动止盈
+    "risk.excursion_persist_failed": "持久化止损保护单持仓期间 MFE/MAE 极值失败",
     "risk.global_stop": "全局交易停止开关状态已变更",
     "risk.missing_position_exit_event_failed": "仓位消失后的离场归因与关联信号收尾处理失败",
     "risk.partial_t1_completed": "止盈第一目标部分平仓已完成，剩余仓位已推进保本止损",

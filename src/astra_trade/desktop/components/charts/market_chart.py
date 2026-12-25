@@ -12,6 +12,7 @@ pyqtgraph 属于可选 UI 依赖；未安装时显示占位提示，不影响其
 
 from __future__ import annotations
 
+import math
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
@@ -54,6 +55,9 @@ _CANDLE_WIDTH = 0.55
 # 主图均线周期与配色（MA5/MA10/MA20）。
 _MA_PERIODS = (5, 10, 20)
 _MA_COLORS = ("#F5A623", "#4A90E2", "#E0439C")
+# Wilder ATR 指标周期与配色。
+_ATR_PERIOD = 14
+_ATR_COLOR = "#8B5CF6"
 # Java 版 volumeSeries.priceScale().applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } })：
 # 成交量固定占据画布底部 18%，价格区从 20% 起，两个系列互不遮挡。
 _VOLUME_BAND = 0.18
@@ -209,6 +213,11 @@ class MarketChart(QWidget):
         self._right_axis: Any | None = None
         self._ma_items: list[Any] = []
         self._ma_values: dict[int, list[float]] = {}
+        self._atr_values: list[float | None] = []
+        self._visible_high: tuple[int, float] | None = None
+        self._visible_low: tuple[int, float] | None = None
+        self._visible_high_label: Any | None = None
+        self._visible_low_label: Any | None = None
         self._data: list[tuple[int, Decimal, Decimal, Decimal, Decimal]] = []
         self._timestamps: list[int] = []
         self._volumes: list[float] = []
@@ -337,6 +346,24 @@ class MarketChart(QWidget):
             item = pg.PlotDataItem(pen=pg.mkPen(color, width=1.2))
             self._plot.addItem(item)
             self._ma_items.append(item)
+
+        # 可视区间最高/最低价标牌（挂在极值影线上下方，采用中性文字色避免与红绿蜡烛混淆）。
+        self._visible_high_label = pg.TextItem(
+            text="",
+            color=self._tokens.muted,
+            anchor=(0.5, 1.0),
+        )
+        self._visible_high_label.setZValue(50)
+        self._visible_high_label.hide()
+        self._plot.addItem(self._visible_high_label, ignoreBounds=True)
+        self._visible_low_label = pg.TextItem(
+            text="",
+            color=self._tokens.muted,
+            anchor=(0.5, 0.0),
+        )
+        self._visible_low_label.setZValue(50)
+        self._visible_low_label.hide()
+        self._plot.addItem(self._visible_low_label, ignoreBounds=True)
 
         self._plot.scene().sigMouseMoved.connect(self._on_mouse_moved)
         self._plot.getViewBox().sigResized.connect(self._on_view_resized)
@@ -604,7 +631,7 @@ class MarketChart(QWidget):
             self._position_tooltip()
 
     def _update_legend(self, index: int) -> None:
-        """在主图左上角更新当前光标的 MA5 / MA10 / MA20 数值。"""
+        """在主图左上角更新 MA5/MA10/MA20 与 ATR14 数值。"""
         if not 0 <= index < len(self._data):
             return
         parts = []
@@ -615,7 +642,42 @@ class MarketChart(QWidget):
             parts.append(
                 f'<span style="color:{color};">MA{period}: {_format_price(values[index])}</span>'
             )
+        if index < len(self._atr_values) and self._atr_values[index] is not None:
+            atr_val = self._atr_values[index]
+            assert atr_val is not None
+            parts.append(
+                f'<span style="color:{_ATR_COLOR};">ATR{_ATR_PERIOD}: {_format_price(atr_val)}</span>'
+            )
         self._legend.setText("&nbsp;&nbsp;&nbsp;".join(parts))
+
+    def _update_visible_extrema_markers(
+        self,
+        high_point: tuple[int, float] | None,
+        low_point: tuple[int, float] | None,
+        x_start: float,
+        x_end: float,
+    ) -> None:
+        """更新主图上可视区间最高点与最低点文字标牌，并在靠近左右边界时自动对齐。"""
+        self._visible_high = high_point
+        self._visible_low = low_point
+        span = max(x_end - x_start, 1.0)
+        for label, point, prefix, y_anchor in (
+            (self._visible_high_label, high_point, "高 ", 1.0),
+            (self._visible_low_label, low_point, "低 ", 0.0),
+        ):
+            if label is None:
+                continue
+            if point is None:
+                label.hide()
+                continue
+            idx, price = point
+            rel = (idx - x_start) / span
+            x_anchor = 0.0 if rel < 0.12 else (1.0 if rel > 0.88 else 0.5)
+            label.setAnchor((x_anchor, y_anchor))
+            label.setText(f"{prefix}{_format_price(price)}")
+            label.setPos(float(idx), price)
+            if not label.isVisible():
+                label.show()
 
     def _sync_right_axis(self, *_args: Any) -> None:
         """右侧价格轴与主图 y 轴保持同步。"""
@@ -652,6 +714,22 @@ class MarketChart(QWidget):
         end = min(len(self._data), int(x_end) + 2)
         if end <= start:
             return
+        # 可视区间极值按中心落在 [x_start, x_end] 内的 K 线精确计算。
+        vis_start = max(0, math.ceil(x_start))
+        vis_end = min(len(self._data) - 1, math.floor(x_end))
+        if vis_end < vis_start:
+            vis_start = start
+            vis_end = end - 1
+        high_idx = max(range(vis_start, vis_end + 1), key=lambda i: float(self._data[i][2]))
+        low_idx = min(range(vis_start, vis_end + 1), key=lambda i: float(self._data[i][3]))
+        high_val = float(self._data[high_idx][2])
+        low_val = float(self._data[low_idx][3])
+        self._update_visible_extrema_markers(
+            (high_idx, high_val),
+            (low_idx, low_val),
+            x_start,
+            x_end,
+        )
         lows = min(float(item[3]) for item in self._data[start:end])
         highs = max(float(item[2]) for item in self._data[start:end])
         padding = (highs - lows) * 0.08
@@ -721,6 +799,7 @@ class MarketChart(QWidget):
         self._candles.set_data(self._data)
         self._volume_item.set_data(self._data, self._volumes)
         self._refresh_ma()
+        self._refresh_atr()
         if reset_view or old_count == 0:
             self._apply_default_window()
         else:
@@ -770,6 +849,7 @@ class MarketChart(QWidget):
         self._candles.set_data(self._data)
         self._volume_item.set_data(self._data, self._volumes)
         self._refresh_ma()
+        self._refresh_atr()
         if self._time_axis is not None:
             self._time_axis.set_timestamps(self._timestamps)
         self._refresh_period()
@@ -794,6 +874,10 @@ class MarketChart(QWidget):
                 item.setData(points_x, points_y)
             else:
                 item.clear()
+
+    def _refresh_atr(self) -> None:
+        """重算 Wilder 平滑 ATR 序列。"""
+        self._atr_values = _atr_series(self._data, _ATR_PERIOD)
 
     def _restore_view(self, low: float, high: float, old_count: int) -> None:
         """刷新数据时保留用户视窗；贴着右端时跟随新增 K 线。"""
@@ -1019,6 +1103,13 @@ class MarketChart(QWidget):
             self._crosshair.hide()
         if self._tooltip is not None:
             self._tooltip.hide()
+        if self._visible_high_label is not None:
+            self._visible_high_label.hide()
+        if self._visible_low_label is not None:
+            self._visible_low_label.hide()
+        self._visible_high = None
+        self._visible_low = None
+        self._atr_values = []
         self._hover_index = None
         self._hover_viewport_pos = None
         self._hover_price = None
@@ -1042,6 +1133,10 @@ class MarketChart(QWidget):
         self._volume_item.set_tokens(tokens)
         for index, item in enumerate(self._ma_items):
             item.setPen(pg.mkPen(_MA_COLORS[index], width=1.2))
+        if self._visible_high_label is not None:
+            self._visible_high_label.setColor(tokens.muted)
+        if self._visible_low_label is not None:
+            self._visible_low_label.setColor(tokens.muted)
         if self._crosshair is not None:
             self._crosshair.apply_theme(tokens)
         if self._tooltip is not None:
@@ -1096,6 +1191,37 @@ def _moving_average(closes: list[float], period: int) -> list[float | None]:
     for index in range(period, len(closes)):
         window += closes[index] - closes[index - period]
         values[index] = window / period
+    return values
+
+
+def _atr_series(
+    data: list[tuple[int, Decimal, Decimal, Decimal, Decimal]],
+    period: int = _ATR_PERIOD,
+) -> list[float | None]:
+    """按 Wilder 平滑计算每根 K 线对应的 ATR 序列；不足周期时前段为 None。"""
+    values: list[float | None] = [None] * len(data)
+    if period <= 0 or len(data) < period:
+        return values
+    ranges: list[Decimal] = []
+    prev_close: Decimal | None = None
+    for _, _, high, low, close in data:
+        high_low = high - low
+        if prev_close is None:
+            ranges.append(high_low)
+        else:
+            ranges.append(
+                max(
+                    high_low,
+                    abs(high - prev_close),
+                    abs(low - prev_close),
+                )
+            )
+        prev_close = close
+    atr = sum(ranges[:period], Decimal("0")) / Decimal(period)
+    values[period - 1] = float(atr)
+    for index in range(period, len(data)):
+        atr = (atr * Decimal(period - 1) + ranges[index]) / Decimal(period)
+        values[index] = float(atr)
     return values
 
 

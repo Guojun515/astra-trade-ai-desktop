@@ -44,7 +44,9 @@ def create_main_window(context: DesktopContext | None = None) -> Any:
     from astra_trade.desktop.views.config.exchange import ExchangePage
     from astra_trade.desktop.views.config.llm import LlmPage
     from astra_trade.desktop.views.config.risk import RiskPage
+    from astra_trade.desktop.views.config.sentiment_config import SentimentConfigPage
     from astra_trade.desktop.views.config.settings import SettingsPage
+    from astra_trade.desktop.views.config.signal_config import SignalConfigPage
     from astra_trade.desktop.views.overview.dashboard import DashboardPage
     from astra_trade.desktop.views.overview.market import MarketPage
     from astra_trade.desktop.views.trading.ai_agent import AiAgentPage
@@ -114,7 +116,9 @@ def create_main_window(context: DesktopContext | None = None) -> Any:
         ("ai_logs", "模型日志与审计", AiLogsPage),
         ("exchange", "交易所配置", ExchangePage),
         ("llm", "模型配置", LlmPage),
-        ("agent_config", "Agent 配置", AgentConfigPage),
+        ("agent_config", "Agent配置", AgentConfigPage),
+        ("sentiment_config", "舆情配置", SentimentConfigPage),
+        ("signal_config", "信号配置", SignalConfigPage),
         ("risk", "风控配置", RiskPage),
         ("settings", "系统设置", SettingsPage),
     ]
@@ -548,34 +552,142 @@ def create_main_window(context: DesktopContext | None = None) -> Any:
         ui.fetch_async(fetch, apply, fail)
 
     def toggle_global_stop() -> None:
-        """全局停止/恢复新开仓（按当前账户）。"""
+        """异步全局停止/恢复新开仓（按当前账户，不阻塞 Qt 主线程）。"""
         account_id = topbar.current_account_id()
         account_args = {"account_id": account_id} if account_id > 0 else {}
-        current = ui.call("risk_config", **account_args)
-        stopped = bool(current.get("global_stop")) if isinstance(current, dict) else False
-        if not stopped and not confirm(
+        topbar.stop_button.setEnabled(False)
+
+        def fetch_cfg(client: Any) -> dict[str, Any]:
+            res = client.risk_config(**account_args)
+            return res if isinstance(res, dict) else {}
+
+        def on_cfg(current: Any) -> None:
+            stopped = bool(current.get("global_stop")) if isinstance(current, dict) else False
+            if not stopped and not confirm(
+                window,
+                "全局停止",
+                "停止所有策略的新开仓；撤单、减仓、止损和平仓仍然可用。确认？",
+                danger=True,
+            ):
+                topbar.stop_button.setEnabled(True)
+                return
+
+            def do_toggle(client: Any) -> Any:
+                return client.kill_switch(not stopped, "ui", **account_args)
+
+            def on_done(result: Any) -> None:
+                topbar.stop_button.setEnabled(True)
+                msg = "已恢复新开仓" if stopped else "已全局停止新开仓"
+                if isinstance(result, dict):
+                    _record_alert(msg)
+                    show_toast(stack, msg, tokens, level="success")
+                    refresh_status()
+                else:
+                    show_toast(stack, "操作失败", tokens, level="error")
+
+            def on_err(err_msg: str) -> None:
+                topbar.stop_button.setEnabled(True)
+                _record_alert(f"全局开关失败: {err_msg}")
+                show_toast(stack, err_msg, tokens, level="error")
+
+            ui.fetch_async(do_toggle, on_done, on_err)
+
+        def on_cfg_err(err_msg: str) -> None:
+            topbar.stop_button.setEnabled(True)
+            _record_alert(f"读取风控状态失败: {err_msg}")
+            show_toast(stack, err_msg, tokens, level="error")
+
+        ui.fetch_async(fetch_cfg, on_cfg, on_cfg_err)
+
+    _alerts: list[str] = []
+
+    def _record_alert(message: str) -> None:
+        from datetime import datetime
+
+        text = str(message or "").strip()
+        if not text:
+            return
+        stamp = datetime.now().strftime("%H:%M:%S")
+        _alerts.insert(0, f"[{stamp}] {text}")
+        del _alerts[50:]
+        topbar.set_notification_count(len(_alerts))
+
+    def emergency_close_all() -> None:
+        """紧急一键全平并撤单（异步执行，带危险二次确认）。"""
+        account_id = topbar.current_account_id()
+        if account_id <= 0:
+            show_toast(stack, "请先选择交易账户", tokens, level="warning")
+            return
+        if not confirm(
             window,
-            "全局停止",
-            "停止所有策略的新开仓；撤单、减仓、止损和平仓仍然可用。确认？",
+            "紧急一键全平与撤单",
+            "将立即撤销当前账户全部未成交委托，并市价平掉全部持仓。确认执行？",
             danger=True,
+            note="该操作不可撤销；建议极端行情下使用。",
         ):
             return
-        result = ui.call("kill_switch", not stopped, "ui", **account_args)
-        if isinstance(result, dict):
-            # 提示挂在内容区（stack）上，避免盖住顶部状态栏与账户切换。
-            show_toast(
-                stack,
-                "已恢复新开仓" if stopped else "已全局停止新开仓",
-                tokens,
-                level="success",
-            )
-            refresh_status()
-        else:
-            show_toast(stack, ui.last_error, tokens, level="error")
+        topbar.emergency_close_button.setEnabled(False)
+
+        def do_close(client: Any) -> dict[str, int]:
+            canceled = 0
+            closed = 0
+            orders = client.orders(limit=200, account_id=account_id)
+            open_states = {"pending_new", "new", "partially_filled", "cancel_pending"}
+            for item in orders:
+                if str(item.get("status") or "").lower() in open_states:
+                    oid = str(item.get("local_order_id") or "")
+                    if oid:
+                        try:
+                            client.cancel_order(oid, account_id=account_id)
+                            canceled += 1
+                        except Exception:
+                            pass
+            positions = client.positions(account_id=account_id)
+            for pos in positions:
+                sym = str(pos.get("symbol") or "")
+                side = str(pos.get("position_side") or "")
+                if sym and side in {"long", "short"}:
+                    try:
+                        client.close_position(sym, side, reason="emergency_close_all", account_id=account_id)
+                        closed += 1
+                    except Exception:
+                        pass
+            return {"canceled": canceled, "closed": closed}
+
+        def on_done(res: Any) -> None:
+            topbar.emergency_close_button.setEnabled(True)
+            canceled = int((res or {}).get("canceled", 0)) if isinstance(res, dict) else 0
+            closed = int((res or {}).get("closed", 0)) if isinstance(res, dict) else 0
+            msg = f"一键全平完成：撤单 {canceled} 笔，平仓 {closed} 笔"
+            _record_alert(msg)
+            show_toast(stack, msg, tokens, level="success")
+            refresh_status(force=True)
+            refresh_current(force=True)
+
+        def on_err(err_msg: str) -> None:
+            topbar.emergency_close_button.setEnabled(True)
+            _record_alert(f"一键全平失败: {err_msg}")
+            show_toast(stack, err_msg, tokens, level="error")
+
+        ui.fetch_async(do_close, on_done, on_err)
 
     def show_notifications() -> None:
-        """展示最近一次后台错误。"""
-        show_toast(stack, ui.last_error or "暂无新通知", tokens)
+        """展示最近告警记录弹窗。"""
+        if not _alerts:
+            if ui.last_error:
+                _record_alert(ui.last_error)
+            else:
+                show_toast(stack, "暂无新通知", tokens)
+                return
+        from astra_trade.desktop.components.common.message_dialog import MessageDialog
+
+        MessageDialog.show_text(
+            window,
+            "最近告警与通知",
+            "\n".join(_alerts),
+            subtitle=f"共 {len(_alerts)} 条记录（仅当前会话保留，完整记录请查看审计中心）",
+        )
+        topbar.set_notification_count(0)
 
     def refresh_current(force: bool = False) -> None:
         """刷新当前页面。
@@ -584,6 +696,9 @@ def create_main_window(context: DesktopContext | None = None) -> Any:
             force: 手动刷新时为 ``True``，忽略页面自身的降频策略。
         """
         page = stack.currentWidget()
+        if not force and page is pages.get("dashboard"):
+            # 仪表盘由专属 5s 定时器驱动，避免与 10s 全局定时器重叠重复请求。
+            return
         if force and hasattr(page, "force_refresh"):
             page.force_refresh()
             return
@@ -591,7 +706,7 @@ def create_main_window(context: DesktopContext | None = None) -> Any:
             page.refresh()
 
     def switch_account(account_id: int) -> None:
-        """切换全局默认账户；切换会重建 Worker 运行时。"""
+        """异步切换全局默认账户；切换会重建 Worker 运行时。"""
         nonlocal applied_account_id
         if account_id <= 0 or account_id == applied_account_id:
             return
@@ -604,32 +719,55 @@ def create_main_window(context: DesktopContext | None = None) -> Any:
         ):
             refresh_status()
             return
-        result = ui.call("switch_account", account_id)
-        if not isinstance(result, dict):
-            show_toast(stack, ui.last_error or "切换失败", tokens, level="error")
+        topbar.account_combo.setEnabled(False)
+
+        def do_switch(client: Any) -> Any:
+            return client.switch_account(account_id)
+
+        def on_switched(result: Any) -> None:
+            nonlocal applied_account_id
+            topbar.account_combo.setEnabled(True)
+            if not isinstance(result, dict):
+                show_toast(stack, "切换失败", tokens, level="error")
+                refresh_status()
+                return
+            applied_account_id = account_id
+            topbar.select_account(account_id)
+            sync_account_scope()
+            show_toast(stack, "交易账户已切换", tokens, level="success")
             refresh_status()
-            return
-        applied_account_id = account_id
-        # 先对齐下拉选中项，再广播作用域，避免同步时用旧选中覆盖新上下文。
-        topbar.select_account(account_id)
-        sync_account_scope()
-        show_toast(stack, "交易账户已切换", tokens, level="success")
-        refresh_status()
-        refresh_current(force=True)
+            refresh_current(force=True)
+
+        def on_err(err_msg: str) -> None:
+            topbar.account_combo.setEnabled(True)
+            _record_alert(f"切换账户失败: {err_msg}")
+            show_toast(stack, err_msg, tokens, level="error")
+            refresh_status()
+
+        ui.fetch_async(do_switch, on_switched, on_err)
 
     sidebar.page_selected.connect(select_page)
 
     def save_sidebar_collapsed(collapsed: bool) -> None:
-        """把导航栏收起状态写入 ui 设置，下次启动直接恢复。"""
-        ui.call("update_ui_settings", {"sidebar_collapsed": collapsed})
+        """异步保存导航栏收起状态。"""
+        ui.fetch_async(
+            lambda client: client.update_ui_settings({"sidebar_collapsed": collapsed}),
+            lambda _res: None,
+            lambda _msg: None,
+        )
 
     sidebar.collapsed_changed.connect(save_sidebar_collapsed)
 
     def save_market_side_collapsed(collapsed: bool) -> None:
-        """把行情页盘口面板收起状态写入 ui 设置，下次启动直接恢复。"""
-        ui.call("update_ui_settings", {"market_side_collapsed": collapsed})
+        """异步保存行情页盘口面板收起状态。"""
+        ui.fetch_async(
+            lambda client: client.update_ui_settings({"market_side_collapsed": collapsed}),
+            lambda _res: None,
+            lambda _msg: None,
+        )
 
     topbar.global_stop_clicked.connect(toggle_global_stop)
+    topbar.emergency_close_clicked.connect(emergency_close_all)
     topbar.notifications_clicked.connect(show_notifications)
     topbar.account_switched.connect(switch_account)
     topbar.status_clicked.connect(on_status_clicked)
@@ -674,10 +812,15 @@ def create_main_window(context: DesktopContext | None = None) -> Any:
 
     settings = get_settings()
     ws_thread = StatusWebSocketThread(settings.backend_url, ui.token)
+    ws_debounce = QTimer(window)
+    ws_debounce.setSingleShot(True)
+    ws_debounce.setInterval(400)
+    ws_debounce.timeout.connect(refresh_status)
 
     def on_ws_event(_: dict[str, object]) -> None:
-        """收到状态事件后刷新顶部状态。"""
-        refresh_status()
+        """收到状态事件后合并防抖（400ms）刷新顶部状态，避免高频并发请求。"""
+        if not ws_debounce.isActive():
+            ws_debounce.start()
 
     def on_ws_connection(connected: bool, message: str) -> None:
         """显示 WebSocket 断线状态。"""

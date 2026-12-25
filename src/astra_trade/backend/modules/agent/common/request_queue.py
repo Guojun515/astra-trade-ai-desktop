@@ -7,7 +7,11 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
+import structlog
+
 from astra_trade.common.utils.time import utc_now_ms
+
+logger = structlog.get_logger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,14 +96,54 @@ class AnalysisRequestQueue:
             for sym in request.symbols:
                 self._last_symbol_trigger_ms[sym] = ts
 
+        def _candidate_map(req: AnalysisRequest) -> dict[str, dict[str, Any]]:
+            existing = req.payload.get("candidates_by_symbol")
+            if isinstance(existing, dict):
+                return {
+                    str(k).strip().upper(): dict(v)
+                    for k, v in existing.items()
+                    if isinstance(v, dict)
+                }
+            if len(req.symbols) == 1 and req.payload.get("signal_id"):
+                sym = str(req.symbols[0]).strip().upper()
+                if sym:
+                    return {sym: {k: v for k, v in req.payload.items() if k != "candidates_by_symbol"}}
+            return {}
+
         merged = False
         if self._pending is None:
-            self._pending = request
+            cand_map = _candidate_map(request)
+            if cand_map and "candidates_by_symbol" not in request.payload:
+                self._pending = AnalysisRequest(
+                    reason=request.reason,
+                    symbols=request.symbols,
+                    priority=request.priority,
+                    payload={**request.payload, "candidates_by_symbol": cand_map},
+                    created_at_ms=request.created_at_ms,
+                )
+            else:
+                self._pending = request
         else:
             merged = True
             prev = self._pending
             merged_symbols = tuple(dict.fromkeys([*prev.symbols, *request.symbols]))
             merged_payload = {**prev.payload, **request.payload}
+            prev_cand_map = _candidate_map(prev)
+            new_cand_map = _candidate_map(request)
+            for sym, new_meta in new_cand_map.items():
+                old_meta = prev_cand_map.get(sym)
+                old_id = old_meta.get("signal_id") if old_meta else None
+                new_id = new_meta.get("signal_id")
+                if old_id and new_id and old_id != new_id:
+                    logger.warning(
+                        "agent.queue_candidate_overwritten",
+                        symbol=sym,
+                        old_signal_id=old_id,
+                        new_signal_id=new_id,
+                    )
+            cand_map = {**prev_cand_map, **new_cand_map}
+            if cand_map:
+                merged_payload["candidates_by_symbol"] = cand_map
             merged_reason = request.reason if request.priority <= prev.priority else prev.reason
             self._pending = AnalysisRequest(
                 reason=merged_reason,

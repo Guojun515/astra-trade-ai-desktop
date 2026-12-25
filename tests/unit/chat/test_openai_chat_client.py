@@ -151,3 +151,60 @@ async def test_stream_chat_non_stream_fallback_and_http_error() -> None:
         client = OpenAIChatClient("test-key", base_url="https://mock.llm", model="m1", client=http)
         with pytest.raises(LlmUnavailable):
             _ = [ev async for ev in client.stream_chat([{"role": "user", "content": "hi"}])]
+
+
+@pytest.mark.asyncio
+async def test_reasoning_effort_sent_only_when_configured_and_routed() -> None:
+    """验证 reasoning_effort 仅在配置时写入请求体，且自动任务路由器透传模型默认档位。"""
+    import json
+
+    from astra_trade.backend.modules.llm.adapters.openai_client import OpenAIClient
+    from astra_trade.backend.modules.llm.constants import resolve_reasoning_effort
+    from astra_trade.backend.modules.llm.service.router_service import LlmRouter
+
+    seen_bodies: list[dict[str, object]] = []
+
+    def capture_handler(request: httpx.Request) -> httpx.Response:
+        seen_bodies.append(json.loads(request.content.decode("utf-8")))
+        return httpx.Response(
+            200,
+            json={
+                "model": "m1",
+                "choices": [{"message": {"content": '{"ok": true}'}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 2, "completion_tokens": 2},
+            },
+        )
+
+    assert resolve_reasoning_effort("high", allowed=["low", "medium"], default="low") == "low"
+    assert resolve_reasoning_effort("medium", allowed=["low", "medium"], default="low") == "medium"
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(capture_handler)) as http:
+        client = OpenAIClient("test-key", base_url="https://mock.llm", model="m1", client=http)
+        await client.complete([{"role": "user", "content": "hi"}])
+        assert "reasoning_effort" not in seen_bodies[-1]
+
+        router = LlmRouter.single(client, reasoning_effort="high")
+        await router.complete("strategy_decision", [{"role": "user", "content": "hi"}])
+        assert seen_bodies[-1]["reasoning_effort"] == "high"
+
+        chat_client = OpenAIChatClient(
+            "test-key", base_url="https://mock.llm", model="m1", client=http
+        )
+        _ = [
+            ev
+            async for ev in chat_client.stream_chat(
+                [{"role": "user", "content": "hi"}],
+                supports_stream=False,
+                reasoning_effort="low",
+            )
+        ]
+        assert seen_bodies[-1]["reasoning_effort"] == "low"
+
+        _ = [
+            ev
+            async for ev in chat_client.stream_chat(
+                [{"role": "user", "content": "hi"}],
+                supports_stream=False,
+            )
+        ]
+        assert "reasoning_effort" not in seen_bodies[-1]

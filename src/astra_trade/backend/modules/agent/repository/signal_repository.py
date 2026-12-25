@@ -29,8 +29,30 @@ def _dec_str(value: Decimal | None) -> str | None:
     return str(clean_decimal(value))
 
 
+_REJECT_CODE_LABELS: dict[str, str] = {
+    "RISK_REJECTED": "交易风控预检拒绝（如止损宽度超限、名义上限或保证金不足）",
+    "G5_STOP_WIDTH": "止损宽度超出允许范围（扫描/风控上限 2.0×ATR）",
+    "SYMBOL_MISMATCH": "复核返回的决策币种与当前目标信号不一致",
+    "REVIEW_TIMEOUT": "超过信号有效期仍未完成复核，已自动过期",
+    "START_FAILED": "策略创建或启动失败",
+}
+
+
+def _reject_meta(reject_code: str, gate: list[Any]) -> tuple[str, str]:
+    """根据拒绝码与扫描闸门明细计算拒绝阶段与可读原因。"""
+    code = str(reject_code or "").strip()
+    if not code:
+        return "", ""
+    for chk in gate:
+        if isinstance(chk, dict) and not chk.get("passed") and str(chk.get("code") or "") == code:
+            return "scanner_gate", str(chk.get("message") or _REJECT_CODE_LABELS.get(code) or code)
+    return "post_gate", _REJECT_CODE_LABELS.get(code, "后续风控/复核环节拦截")
+
+
 def _signal_to_dict(row: MarketSignal) -> dict[str, Any]:
     """将 MarketSignal ORM 行转换为 JSON 友好字典。"""
+    gate = json.loads(row.gate_json or "[]")
+    reject_stage, reject_reason = _reject_meta(row.reject_code, gate)
     return {
         "signal_id": row.signal_id,
         "dedup_key": row.dedup_key,
@@ -50,9 +72,11 @@ def _signal_to_dict(row: MarketSignal) -> dict[str, Any]:
         "rr_t1": _dec_str(row.rr_t1),
         "status": row.status,
         "reject_code": row.reject_code,
+        "reject_stage": reject_stage,
+        "reject_reason": reject_reason,
         "reasons": json.loads(row.reasons_json or "[]"),
         "score_breakdown": json.loads(row.score_json or "{}"),
-        "gate": json.loads(row.gate_json or "[]"),
+        "gate": gate,
         "features": json.loads(row.features_json or "{}"),
         "feature_set": json.loads(row.feature_set_json or "{}"),
         "execution_id": row.execution_id,

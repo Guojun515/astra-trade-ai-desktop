@@ -111,7 +111,7 @@ class SetupConfigRow(Base):
     trigger_timeframe: Mapped[str] = mapped_column(String(16), default="1h")
     bar_close_delay_seconds: Mapped[int] = mapped_column(Integer, default=20)
     enabled_setups_json: Mapped[str] = mapped_column(
-        Text, default='["trend_pullback","breakout_retest","range_reversion"]'
+        Text, default='["trend_pullback","range_reversion"]'
     )
     min_score: Mapped[int] = mapped_column(Integer, default=60)
     min_rr: Mapped[Decimal] = mapped_column(Numeric(10, 4), default=Decimal("2.0"))

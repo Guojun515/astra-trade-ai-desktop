@@ -71,6 +71,8 @@ class StopLossMonitor:
         self._signal_status = signal_status
         self._protections: dict[str, StopProtection] = {}
         self._trailing_tightened: set[str] = set()
+        # 止损平仓失败时的指数退避重试表：protection_id -> (已失败次数, 下次重试毫秒时间戳)。
+        self._retry_state: dict[str, tuple[int, int]] = {}
         self._excursion_tracker = excursion_tracker or ExcursionTracker()
         self._excursions = self._excursion_tracker.records
 
@@ -345,9 +347,21 @@ class StopLossMonitor:
         items = await self._risk.active_protections()
         self._protections = {item.protection_id: item for item in items}
         self._sync_restored_state(items)
+        now_ms = utc_now_ms()
         triggered: list[str] = []
         for protection in list(self._protections.values()):
-            if protection.status not in {ProtectionStatus.ACTIVE, ProtectionStatus.PENDING}:
+            retry_info = self._retry_state.get(protection.protection_id)
+            retry_due = retry_info is not None and now_ms >= retry_info[1]
+            is_retryable_unknown = (
+                protection.status is ProtectionStatus.UNKNOWN
+                and ("平仓" in protection.note or retry_info is not None)
+            )
+            if (
+                protection.status not in {ProtectionStatus.ACTIVE, ProtectionStatus.PENDING}
+                and not is_retryable_unknown
+            ):
+                continue
+            if retry_info is not None and not retry_due:
                 continue
             price = await self._prices.price(protection.symbol)
             await self._update_excursion(protection, price)
@@ -369,10 +383,24 @@ class StopLossMonitor:
         return triggered
 
     async def _maybe_tighten_trailing(self, protection: StopProtection, price: Decimal) -> None:
-        """浮盈达标后自动将止损收紧至保本位并随盈利方向移动追踪。"""
+        """浮盈达标后自动将止损收紧至保本位并随盈利方向移动追踪。
+
+        启用 T1/T2 分批止盈时，在 T1 尚未触达前延迟推保本（除非浮盈已达 1.2R），
+        避免正常回踩震荡提前扫出产生保本手续费磨损。
+        """
         config = await self._risk.config_for(protection.symbol)
         if not config.trailing_stop_enabled:
             return
+        if protection.target2_price is not None and not protection.t1_triggered:
+            init_stop = protection.initial_stop_loss_price or protection.stop_loss_price
+            init_risk = abs(protection.entry_price - init_stop)
+            favorable = (
+                price - protection.entry_price
+                if protection.position_side == "long"
+                else protection.entry_price - price
+            )
+            if init_risk > 0 and favorable < init_risk * Decimal("1.2"):
+                return
         candidate = protection.trailing_stop_candidate(
             price,
             breakeven_trigger_atr=config.breakeven_trigger_atr,
@@ -522,17 +550,26 @@ class StopLossMonitor:
                 reason=reason,
             )
         except Exception as exc:
+            prev_attempts = self._retry_state.get(protection.protection_id, (0, 0))[0]
+            attempts = prev_attempts + 1
+            backoff_ms = min(60_000, 5_000 * (2 ** min(attempts - 1, 4)))
+            self._retry_state[protection.protection_id] = (attempts, utc_now_ms() + backoff_ms)
             logger.exception(
-                "risk.stop_close_failed",
+                "risk.stop_close_failed_retrying",
                 protection_id=protection.protection_id,
+                symbol=protection.symbol,
+                attempts=attempts,
+                retry_in_ms=backoff_ms,
                 error=str(exc),
             )
+            # 保持 ACTIVE 状态以确保下一轮与进程重启后持续重试，绝不永久遗弃强制止损。
             await self._risk.mark_protection(
                 protection.protection_id,
-                ProtectionStatus.UNKNOWN,
-                reason=f"{reason} 平仓失败: {exc}",
+                ProtectionStatus.ACTIVE,
+                reason=f"{reason} 平仓失败重试中(#{attempts}): {exc}",
             )
             return
+        self._retry_state.pop(protection.protection_id, None)
         await self._record_exit_event(
             protection,
             order,

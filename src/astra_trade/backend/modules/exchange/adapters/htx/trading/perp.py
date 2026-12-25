@@ -153,6 +153,7 @@ class HtxPerpAdapter:
             TP/SL，只指定对手价成交。
         """
         is_market = request.order_type is OrderType.MARKET
+        has_partial_tp = bool(request.metadata.get("target2_price"))
         try:
             result = await self._client.place_order(
                 contract_code=request.symbol,
@@ -166,8 +167,9 @@ class HtxPerpAdapter:
                 client_order_id=client_order_id,
                 reduce_only=request.reduce_only,
                 time_in_force=request.time_in_force.value,
-                tp_trigger_price=None if is_market else request.take_profit_price,
-                tp_order_price=None if is_market else request.take_profit_limit_price,
+                # 启用 T1/T2 分批止盈时不在入场单附带 100% T1 止盈，避免抢跑本地 50% 分批平仓。
+                tp_trigger_price=None if (is_market or has_partial_tp) else request.take_profit_price,
+                tp_order_price=None if (is_market or has_partial_tp) else request.take_profit_limit_price,
                 sl_trigger_price=None if is_market else request.stop_loss_price,
                 sl_order_price=None if is_market else request.stop_loss_limit_price,
             )

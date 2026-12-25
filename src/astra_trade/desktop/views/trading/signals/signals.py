@@ -71,6 +71,15 @@ def _format_scan_item(item: dict[str, Any]) -> str:
     return f"{symbol}: {regime} · 未命中入场形态"
 
 
+_REJECT_CODE_LABELS: dict[str, str] = {
+    "RISK_REJECTED": "交易风控预检拒绝（如止损宽度超限、名义上限或保证金不足）",
+    "G5_STOP_WIDTH": "止损宽度超出允许范围（扫描/风控上限 2.0×ATR）",
+    "SYMBOL_MISMATCH": "复核返回的决策币种与当前目标信号不一致",
+    "REVIEW_TIMEOUT": "超过信号有效期仍未完成复核，已自动过期",
+    "START_FAILED": "策略创建或启动失败",
+}
+
+
 class SignalDetailDialog(QDialog):
     """单条机会信号的 12 项硬闸门逐项明细与打分拆解弹窗。"""
 
@@ -93,27 +102,57 @@ class SignalDetailDialog(QDialog):
 
         status_raw = str(item.get("status") or "")
         status_text = STATUS_LABELS.get(status_raw, (status_raw or "--", "neutral"))[0]
+        reject_code = str(item.get("reject_code") or "").strip()
         lines = [
             f"信号 ID：{item.get('signal_id')}    状态：{status_text}    "
             f"市场状态：{REGIME_LABELS.get(str(item.get('regime') or ''), str(item.get('regime') or ''))}",
             f"建议入场：{item.get('suggested_entry')}    回踩区间：[{item.get('entry_low')}, {item.get('entry_high')}]",
             f"止损价：{item.get('stop_price')}    T1：{item.get('target1')}    "
             f"T2：{item.get('target2') or '--'}    扣费净RR：{item.get('rr_t1')}R",
-            f"规则评分：{item.get('score')} 分    拒绝码：{item.get('reject_code') or '无'}",
+            f"规则评分：{item.get('score')} 分    拒绝码：{reject_code or '无'}",
+            f"关联运行：{item.get('execution_id') or '--'}    "
+            f"关联决策：{item.get('decision_id') or '--'}    "
+            f"关联策略：{item.get('strategy_id') or '--'}",
             f"形态理由：{', '.join(item.get('reasons') or []) or '--'}",
             f"打分拆解：{item.get('score_breakdown') or {}}",
             "",
             "================ 硬性入场闸门逐项明细 ================",
         ]
-        for chk in item.get("gate") or item.get("gate_checks") or []:
-            if isinstance(chk, dict):
-                mark = "✅" if chk.get("passed") else "❌"
-                code = chk.get("code") or chk.get("name") or "-"
-                msg = chk.get("message") or chk.get("detail") or ""
-                actual = chk.get("actual")
-                threshold = chk.get("threshold")
-                extra = f"（实测 {actual} / 阈值 {threshold}）" if actual or threshold else ""
-                lines.append(f"{mark} {code}: {msg}{extra}")
+        gate_checks = [
+            chk for chk in (item.get("gate") or item.get("gate_checks") or []) if isinstance(chk, dict)
+        ]
+        has_failed_gate = False
+        has_reject_code_in_gate = False
+        for chk in gate_checks:
+            passed = bool(chk.get("passed"))
+            mark = "✅" if passed else "❌"
+            code = str(chk.get("code") or chk.get("name") or "-")
+            if not passed:
+                has_failed_gate = True
+            if reject_code and code == reject_code and not passed:
+                has_reject_code_in_gate = True
+            msg = chk.get("message") or chk.get("detail") or ""
+            actual = chk.get("actual")
+            threshold = chk.get("threshold")
+            extra = f"（实测 {actual} / 阈值 {threshold}）" if actual or threshold else ""
+            lines.append(f"{mark} {code}: {msg}{extra}")
+
+        if reject_code and not has_reject_code_in_gate:
+            label = str(item.get("reject_reason") or "").strip() or _REJECT_CODE_LABELS.get(
+                reject_code, "后续风控/复核环节拦截"
+            )
+            lines.extend(
+                [
+                    "",
+                    "================ 后续拦截 / 终止原因 ================",
+                    (
+                        "⚠️ 说明：扫描阶段的已启用闸门均显示通过，实际拦截发生在后续环节："
+                        if not has_failed_gate
+                        else "⚠️ 说明：除上方闸门明细外，信号还记录了以下终止原因："
+                    ),
+                    f"❌ {reject_code}: {label}",
+                ]
+            )
 
         viewer = QPlainTextEdit(self)
         viewer.setReadOnly(True)
@@ -235,7 +274,7 @@ class SignalsPage(BasePage):
         """构建机会信号记录与复盘看板。"""
         super().__init__(
             "机会信号",
-            "查看确定性结构扫描记录、入场闸门逐项明细与 24h 复盘归因统计；扫盘参数在「Agent 配置」修改。",
+            "查看确定性结构扫描记录、入场闸门逐项明细与 24h 复盘归因统计；扫盘与闸门参数在「信号配置」修改。",
             context,
             parent,
         )
@@ -258,7 +297,9 @@ class SignalsPage(BasePage):
         self.goto_config_btn = QPushButton("去配置", self)
         self.goto_config_btn.setObjectName("Ghost")
         self.goto_config_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.goto_config_btn.clicked.connect(lambda: self.navigation_requested.emit("agent_config"))
+        self.goto_config_btn.clicked.connect(
+            lambda: self.navigation_requested.emit("signal_config")
+        )
 
         self.scan_btn = QPushButton("立即扫描", self)
         self.scan_btn.setObjectName("Primary")

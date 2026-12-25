@@ -33,6 +33,7 @@ class _FakeLlmClient:
         self.prompt_tokens = prompt_tokens
         self.completion_tokens = completion_tokens
         self.calls = 0
+        self.kwargs: list[dict[str, Any]] = []
 
     async def complete(
         self,
@@ -40,8 +41,13 @@ class _FakeLlmClient:
         *,
         temperature: float = 0.2,
         max_tokens: int = 1024,
+        response_format: bool = True,
+        **extra: Any,
     ) -> ModelResponse:
         self.calls += 1
+        self.kwargs.append(
+            {"max_tokens": max_tokens, "response_format": response_format, **extra}
+        )
         return ModelResponse(
             content=self.reply_text,
             model="fake-tagger-model",
@@ -138,6 +144,67 @@ async def test_llm_tagger_batch_and_token_budget(tmp_path: Path) -> None:
         await engine.dispose()
 
 
+async def test_narrative_empty_content_retries_with_larger_budget() -> None:
+    """推理模型首轮 4096 耗尽输出预算时提高到 8192 重试，审计记录真实 Token。"""
+    from astra_trade.backend.modules.llm.errors import LlmInvalidResponse
+
+    class _RetryClient:
+        model = "deepseek-v4-flash"
+
+        def __init__(self) -> None:
+            self.max_tokens_seen: list[int] = []
+
+        async def complete(
+            self,
+            messages: list[dict[str, str]],
+            *,
+            temperature: float = 0.2,
+            max_tokens: int = 1024,
+            response_format: bool = True,
+            **extra: Any,
+        ) -> ModelResponse:
+            assert response_format is False
+            self.max_tokens_seen.append(max_tokens)
+            if len(self.max_tokens_seen) == 1:
+                raise LlmInvalidResponse(
+                    "LLM 响应缺少 content（finish_reason=length，completion_tokens=4096）",
+                    prompt_tokens=180,
+                    completion_tokens=4096,
+                    model=self.model,
+                )
+            return ModelResponse(
+                content="市场避险情绪主导，资金费率偏负。",
+                model=self.model,
+                prompt_tokens=180,
+                completion_tokens=96,
+            )
+
+    audits: list[dict[str, Any]] = []
+
+    async def _audit(payload: dict[str, Any]) -> None:
+        audits.append(payload)
+
+    client = _RetryClient()
+    gen = NarrativeGenerator(client=client, model_name=client.model, on_model_call=_audit)  # type: ignore[arg-type]
+    text, _, called = await gen.generate_if_dirty(
+        symbol="BTC-USDT",
+        top_events=[{"item_id": "n1", "importance": 4, "ai_summary": "安全事件"}],
+        derivatives={"funding_rate": "-0.0001"},
+        fng_value="15",
+    )
+
+    assert called is True
+    assert "避险情绪" in text
+    assert client.max_tokens_seen == [4096, 8192]
+    assert len(audits) == 2
+    assert audits[0]["status"] == "error"
+    assert audits[0]["prompt_tokens"] == 180
+    assert audits[0]["completion_tokens"] == 4096
+    assert audits[0]["request"]["max_tokens"] == 4096
+    assert audits[1]["status"] == "ok"
+    assert audits[1]["request"]["max_tokens"] == 8192
+
+
 async def test_narrative_dirty_flag_and_aggregator(tmp_path: Path) -> None:
     """Dirty Flag 指纹未变时不调模型；半衰期衰减严格单调递减。"""
     assert news_time_decay_weight(1.0) > news_time_decay_weight(6.0) > news_time_decay_weight(24.0)
@@ -154,6 +221,8 @@ async def test_narrative_dirty_flag_and_aggregator(tmp_path: Path) -> None:
     )
     assert called1 is True
     assert fake_client.calls == 1
+    assert fake_client.kwargs[0]["response_format"] is False
+    assert fake_client.kwargs[0]["max_tokens"] == 4096
 
     # 输入完全不变：直接复用，零模型调用。
     text2, fp2, called2 = await gen.generate_if_dirty(

@@ -89,7 +89,9 @@ class ContextBuilderMixin:
             try:
                 loaded = await signal_repo.get_signal(raw_signal_id)
                 if loaded is not None:
-                    candidate = dict(loaded)
+                    loaded_sym = str(loaded.get("symbol") or "").strip().upper()
+                    if not wanted or not loaded_sym or loaded_sym == wanted:
+                        candidate = dict(loaded)
             except Exception:
                 candidate = None
 

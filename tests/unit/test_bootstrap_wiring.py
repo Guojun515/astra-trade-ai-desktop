@@ -56,8 +56,10 @@ async def test_bootstrap_wires_in_process_dependencies(bootstrap: BackendBootstr
     )
     assert bootstrap.agent_runtime._intel_service is bootstrap.intel_runtime
     assert bootstrap.intel_runtime._detector._trigger_callback is not None
+    assert bootstrap.intel_runtime._on_model_call == bootstrap.agent_runtime.record_model_call
     assert bootstrap.agent_runtime._event_publisher is not None
-    # 交易侧策略平仓/止损后能直接回写 Agent 信号状态。
+    # 交易侧读取策略关联的 AI 决策，并在平仓/止损后直接回写 Agent 信号状态。
+    assert bootstrap.worker_runtime.decision_lookup is bootstrap.agent_runtime.repository
     assert bootstrap.worker_runtime.signal_status is bootstrap.agent_runtime.signal_repository
 
 
@@ -294,3 +296,119 @@ async def test_bootstrap_aclose_stops_relay_and_jobs(
     assert relay_stopped.is_set()
     statuses = {item["name"]: item for item in bootstrap.job_statuses()}
     assert statuses[SYSTEM_CLEANUP_JOB_NAME]["state"] == "stopped"
+
+
+async def test_intel_llm_tagger_and_narrative_persist_model_call_audit(
+    bootstrap: BackendBootstrap,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """舆情批量打标与态势简报调用大模型时，必须以 sentiment_analysis 落入 agent_model_call。"""
+    from types import SimpleNamespace
+
+    from astra_trade.backend.modules.intel.service.pipeline.llm_tagger import LlmTagger
+    from astra_trade.backend.modules.intel.service.pipeline.narrative import NarrativeGenerator
+
+    async def _noop_publish(payload: dict[str, Any]) -> None:
+        return None
+
+    monkeypatch.setattr(bootstrap.agent_runtime, "_publish_event", _noop_publish)
+
+    # 1) 构造一条待打标新闻并验证 LlmTagger 成功/失败调用均落库。
+    await bootstrap.intel_runtime.intel_repository.insert_items(
+        [
+            {
+                "item_id": "item_audit_1",
+                "content_hash": "hash_item_audit_1",
+                "source_id": "src_rss",
+                "provider": "rss",
+                "title": "BTC ETF 资金大幅净流入",
+                "raw_content": "机构持续增持比特币现货 ETF",
+                "url": "https://example.com/news/1",
+                "published_at_ms": 1_798_000_000_000,
+                "expires_at_ms": 1_900_000_000_000,
+                "sentiment": 0.20,
+                "importance": 3,
+                "event_type": "macro",
+                "symbols": ["BTC"],
+            }
+        ]
+    )
+
+    class _FakeTagClient:
+        model = "gemini-sentiment"
+
+        async def complete(self, messages: Any, **_kwargs: Any) -> Any:
+            return SimpleNamespace(
+                content='[{"item_id": "item_audit_1", "sentiment": 0.65, "importance": 4, '
+                '"event_type": "etf", "symbols": ["BTC"], "ai_summary": "ETF 资金显著净流入"}]',
+                model="gemini-sentiment",
+                prompt_tokens=120,
+                completion_tokens=45,
+            )
+
+    tagger = LlmTagger(
+        bootstrap.intel_runtime.intel_repository,
+        client=_FakeTagClient(),  # type: ignore[arg-type]
+        model_id="mdl_sent_1",
+        model_name="gemini-sentiment",
+        prompt_provider=bootstrap.prompt_provider,
+        on_model_call=bootstrap.intel_runtime._on_model_call,
+    )
+    updated = await tagger.tag_pending(min_importance=2)
+    assert updated == 1
+
+    # 2) 验证 NarrativeGenerator 成功与失败均落库。
+    class _FakeNarrativeClient:
+        model = "gemini-sentiment"
+        should_fail = False
+
+        async def complete(self, messages: Any, **_kwargs: Any) -> Any:
+            if self.should_fail:
+                raise RuntimeError("upstream timeout")
+            return SimpleNamespace(
+                content="BTC 近期 ETF 净流入强劲，资金费率温和偏正，市场情绪偏多。",
+                model="gemini-sentiment",
+                prompt_tokens=80,
+                completion_tokens=30,
+            )
+
+    nar_client = _FakeNarrativeClient()
+    narrative_gen = NarrativeGenerator(
+        client=nar_client,  # type: ignore[arg-type]
+        model_id="mdl_sent_1",
+        model_name="gemini-sentiment",
+        prompt_provider=bootstrap.prompt_provider,
+        on_model_call=bootstrap.intel_runtime._on_model_call,
+    )
+    text, fp, called = await narrative_gen.generate_if_dirty(
+        symbol="BTC-USDT",
+        top_events=[{"item_id": "item_audit_1", "importance": 4, "sentiment": "0.65", "title": "ETF"}],
+        derivatives={"funding_rate": "0.0001"},
+        fng_value="65",
+    )
+    assert called is True and fp and "ETF" in text
+
+    nar_client.should_fail = True
+    _, _, called_err = await narrative_gen.generate_if_dirty(
+        symbol="ETH-USDT",
+        top_events=[{"item_id": "item_audit_1", "importance": 4, "sentiment": "0.65", "title": "ETF"}],
+        derivatives={"funding_rate": "0.0002"},
+        fng_value="60",
+    )
+    assert called_err is False
+
+    calls = await bootstrap.agent_runtime.repository.list_model_calls(limit=10)
+    assert len(calls) == 3
+    assert {c["task"] for c in calls} == {"sentiment_analysis"}
+    by_subtask = {(c["request"]["subtask"], c["status"]): c for c in calls}
+    assert by_subtask[("tagging", "ok")]["prompt_tokens"] == 120
+    assert by_subtask[("tagging", "ok")]["completion_tokens"] == 45
+    assert by_subtask[("tagging", "ok")]["model_id"] == "mdl_sent_1"
+    assert by_subtask[("narrative", "ok")]["prompt_tokens"] == 80
+    assert by_subtask[("narrative", "ok")]["completion_tokens"] == 30
+    assert "upstream timeout" in by_subtask[("narrative", "error")]["error"]
+
+    summary = await bootstrap.agent_runtime.repository.token_summary()
+    assert summary["total"]["prompt_tokens"] == 200
+    assert summary["total"]["completion_tokens"] == 75
+    assert summary["total"]["total_tokens"] == 275

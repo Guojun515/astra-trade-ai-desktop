@@ -55,12 +55,14 @@ class IntelRuntime:
         *,
         prompt_provider: Any | None = None,
         trigger_callback: Any | None = None,
+        on_model_call: Any | None = None,
         managed_loops: bool = False,
     ) -> None:
         """初始化舆情运行时容器。"""
         self.settings = settings or get_settings()
         self._prompt_provider = prompt_provider
         self._trigger_callback = trigger_callback
+        self._on_model_call = on_model_call
         self._managed_loops = managed_loops
         main_sf = get_sessionmaker()
         secret_box = SecretBox.from_settings()
@@ -140,10 +142,14 @@ class IntelRuntime:
             await self._scheduler.stop_all()
             self._scheduler = None
         await self.source_repository.ensure_defaults()
-        await self._configure_llm()
+        await self.reload_llm()
         if not self._managed_loops:
             await self._start_sources()
         logger.info("intel.reloaded")
+
+    async def reload_llm(self) -> None:
+        """仅刷新舆情模型路由，不重启资讯源调度器或聚合循环。"""
+        await self._configure_llm()
 
     async def _configure_llm(self) -> None:
         """从主库读取 ``sentiment_analysis`` 绑定模型；未绑定时回退默认模型。"""
@@ -183,12 +189,17 @@ class IntelRuntime:
         self._llm_tagger = LlmTagger(
             self.intel_repository,
             client=client,
+            model_id=chosen.model_id,
             model_name=chosen.model_name,
             prompt_provider=self._prompt_provider,
+            on_model_call=self._on_model_call,
         )
         self._narrative_gen = NarrativeGenerator(
             client=client,
+            model_id=chosen.model_id,
+            model_name=chosen.model_name,
             prompt_provider=self._prompt_provider,
+            on_model_call=self._on_model_call,
         )
         self._aggregator = SentimentAggregator(
             self.intel_repository, self.derivative_repository, self._narrative_gen

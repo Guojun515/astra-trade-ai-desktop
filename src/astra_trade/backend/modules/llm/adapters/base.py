@@ -61,6 +61,7 @@ class LlmClient(Protocol):
         max_tokens: int = 4096,
         response_format: bool = True,
         allow_empty: bool = False,
+        reasoning_effort: str | None = None,
     ) -> ModelResponse:
         """调用模型并返回标准化响应。"""
         ...
@@ -80,6 +81,7 @@ class ChatLlmClient(Protocol):
         max_tokens: int = 4096,
         supports_tools: bool = True,
         supports_stream: bool = True,
+        reasoning_effort: str | None = None,
     ) -> AsyncIterator[ChatStreamEvent]:
         """流式调用模型，逐块产出正文/思考/工具调用/用量事件。"""
         ...

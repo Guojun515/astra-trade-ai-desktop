@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from astra_trade.backend.infra.db import BaseRepository
 from astra_trade.backend.infra.security import SecretBox, mask_secret
-from astra_trade.backend.modules.llm.constants import AI_TASK_CODES
+from astra_trade.backend.modules.llm.constants import get_ai_task_codes
 from astra_trade.backend.modules.llm.models.dto import (
     AIModelConfig,
     AIProviderConfig,
@@ -305,10 +305,10 @@ class AITaskBindingRepository(BaseRepository[AITaskBinding]):
         """绑定任务到模型；``model_id`` 为空时解除绑定。
 
         Raises:
-            ValueError: 任务不在系统固定清单中。
+            ValueError: 任务未注册、模型未启用或模型所属供应商未启用。
             KeyError: 模型不存在。
         """
-        if task not in AI_TASK_CODES:
+        if task not in get_ai_task_codes():
             raise ValueError(f"未知任务: {task}")
         async with self._session_factory() as session:
             row = await session.scalar(select(AITaskBinding).where(AITaskBinding.task == task))
@@ -320,6 +320,13 @@ class AITaskBindingRepository(BaseRepository[AITaskBinding]):
             model = await session.scalar(select(AIModel).where(AIModel.model_id == model_id))
             if model is None:
                 raise KeyError(f"模型不存在: {model_id}")
+            if not model.enabled:
+                raise ValueError(f"模型未启用，不能绑定任务: {model.model_name}")
+            provider_enabled = await session.scalar(
+                select(AIProvider.enabled).where(AIProvider.provider_id == model.provider_id)
+            )
+            if not provider_enabled:
+                raise ValueError(f"模型所属供应商未启用，不能绑定任务: {model.model_name}")
             if row is None:
                 row = AITaskBinding(task=task, model_id=model_id)
                 session.add(row)

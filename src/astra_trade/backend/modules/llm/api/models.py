@@ -10,7 +10,7 @@ from fastapi import APIRouter, Body, Depends, FastAPI, HTTPException
 from astra_trade.backend.infra.context import GatewayContext
 from astra_trade.backend.modules.llm import service as _service
 
-from .utils import reload_agent
+from .utils import reload_llm_runtimes
 
 
 def build_models_router(ctx: GatewayContext, app: FastAPI) -> APIRouter:
@@ -32,7 +32,7 @@ def build_models_router(ctx: GatewayContext, app: FastAPI) -> APIRouter:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        await reload_agent(ctx)
+        await reload_llm_runtimes(ctx)
         return payload
 
     @router.put("/api/ai/models/{model_id}", dependencies=[Depends(require_token)])
@@ -61,7 +61,7 @@ def build_models_router(ctx: GatewayContext, app: FastAPI) -> APIRouter:
             payload = await _service.set_default_ai_model(model_id)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
-        await reload_agent(ctx)
+        await reload_llm_runtimes(ctx)
         return payload
 
     @router.delete(
@@ -74,7 +74,7 @@ def build_models_router(ctx: GatewayContext, app: FastAPI) -> APIRouter:
             await _service.delete_ai_model(model_id)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
-        await reload_agent(ctx)
+        await reload_llm_runtimes(ctx)
         return {"ok": True}
 
     return router

@@ -97,12 +97,14 @@ def build_chat_router(ctx: GatewayContext, app: FastAPI) -> APIRouter:
         raw_atts = body.get("attachment_ids")
         att_ids = [str(a) for a in raw_atts] if isinstance(raw_atts, list) else None
         model_id = str(body["model_id"]) if body.get("model_id") else None
+        reasoning_effort = str(body.get("reasoning_effort") or "").strip().lower() or None
         try:
             return await runtime.start_message_run(
                 session_id,
                 content,
                 attachment_ids=att_ids,
                 model_id=model_id,
+                reasoning_effort=reasoning_effort,
             )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc

@@ -127,10 +127,12 @@ class TrendPullbackDetector:
                 and (36.0 <= min_rsi <= 56.0)
                 and float(s_frame.close[-1]) >= s_ema50
             )
-            # 日内允许 1h 多头排列下的 15m EMA20 浅回踩（不要求必须深回踩到 1h 均线）。
+            # 日内仅在趋势初段（ADX < 28）允许 15m EMA20 浅回踩，避免高 ADX 末段追高。
+            s_adx = f.get_float(f"{s_tf}.talib.adx14")
             t_low_recent = float(np.min(t_frame.low[-3:]))
             shallow_intraday_ok = (
                 is_intraday
+                and (s_adx is None or s_adx < 28.0)
                 and float(s_frame.close[-1]) > s_ema20 > s_ema50
                 and t_low_recent <= (t_ema20 + 0.35 * t_atr)
                 and t_low_recent >= (s_ema50 - 0.50 * s_atr)
@@ -182,12 +184,15 @@ class TrendPullbackDetector:
                 prev_high = float(np.max(s_frame.high[-30:]))
             if prev_high <= float(suggested) + risk_dist:
                 prev_high = float(suggested) + 2.5 * risk_dist
-            # 若前高过远（>4.5R）且前方有更近的有效阻力（必须严格高于入场价至少 1R），优先取该阻力作为 T1。
+            # 若前高过远（日内 >2.5R、波段 >4.5R）且前方有更近的有效阻力（至少 1.2R），优先取该阻力作为 T1 提高触达率。
+            max_far_r = 2.5 if is_intraday else 4.5
             valid_res = [
-                z.band_low for z in resistances if z.band_low >= float(suggested) + risk_dist
+                z.band_low for z in resistances if z.band_low >= float(suggested) + 1.2 * risk_dist
             ]
-            if prev_high > float(suggested) + 4.5 * risk_dist and valid_res:
+            if prev_high > float(suggested) + max_far_r * risk_dist and valid_res:
                 t1_raw = min(prev_high, min(valid_res))
+            elif is_intraday and prev_high > float(suggested) + 2.8 * risk_dist:
+                t1_raw = float(suggested) + 1.5 * risk_dist
             else:
                 t1_raw = prev_high
             # 日内逆大势反弹单：若 4h EMA50 在上方且空间足够，优先收敛 T1 至 4h EMA50。
@@ -238,9 +243,11 @@ class TrendPullbackDetector:
                 and (44.0 <= max_rsi <= 64.0)
                 and float(s_frame.close[-1]) <= s_ema50
             )
+            s_adx = f.get_float(f"{s_tf}.talib.adx14")
             t_high_recent = float(np.max(t_frame.high[-3:]))
             shallow_intraday_ok = (
                 is_intraday
+                and (s_adx is None or s_adx < 28.0)
                 and float(s_frame.close[-1]) < s_ema20 < s_ema50
                 and t_high_recent >= (t_ema20 - 0.35 * t_atr)
                 and t_high_recent <= (s_ema50 + 0.50 * s_atr)
@@ -287,11 +294,14 @@ class TrendPullbackDetector:
                 prev_low = float(np.min(s_frame.low[-30:]))
             if prev_low >= float(suggested) - risk_dist:
                 prev_low = max(0.000001, float(suggested) - 2.5 * risk_dist)
+            max_far_r = 2.5 if is_intraday else 4.5
             valid_sup = [
-                z.band_high for z in supports if z.band_high <= float(suggested) - risk_dist
+                z.band_high for z in supports if z.band_high <= float(suggested) - 1.2 * risk_dist
             ]
-            if prev_low < float(suggested) - 4.5 * risk_dist and valid_sup:
+            if prev_low < float(suggested) - max_far_r * risk_dist and valid_sup:
                 t1_raw = max(prev_low, max(valid_sup))
+            elif is_intraday and prev_low < float(suggested) - 2.8 * risk_dist:
+                t1_raw = max(0.000001, float(suggested) - 1.5 * risk_dist)
             else:
                 t1_raw = prev_low
             if (

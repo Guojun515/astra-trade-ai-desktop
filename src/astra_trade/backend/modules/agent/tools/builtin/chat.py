@@ -506,7 +506,7 @@ def build_chat_tools(deps: ChatToolDeps) -> ToolRegistry:
         registry.register(
             ToolDefinition(
                 "list_agent_decisions",
-                "只读查询自动 Agent 决策与运行日志（agent_decision / agent_execution），用于复盘分析。",
+                "只读查询自动 Agent 决策与运行日志（agent_decision / agent_execution，含每条决策的 execution_status 与 execution_error），用于复盘分析。",
                 list_agent_decisions,
                 enabled_for=("chat",),
                 schema={
@@ -537,7 +537,7 @@ def build_chat_tools(deps: ChatToolDeps) -> ToolRegistry:
         registry.register(
             ToolDefinition(
                 "list_signals",
-                "只读查询机会引擎信号记录（含影子信号 shadow、candidate、approved、rejected、expired、filled、closed 及评估结果 signal_outcome）。",
+                "只读查询机会引擎信号记录（含 shadow_logged、candidate、approved、gate_rejected、vetoed、expired、invalidated、pending_entry、filled、closed、reject_stage/reject_reason 及评估结果 signal_outcome）。",
                 list_signals,
                 enabled_for=("chat",),
                 schema={
@@ -546,7 +546,7 @@ def build_chat_tools(deps: ChatToolDeps) -> ToolRegistry:
                         "symbol": {"type": "string", "description": "可选，如 BTC-USDT"},
                         "status": {
                             "type": "string",
-                            "description": "可选，如 shadow / candidate / approved / rejected / expired / filled / closed",
+                            "description": "可选，真实状态枚举：shadow_logged / candidate / approved / gate_rejected / vetoed / expired / invalidated / pending_entry / filled / closed / superseded",
                         },
                         "setup_type": {"type": "string", "description": "可选，形态类型过滤"},
                         "include_outcomes": {

@@ -1398,11 +1398,13 @@ class AiAgentPage(BasePage):
             self.chat_view.update()
         try:
             selected_model = self.chat_view.selected_model_id() or None
+            selected_effort = self.chat_view.selected_reasoning_effort() or None
             res = self._chat_client.send_message(
                 self._active_chat_session_id,
                 text,
                 attachment_ids=att_ids,
                 model_id=selected_model,
+                reasoning_effort=selected_effort,
             )
             self._active_chat_run_id = str(res.get("run_id") or "")
         except Exception as exc:
@@ -2247,6 +2249,8 @@ class AiAgentPage(BasePage):
         s_row.setSpacing(8)
 
         strategy_id = str(item.get("strategy_id") or "").strip()
+        exec_status = str(item.get("execution_status") or "").strip().lower()
+        exec_error = str(item.get("execution_error") or "").strip()
         heading = f"关联策略 · {symbol}" if strategy_id else f"策略建议 · {symbol}"
         title = QLabel(heading, card)
         title.setObjectName("SectionTitle")
@@ -2264,6 +2268,13 @@ class AiAgentPage(BasePage):
         elif raw_dir:
             s_row.addWidget(StatusBadge(code_label(DIRECTION, raw_dir), "info", card))
 
+        if exec_status in {"rejected", "failed"}:
+            badge_text = "已拒绝" if exec_status == "rejected" else "执行失败"
+            badge = StatusBadge(badge_text, "warning" if exec_status == "rejected" else "danger", card)
+            if exec_error:
+                badge.setToolTip(exec_error)
+            s_row.addWidget(badge)
+
         conf_text = _format_confidence(item.get("confidence"))
         if conf_text:
             conf_lbl = QLabel(conf_text, card)
@@ -2274,14 +2285,20 @@ class AiAgentPage(BasePage):
             strat_lbl = QLabel(f"策略 {strategy_id}", card)
             strat_lbl.setObjectName("Muted")
             s_row.addWidget(strat_lbl)
+        elif exec_error:
+            err_lbl = QLabel(exec_error, card)
+            err_lbl.setObjectName("Muted")
+            err_lbl.setToolTip(exec_error)
+            s_row.addWidget(err_lbl)
 
         s_row.addStretch(1)
-        go_btn = QPushButton("查看策略 →", card)
-        go_btn.setObjectName("Primary")
-        go_btn.setProperty("compact", "true")
-        go_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        go_btn.clicked.connect(lambda: self.navigation_requested.emit("strategy"))
-        s_row.addWidget(go_btn)
+        if strategy_id:
+            go_btn = QPushButton("查看策略 →", card)
+            go_btn.setObjectName("Primary")
+            go_btn.setProperty("compact", "true")
+            go_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            go_btn.clicked.connect(lambda: self.navigation_requested.emit("strategy"))
+            s_row.addWidget(go_btn)
         return card
 
     def _trigger_analysis(self) -> None:

@@ -66,51 +66,69 @@ class ThemeTokens:
         }
         return mapping.get(status, self.muted)
 
+    @property
+    def up_soft(self) -> str:
+        """上涨语义浅底色（用于柔和胶囊徽章，配合百度股市通红绿风格）。"""
+        return "#2E1618" if self.name == "dark" else "#FFF0F0"
 
-# 深色主题：低亮度、高对比的终端风格。
+    @property
+    def down_soft(self) -> str:
+        """下跌语义浅底色（用于柔和胶囊徽章，配合百度股市通红绿风格）。"""
+        return "#0E281B" if self.name == "dark" else "#ECF9F1"
+
+    def trend_color(self, positive: bool | None, *, scheme: str = "cn") -> str:
+        """按盘口配色约定（cn 红涨绿跌 / intl 绿涨红跌）返回涨跌主色。"""
+        if positive is None:
+            return self.text
+        if scheme == "intl":
+            return self.down if positive else self.up
+        return self.up if positive else self.down
+
+
+# 深色主题：Linear 暗黑极简（低噪音碳黑底、微亮石墨面、发丝级细边框、克制靛蓝强调）。
 DARK_TOKENS = ThemeTokens(
     name="dark",
-    bg="#0A0E14",
-    surface="#11171F",
-    elevated="#161E28",
-    surface_alt="#0E141C",
-    border="#1E2936",
-    border_strong="#334155",
-    row_line="#1B2430",
-    text="#E6EDF3",
-    muted="#8B98A9",
-    accent="#3B82F6",
-    accent_hover="#60A5FA",
-    accent_soft="#17263D",
+    bg="#090A0C",
+    surface="#111215",
+    elevated="#1C1E23",
+    surface_alt="#16181C",
+    border="#1F2127",
+    border_strong="#2E313B",
+    row_line="#181A1F",
+    text="#F4F5F7",
+    muted="#8A8F98",
+    accent="#5E6AD2",
+    accent_hover="#6E7BF2",
+    accent_soft="#191C2E",
     on_accent="#FFFFFF",
-    up="#EA3943",  # 红涨
-    down="#16C784",  # 绿跌
-    warning="#F5A623",
-    warning_soft="#33270F",
-    danger="#E5484D",
-    danger_soft="#3A1D22",
+    up="#F54645",  # 红涨（参考百度股市通暗色适配）
+    down="#1AC470",  # 绿跌（参考百度股市通暗色适配）
+    warning="#F59E0B",
+    warning_soft="#292010",
+    danger="#EF4444",
+    danger_soft="#2B1518",
 )
 
-# 浅色主题：保持同样的语义，冷灰底 + 白色卡片。
+# 浅色主题：Stripe 浅色极简（极净浅冷灰画布、纯白卡片、墨蓝主字、经典靛蓝强调）。
 LIGHT_TOKENS = ThemeTokens(
     name="light",
-    bg="#F4F6FA",
+    bg="#F6F9FC",
     surface="#FFFFFF",
-    elevated="#F8FAFC",
-    surface_alt="#F6F8FC",
-    border="#E2E8F0",
+    elevated="#FFFFFF",
+    surface_alt="#F8FAFC",
+    border="#E3E8EE",
     border_strong="#CBD5E1",
     row_line="#F1F5F9",
-    text="#0F172A",
-    muted="#64748B",
-    accent="#2563EB",
-    accent_hover="#1D4ED8",
-    accent_soft="#EFF6FF",
+    text="#0A2540",
+    muted="#526071",
+    accent="#635BFF",
+    accent_hover="#5248E5",
+    accent_soft="#F1F0FF",
     on_accent="#FFFFFF",
-    up="#D92D20",  # 红涨
-    down="#12B76A",  # 绿跌
-    warning="#DC6803",
-    warning_soft="#FDF3E1",
+    up="#EC3434",  # 红涨（参考百度股市通）
+    down="#00A854",  # 绿跌（参考百度股市通）
+    warning="#B54708",
+    warning_soft="#FFFAEB",
     danger="#D92D20",
-    danger_soft="#FEECEC",
+    danger_soft="#FEF3F2",
 )

@@ -6,6 +6,9 @@ import importlib
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from astra_trade.backend.modules.market.engine.features.providers.benchmark import (
+        BenchmarkFeatureProvider as BenchmarkFeatureProvider,
+    )
     from astra_trade.backend.modules.market.engine.features.providers.crypto import (
         CryptoDerivativeProvider as CryptoDerivativeProvider,
     )
@@ -29,6 +32,7 @@ if TYPE_CHECKING:
     )
 
 _EXPORT_MODULES: dict[str, str] = {
+    "BenchmarkFeatureProvider": "astra_trade.backend.modules.market.engine.features.providers.benchmark",
     "CryptoDerivativeProvider": "astra_trade.backend.modules.market.engine.features.providers.crypto",
     "PriceZone": "astra_trade.backend.modules.market.engine.features.providers.structure",
     "RANGE_LOOKBACK_BY_TF": "astra_trade.backend.modules.market.engine.features.providers.talib_provider",
@@ -49,6 +53,7 @@ def __getattr__(name: str) -> Any:
 
 __all__ = [
     "RANGE_LOOKBACK_BY_TF",
+    "BenchmarkFeatureProvider",
     "CryptoDerivativeProvider",
     "PriceZone",
     "StructureFeatureProvider",

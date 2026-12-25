@@ -194,8 +194,25 @@ class SetupScanner:
         for tf in profile.timeframes:
             bars[tf] = await self._fetch_frame(sym, tf, now_ms=ts)
 
+        # 非 BTC 币种复用缓存拉取 BTC 基准 K 线，支撑相对强弱（RS）正交因子计算。
+        benchmark_bars: dict[str, BarFrame] = {}
+        if not sym.startswith("BTC-"):
+            for tf in profile.timeframes:
+                try:
+                    bench_frame = await self._fetch_frame("BTC-USDT", tf, now_ms=ts)
+                    if not bench_frame.is_empty:
+                        benchmark_bars[tf] = bench_frame
+                except Exception as exc:
+                    logger.debug("scanner.benchmark_kline_unavailable", timeframe=tf, error=str(exc))
+
         derivs = await self._safe_derivatives(sym)
-        bundle = DataBundle(symbol=sym, as_of_ms=ts, bars=bars, derivatives=derivs)
+        bundle = DataBundle(
+            symbol=sym,
+            as_of_ms=ts,
+            bars=bars,
+            derivatives=derivs,
+            benchmark_bars=benchmark_bars,
+        )
         features = self._registry.compute(bundle)
         regime = classify_regime(features, profile=profile)
 

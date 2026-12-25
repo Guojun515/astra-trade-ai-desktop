@@ -56,6 +56,24 @@ class AIModelConfig:
         """界面展示名称。"""
         return self.display_name or self.model_name
 
+    @property
+    def reasoning_efforts(self) -> tuple[str, ...]:
+        """模型允许切换的思考强度列表（空元组表示未配置/不传）。"""
+        from astra_trade.backend.modules.llm.constants import normalize_reasoning_efforts
+
+        return tuple(normalize_reasoning_efforts(self.extra.get("reasoning_efforts")))
+
+    @property
+    def default_reasoning_effort(self) -> str:
+        """模型默认思考强度（自动任务与对话未覆盖时使用）。"""
+        from astra_trade.backend.modules.llm.constants import (
+            normalize_reasoning_effort,
+            resolve_reasoning_effort,
+        )
+
+        dft = normalize_reasoning_effort(self.extra.get("default_reasoning_effort"))
+        return resolve_reasoning_effort(dft, allowed=self.reasoning_efforts, default=dft)
+
 
 @dataclass(frozen=True, slots=True)
 class AITaskBindingConfig:

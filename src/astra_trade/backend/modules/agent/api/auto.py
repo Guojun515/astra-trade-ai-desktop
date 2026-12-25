@@ -106,14 +106,25 @@ def build_auto_gateway_router(ctx: GatewayContext, app: FastAPI) -> APIRouter:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     @router.get("/api/agent/setup-config", dependencies=[Depends(require_token)])
-    async def get_setup_config() -> Any:
+    async def get_setup_config(
+        exchange_id: int | None = Query(default=None),
+        account_id: int | None = Query(default=None),
+    ) -> Any:
         """读取机会引擎模式、扫盘周期预设与闸门配置。"""
-        return await _service.get_setup_config(runtime())
+        return await _service.get_setup_config(
+            runtime(), exchange_id=exchange_id, account_id=account_id
+        )
 
     @router.put("/api/agent/setup-config", dependencies=[Depends(require_token)])
-    async def update_setup_config(body: dict[str, Any] = Body(...)) -> Any:
+    async def update_setup_config(
+        body: dict[str, Any] = Body(...),
+        exchange_id: int | None = Query(default=None),
+        account_id: int | None = Query(default=None),
+    ) -> Any:
         """更新机会引擎模式、扫盘周期预设与闸门配置。"""
-        return await _service.update_setup_config(runtime(), body)
+        return await _service.update_setup_config(
+            runtime(), body, exchange_id=exchange_id, account_id=account_id
+        )
 
     @router.post("/api/agent/run", dependencies=[Depends(require_token)])
     async def agent_run() -> Any:

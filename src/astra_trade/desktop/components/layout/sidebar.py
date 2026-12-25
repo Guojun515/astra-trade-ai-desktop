@@ -56,7 +56,18 @@ class Sidebar(QFrame):
         ("总览", ("dashboard", "market")),
         ("交易", ("signals", "ai_agent", "strategy", "trading")),
         ("审计", ("trade_logs", "ai_logs")),
-        ("配置", ("exchange", "llm", "agent_config", "risk", "settings")),
+        (
+            "配置",
+            (
+                "exchange",
+                "llm",
+                "agent_config",
+                "sentiment_config",
+                "signal_config",
+                "risk",
+                "settings",
+            ),
+        ),
     )
     ICONS: ClassVar[dict[str, str]] = {
         "dashboard": "dashboard",
@@ -71,6 +82,8 @@ class Sidebar(QFrame):
         "exchange": "bank",
         "llm": "spark",
         "agent_config": "bot",
+        "sentiment_config": "bell",
+        "signal_config": "sliders",
         "settings": "sliders",
     }
 

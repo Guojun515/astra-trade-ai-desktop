@@ -129,6 +129,7 @@ class ReadonlyChatGraph:
         max_tokens: int = 4096,
         supports_tools: bool = True,
         supports_stream: bool = True,
+        reasoning_effort: str = "",
         checkpointer: Any | None = None,
         emit: EventEmitter | None = None,
         cancel_event: asyncio.Event | None = None,
@@ -149,6 +150,7 @@ class ReadonlyChatGraph:
         self._max_tokens = max_tokens
         self._supports_tools = supports_tools
         self._supports_stream = supports_stream
+        self._reasoning_effort = str(reasoning_effort or "").strip().lower()
         self._emit = emit
         self._cancel = cancel_event or asyncio.Event()
         self._model_id = model_id
@@ -194,6 +196,7 @@ class ReadonlyChatGraph:
                 "max_tokens": self._max_tokens,
                 "stream": self._supports_stream,
                 "tools": [name for name in tool_names if name],
+                **({"reasoning_effort": self._reasoning_effort} if self._reasoning_effort else {}),
             },
             "response": response_text,
             "prompt_tokens": int(prompt_tokens or 0),
@@ -250,6 +253,9 @@ class ReadonlyChatGraph:
 
         safe_messages = _sanitize_messages_for_llm(state["messages"])
         try:
+            effort_kwargs = (
+                {"reasoning_effort": self._reasoning_effort} if self._reasoning_effort else {}
+            )
             async for event in self._client.stream_chat(
                 safe_messages,
                 tools=self._openai_tools or None,
@@ -257,6 +263,7 @@ class ReadonlyChatGraph:
                 max_tokens=self._max_tokens,
                 supports_tools=self._supports_tools,
                 supports_stream=self._supports_stream,
+                **effort_kwargs,
             ):
                 if self._cancel.is_set():
                     cancelled = True
@@ -510,6 +517,9 @@ class ReadonlyChatGraph:
         cancelled = False
 
         try:
+            effort_kwargs = (
+                {"reasoning_effort": self._reasoning_effort} if self._reasoning_effort else {}
+            )
             async for event in self._client.stream_chat(
                 summary_messages,
                 tools=None,
@@ -517,6 +527,7 @@ class ReadonlyChatGraph:
                 max_tokens=self._max_tokens,
                 supports_tools=False,
                 supports_stream=self._supports_stream,
+                **effort_kwargs,
             ):
                 if self._cancel.is_set():
                     cancelled = True
