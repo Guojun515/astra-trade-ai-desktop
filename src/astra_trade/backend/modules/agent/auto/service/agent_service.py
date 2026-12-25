@@ -65,6 +65,8 @@ class AgentService(ContextBuilderMixin, DecisionExecutorMixin, ReverseProbeMixin
         self._reverse_usage = _ModelUsage()
         # 扫描池轮询游标：每轮只扫描一个非必查币种，重启后从头开始。
         self._scan_cursor = 0
+        # 持仓例行巡检节流缓存：symbol -> (上次巡检价格, 上次巡检参考 ATR)。
+        self._last_patrol_state: dict[str, tuple[Decimal, Decimal]] = {}
 
     def _scope_fields(self) -> dict[str, Any]:
         """把账户归属展开为仓储插入参数。"""
@@ -164,7 +166,11 @@ class AgentService(ContextBuilderMixin, DecisionExecutorMixin, ReverseProbeMixin
                         status="skipped",
                     )
                 results = []
+                skipped_reasons: list[str] = []
                 for target_symbol in mandatory:
+                    if reason == "scheduled" and await self._should_throttle_patrol(target_symbol):
+                        skipped_reasons.append(target_symbol)
+                        continue
                     sub_trigger = dict(trigger or {})
                     sub_trigger.setdefault("cycle_mode", "monitor")
                     results.append(
@@ -175,6 +181,19 @@ class AgentService(ContextBuilderMixin, DecisionExecutorMixin, ReverseProbeMixin
                             trigger=sub_trigger,
                             allow_open=False,
                         )
+                    )
+                if not results:
+                    return AgentRunResult(
+                        execution_id="",
+                        decision=AgentDecision(
+                            action=AgentAction.HOLD,
+                            reason=(
+                                f"持仓例行巡检节流跳过（价格波动未达 0.3×ATR）："
+                                f"{', '.join(skipped_reasons)}"
+                            ),
+                        ),
+                        executed=False,
+                        status="skipped",
                     )
                 return self._aggregate_results(results)
 
@@ -225,6 +244,31 @@ class AgentService(ContextBuilderMixin, DecisionExecutorMixin, ReverseProbeMixin
                 )
             )
         return self._aggregate_results(results)
+
+    async def _should_throttle_patrol(self, symbol: str) -> bool:
+        """持仓例行巡检前置过滤：若现价较上次巡检变动 < 0.3×ATR 则跳过 LLM 调用。"""
+        sym = symbol.strip().upper()
+        try:
+            ticker = await self._backend.get_market_data(sym)
+        except Exception:
+            return False
+        if not isinstance(ticker, Mapping):
+            return False
+        price = _decimal_or_none(ticker.get("last_price"))
+        if price is None or price <= 0:
+            return False
+        raw_atr = ticker.get("atr14") or ticker.get("atr")
+        atr = _decimal_or_none(raw_atr)
+        # 无 ATR 时按价格的 0.5% 作为兜底波动参考，避免死循环跳过或完全失灵。
+        ref_atr = atr if (atr is not None and atr > 0) else price * Decimal("0.005")
+        prev = self._last_patrol_state.get(sym)
+        if prev is not None:
+            prev_price, prev_atr = prev
+            threshold = (prev_atr if prev_atr > 0 else ref_atr) * Decimal("0.3")
+            if threshold > 0 and abs(price - prev_price) < threshold:
+                return True
+        self._last_patrol_state[sym] = (price, ref_atr)
+        return False
 
     async def _setup_engine_mode(self) -> str:
         """读取当前账户的机会引擎模式；未挂载信号仓储时回退 off 兼容旧流程。"""

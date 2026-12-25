@@ -469,9 +469,26 @@ class AgentRuntime:
         self.bar_scheduler = None
         self._account_scope = {}
 
-    def submit_trigger(self, request: AnalysisRequest) -> TriggerSubmitResult:
-        """向统一分析队列投递外部触发请求（如舆情异动）。"""
-        return self.request_queue.submit(request, enforce_limits=True)
+    def submit_trigger(
+        self,
+        request: AnalysisRequest,
+        *,
+        enforce_limits: bool | None = None,
+    ) -> TriggerSubmitResult:
+        """向统一分析队列投递分析请求；确定性候选信号免受外部事件冷却与日配额限制。"""
+        effective_limits = (
+            request.reason != "setup_candidate" if enforce_limits is None else enforce_limits
+        )
+        res = self.request_queue.submit(request, enforce_limits=effective_limits)
+        if not res.accepted:
+            logger.warning(
+                "agent.trigger_rejected",
+                reason=request.reason,
+                symbols=list(request.symbols),
+                reject_reason=res.reject_reason,
+                signal_id=request.payload.get("signal_id"),
+            )
+        return res
 
     async def submit_external_trigger(self, body: dict[str, Any]) -> dict[str, Any]:
         """接收外部事件触发请求（如舆情异动）并投递到统一分析队列。"""

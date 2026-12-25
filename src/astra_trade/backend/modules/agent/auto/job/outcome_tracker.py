@@ -14,7 +14,7 @@ from typing import Any
 import structlog
 
 from astra_trade.backend.modules.agent.repository import SignalRepository
-from astra_trade.backend.modules.market.service import BarFrame
+from astra_trade.backend.modules.market.service import BarFrame, timeframe_ms
 from astra_trade.common.utils.time import utc_now_ms
 
 logger = structlog.get_logger(__name__)
@@ -62,8 +62,9 @@ def evaluate_signal_outcome(
             "computed_at_ms": utc_now_ms(),
         }
 
-    # 筛选落在 [created_ms, end_ms) 内的已收盘 K 线。
-    mask = (frame.open_time_ms >= created_ms) & (frame.open_time_ms < end_ms)
+    # 筛选与 [created_ms, end_ms) 有交集的已收盘 K 线（修复非整点信号漏算当根 K 线剩余行情）。
+    step_ms = timeframe_ms(frame.timeframe) or 3_600_000
+    mask = ((frame.open_time_ms + step_ms) > created_ms) & (frame.open_time_ms < end_ms)
     idxs = [int(i) for i in range(len(frame)) if bool(mask[i])]
 
     # 1. 寻找有效期内首次限价触达入场。
@@ -256,26 +257,42 @@ class OutcomeTracker:
         """检查所有到期且未回填的信号，拉取 1h 闭合 K 线并回填 ``simulated_r`` / ``realized_r``。"""
         ts = now_ms if now_ms is not None else utc_now_ms()
         updated = 0
-        frame_cache: dict[str, BarFrame] = {}
+        frame_cache: dict[tuple[str, str], BarFrame] = {}
 
         for horizon in self._horizons:
             h_ms = HORIZON_MS.get(horizon)
             if h_ms is None:
                 continue
+            # 4h/24h 优先使用 15m 细粒度 K 线以减少同根悲观误判，72h+ 用 1h 覆盖更长窗口。
+            preferred_tf = "15m" if h_ms <= 86_400_000 else "1h"
+            bar_limit = 320 if preferred_tf == "15m" else 220
             pending = await self._repo.list_signals_needing_outcome(
                 horizon=horizon, created_before_ms=ts - h_ms, limit=200
             )
             for sig in pending:
                 sym = str(sig["symbol"]).upper()
-                frame = frame_cache.get(sym)
+                cache_key = (sym, preferred_tf)
+                frame = frame_cache.get(cache_key)
                 if frame is None:
                     try:
-                        raw = await self._fetcher.get_kline(sym, "1h", 200)
-                        frame = BarFrame.from_klines(raw, symbol=sym, timeframe="1h", now_ms=ts)
+                        raw = await self._fetcher.get_kline(sym, preferred_tf, bar_limit)
+                        frame = BarFrame.from_klines(
+                            raw, symbol=sym, timeframe=preferred_tf, now_ms=ts
+                        )
+                        if frame.is_empty and preferred_tf != "1h":
+                            raw_fb = await self._fetcher.get_kline(sym, "1h", 220)
+                            frame = BarFrame.from_klines(
+                                raw_fb, symbol=sym, timeframe="1h", now_ms=ts
+                            )
                     except Exception as exc:
-                        logger.warning("scanner.outcome_kline_failed", symbol=sym, error=str(exc))
+                        logger.warning(
+                            "scanner.outcome_kline_failed",
+                            symbol=sym,
+                            timeframe=preferred_tf,
+                            error=str(exc),
+                        )
                         continue
-                    frame_cache[sym] = frame
+                    frame_cache[cache_key] = frame
                 outcome = evaluate_signal_outcome(
                     sig, frame, horizon=horizon, fee_rate=self._fee_rate
                 )

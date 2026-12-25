@@ -178,10 +178,41 @@ _SHORT_TO_DB_TF: dict[str, tuple[str, ...]] = {
 }
 
 
+def _load_derivative_series(
+    conn: sqlite3.Connection, symbol: str
+) -> dict[str, tuple[NDArray[np.int64], NDArray[np.float64]]]:
+    """从 SQLite ``market_derivative_metric`` 读取真实历史衍生品序列供零泄露对齐。"""
+    rows = conn.execute(
+        "SELECT metric, ts_ms, value_text FROM market_derivative_metric "
+        "WHERE symbol = ? ORDER BY ts_ms ASC",
+        (symbol.strip().upper(),),
+    ).fetchall()
+    buckets: dict[str, tuple[list[int], list[float]]] = {}
+    for metric, ts_ms, val_text in rows:
+        try:
+            val = float(val_text)
+            ts = int(ts_ms)
+        except (TypeError, ValueError):
+            continue
+        if not np.isfinite(val):
+            continue
+        m_key = str(metric).strip().lower()
+        ts_list, val_list = buckets.setdefault(m_key, ([], []))
+        ts_list.append(ts)
+        val_list.append(val)
+    return {
+        k: (np.asarray(ts_l, dtype=np.int64), np.asarray(val_l, dtype=np.float64))
+        for k, (ts_l, val_l) in buckets.items()
+        if ts_l
+    }
+
+
 def _build_bundle_from_sqlite(db_path: Path, symbol: str, profile: ScanProfile) -> DataBundle:
-    """从本地 SQLite ``market_kline`` 加载多周期已收盘 K 线。"""
+    """从本地 SQLite ``market_kline`` / ``market_derivative_metric`` 加载多周期已收盘数据。"""
     bars: dict[str, BarFrame] = {}
+    bench_bars: dict[str, BarFrame] = {}
     as_of_ms = 0
+    sym = symbol.strip().upper()
     conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     try:
         for tf in profile.timeframes:
@@ -192,7 +223,7 @@ def _build_bundle_from_sqlite(db_path: Path, symbol: str, profile: ScanProfile) 
                 f"SELECT open_time_ms, open, high, low, close, volume, closed FROM market_kline "
                 f"WHERE exchange = 'htx' AND symbol = ? AND timeframe IN ({ph}) AND closed = 1 "
                 f"ORDER BY open_time_ms ASC",
-                (symbol.strip().upper(), *tfs),
+                (sym, *tfs),
             ).fetchall()
             items = [
                 {
@@ -206,21 +237,90 @@ def _build_bundle_from_sqlite(db_path: Path, symbol: str, profile: ScanProfile) 
                 }
                 for r in rows
             ]
-            frame = BarFrame.from_klines(items, symbol=symbol, timeframe=tf)
+            frame = BarFrame.from_klines(items, symbol=sym, timeframe=tf)
             bars[tf] = frame
             as_of_ms = max(as_of_ms, frame.last_open_time_ms)
+            if not sym.startswith("BTC-"):
+                b_rows = conn.execute(
+                    f"SELECT open_time_ms, open, high, low, close, volume, closed FROM market_kline "
+                    f"WHERE exchange = 'htx' AND symbol = 'BTC-USDT' AND timeframe IN ({ph}) AND closed = 1 "
+                    f"ORDER BY open_time_ms ASC",
+                    (*tfs,),
+                ).fetchall()
+                b_items = [
+                    {
+                        "open_time_ms": int(r[0]),
+                        "open": str(r[1]),
+                        "high": str(r[2]),
+                        "low": str(r[3]),
+                        "close": str(r[4]),
+                        "volume": str(r[5]),
+                        "closed": bool(r[6]),
+                    }
+                    for r in b_rows
+                ]
+                bench_frame = BarFrame.from_klines(b_items, symbol="BTC-USDT", timeframe=tf)
+                if not bench_frame.is_empty:
+                    bench_bars[short] = bench_frame
+        deriv_series = _load_derivative_series(conn, sym)
     finally:
         conn.close()
-    return DataBundle(symbol=symbol.strip().upper(), as_of_ms=as_of_ms, bars=bars)
+    return DataBundle(
+        symbol=sym,
+        as_of_ms=as_of_ms,
+        bars=bars,
+        derivative_series=deriv_series,
+        benchmark_bars=bench_bars,
+    )
+
+
+def _persist_reports(db_path: Path, reports: Sequence[dict[str, Any]]) -> int:
+    """将因子 IC 评估结果写入 SQLite ``factor_report`` 表。"""
+    import time
+
+    if not reports:
+        return 0
+    now_ms = int(time.time() * 1000)
+    conn = sqlite3.connect(str(db_path))
+    try:
+        conn.executemany(
+            "INSERT INTO factor_report ("
+            "provider_namespace, provider_version, feature_key, symbol, horizon, "
+            "conditional_setup, sample_size, ic_mean, rank_ic_mean, ic_ir, "
+            "top_bottom_spread_r, evaluated_at_ms"
+            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [
+                (
+                    str(r["provider_namespace"]),
+                    str(r["provider_version"]),
+                    str(r["feature_key"]),
+                    str(r["symbol"]),
+                    str(r["horizon"]),
+                    str(r["conditional_setup"]),
+                    int(r["sample_size"]),
+                    str(r["ic_mean"]),
+                    str(r["rank_ic_mean"]),
+                    str(r["ic_ir"]),
+                    str(r["top_bottom_spread"]),
+                    now_ms,
+                )
+                for r in reports
+            ],
+        )
+        conn.commit()
+        return len(reports)
+    finally:
+        conn.close()
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """CLI 入口：评估全部注册因子并按 |RankIC| 降序输出。"""
+    """CLI 入口：评估全部注册因子并按 |RankIC| 降序输出，可选落库 ``factor_report``。"""
     parser = argparse.ArgumentParser(description="AstraTrade 开源/自研因子离线 IC 评估工具")
     parser.add_argument("--symbol", default="BTC-USDT")
     parser.add_argument("--profile", default="swing", choices=["intraday", "swing", "position"])
     parser.add_argument("--db", default="data/astra_trade.db")
     parser.add_argument("--top", type=int, default=20)
+    parser.add_argument("--write-db", action="store_true", help="将评估结果写入 factor_report 表")
     args = parser.parse_args(argv)
 
     profile = resolve_scan_profile(args.profile)
@@ -231,6 +331,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     bundle = _build_bundle_from_sqlite(db_path, args.symbol, profile)
     reports = evaluate_factors_on_bundle(bundle, profile, horizons=profile.horizons)
+    if args.write_db:
+        _persist_reports(db_path, reports)
     print(json.dumps(reports[: args.top], ensure_ascii=False, indent=2))
     return 0
 

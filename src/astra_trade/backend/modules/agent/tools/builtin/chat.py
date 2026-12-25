@@ -546,7 +546,7 @@ def build_chat_tools(deps: ChatToolDeps) -> ToolRegistry:
                         "symbol": {"type": "string", "description": "可选，如 BTC-USDT"},
                         "status": {
                             "type": "string",
-                            "description": "可选，如 shadow / candidate / approved / rejected / expired / filled / closed",
+                            "description": "可选，真实状态枚举：shadow_logged / candidate / approved / gate_rejected / vetoed / expired / invalidated / pending_entry / filled / closed / superseded",
                         },
                         "setup_type": {"type": "string", "description": "可选，形态类型过滤"},
                         "include_outcomes": {

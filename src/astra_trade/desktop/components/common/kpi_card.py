@@ -19,12 +19,16 @@ class KpiCard(QFrame):
         parent: QWidget | None = None,
         *,
         icon: str = "dashboard",
+        color_scheme: str = "cn",
     ) -> None:
         """创建卡片。"""
         super().__init__(parent)
         self.setObjectName("Card")
         self._tokens = tokens
         self._icon_name = icon
+        self._color_scheme = color_scheme if color_scheme in {"cn", "intl"} else "cn"
+        self._last_positive: bool | None = None
+        self._last_change_positive: bool | None = None
         self.setMinimumHeight(124)
 
         layout = QVBoxLayout(self)
@@ -99,10 +103,33 @@ class KpiCard(QFrame):
             Qt.AlignmentFlag.AlignVCenter,
         )
 
+    def set_color_scheme(self, scheme: str) -> None:
+        """同步盘口配色约定（cn 红涨绿跌 / intl 绿涨红跌）。"""
+        self._color_scheme = scheme if scheme in {"cn", "intl"} else "cn"
+        self._sync_trends()
+
+    def _trend_key(self, positive: bool | None) -> str:
+        if positive is None:
+            return ""
+        if self._color_scheme == "intl":
+            return "down" if positive else "up"
+        return "up" if positive else "down"
+
+    def _sync_trends(self) -> None:
+        self.value_label.setProperty("trend", self._trend_key(self._last_positive))
+        self._repolish(self.value_label)
+        change_trend = (
+            self._trend_key(self._last_change_positive)
+            if self._last_change_positive is not None
+            else "flat"
+        )
+        self.change_label.setProperty("trend", change_trend)
+        self._repolish(self.change_label)
+
     def _apply_icon(self) -> None:
-        """按当前主题着色图标。"""
-        icon = make_icon(self._icon_name, self._tokens.accent, size=16)
-        self.icon_label.setPixmap(icon.pixmap(QSize(16, 16), 2.0))
+        """按当前主题着色图标（Linear/Stripe 极简中性单色图标）。"""
+        icon = make_icon(self._icon_name, self._tokens.muted, size=15)
+        self.icon_label.setPixmap(icon.pixmap(QSize(15, 15), 2.0))
 
     def apply_theme(self, tokens: ThemeTokens) -> None:
         """主题切换后刷新图标颜色。"""
@@ -124,17 +151,12 @@ class KpiCard(QFrame):
         self.unit_label.setText(unit)
         self.unit_label.setVisible(bool(unit))
         self.hint_label.setText(hint)
-        trend = "up" if positive is True else "down" if positive is False else ""
-        self.value_label.setProperty("trend", trend)
-        self._repolish(self.value_label)
+        self._last_positive = positive
+        self._last_change_positive = change_positive
 
         self.change_label.setText(change)
         self.change_label.setVisible(bool(change))
-        change_trend = (
-            "up" if change_positive is True else "down" if change_positive is False else "flat"
-        )
-        self.change_label.setProperty("trend", change_trend)
-        self._repolish(self.change_label)
+        self._sync_trends()
 
     @staticmethod
     def _repolish(widget: QLabel) -> None:

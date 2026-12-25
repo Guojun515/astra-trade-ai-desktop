@@ -86,6 +86,41 @@ def _ema_slope_series(
     return out
 
 
+def _rolling_vwap(
+    high: NDArray[np.float64],
+    low: NDArray[np.float64],
+    close: NDArray[np.float64],
+    volume: NDArray[np.float64],
+    window: int = 20,
+) -> NDArray[np.float64]:
+    """逐根无泄露计算滚动 ``window`` 根成交量加权均价（VWAP）。"""
+    n = close.shape[0]
+    out = np.full(n, np.nan, dtype=np.float64)
+    tp = (high + low + close) / 3.0
+    for i in range(n):
+        start = max(0, i - window + 1)
+        vol_sum = float(np.sum(volume[start : i + 1]))
+        if vol_sum > _EPS:
+            out[i] = float(np.sum(tp[start : i + 1] * volume[start : i + 1])) / vol_sum
+    return out
+
+
+def _rolling_percentile(arr: NDArray[np.float64], window: int = 60) -> NDArray[np.float64]:
+    """逐根无泄露计算当前值在过去 ``window`` 根有限值中的历史分位 0..1。"""
+    n = arr.shape[0]
+    out = np.full(n, np.nan, dtype=np.float64)
+    for i in range(n):
+        val = arr[i]
+        if not np.isfinite(val):
+            continue
+        start = max(0, i - window + 1)
+        seg = arr[start : i + 1]
+        finite = seg[np.isfinite(seg)]
+        if finite.shape[0] >= 5:
+            out[i] = float(np.count_nonzero(finite <= val)) / float(finite.shape[0])
+    return out
+
+
 def _compute_frame_series(frame: BarFrame) -> dict[str, NDArray[np.float64]]:
     """计算单个周期 BarFrame 的全部 TA-Lib 与派生数值序列。"""
     n = len(frame)
@@ -130,6 +165,34 @@ def _compute_frame_series(frame: BarFrame) -> dict[str, NDArray[np.float64]]:
     lookback = RANGE_LOOKBACK_BY_TF.get(frame.timeframe, 90)
     range_high, range_low, range_pos_pct = _rolling_range(h, lo, c, lookback)
     volume_ratio = _volume_ratio_series(v, window=20)
+
+    # 成本锚点 VWAP 与波动率挤压（BB-KC Squeeze）正交因子。
+    vwap20 = _rolling_vwap(h, lo, c, v, window=20)
+    vwap20_dev_atr = np.where(
+        np.isfinite(vwap20) & np.isfinite(atr14) & (atr14 > _EPS),
+        (c - vwap20) / np.where(atr14 > _EPS, atr14, 1.0),
+        np.nan,
+    )
+    bb_upper, bb_mid, bb_lower = talib.BBANDS(c, timeperiod=20, nbdevup=2.0, nbdevdn=2.0)
+    bb_upper = np.asarray(bb_upper, dtype=np.float64)
+    bb_mid = np.asarray(bb_mid, dtype=np.float64)
+    bb_lower = np.asarray(bb_lower, dtype=np.float64)
+    bb_width_pct = np.where(
+        np.isfinite(bb_upper) & np.isfinite(bb_lower) & np.isfinite(bb_mid) & (bb_mid > _EPS),
+        (bb_upper - bb_lower) / np.where(bb_mid > _EPS, bb_mid, 1.0) * 100.0,
+        np.nan,
+    )
+    kc_upper = ema20 + 1.5 * atr14
+    kc_lower = ema20 - 1.5 * atr14
+    squeeze_on = (
+        np.isfinite(bb_upper)
+        & np.isfinite(bb_lower)
+        & np.isfinite(kc_upper)
+        & np.isfinite(kc_lower)
+        & (bb_upper < kc_upper)
+        & (bb_lower > kc_lower)
+    ).astype(np.float64)
+    atr_pctl_60 = _rolling_percentile(atr_pct, window=60)
 
     span = np.maximum(h - lo, _EPS)
     close_location = (c - lo) / span
@@ -177,6 +240,11 @@ def _compute_frame_series(frame: BarFrame) -> dict[str, NDArray[np.float64]]:
         "range_low": range_low,
         "range_position_pct": range_pos_pct,
         "volume_ratio": volume_ratio,
+        "vwap20": vwap20,
+        "vwap20_dev_atr": vwap20_dev_atr,
+        "bb_width_pct": bb_width_pct,
+        "squeeze_on": squeeze_on,
+        "atr_pctl_60": atr_pctl_60,
         "close_location": close_location,
         "bullish_engulfing": bullish_engulfing,
         "bearish_engulfing": bearish_engulfing,
@@ -185,7 +253,9 @@ def _compute_frame_series(frame: BarFrame) -> dict[str, NDArray[np.float64]]:
     }
 
 
-_BOOL_FIELDS = frozenset({"bullish_engulfing", "bearish_engulfing", "pin_bar_bull", "pin_bar_bear"})
+_BOOL_FIELDS = frozenset(
+    {"bullish_engulfing", "bearish_engulfing", "pin_bar_bull", "pin_bar_bear", "squeeze_on"}
+)
 _DIGEST_FIELDS = frozenset(
     {
         "close",
@@ -193,6 +263,10 @@ _DIGEST_FIELDS = frozenset(
         "ema50",
         "ema50_slope",
         "ema20_deviation_atr",
+        "vwap20_dev_atr",
+        "bb_width_pct",
+        "squeeze_on",
+        "atr_pctl_60",
         "atr14",
         "rsi14",
         "adx14",
@@ -207,7 +281,7 @@ class TaLibFeatureProvider:
     """开源 TA-Lib 标准技术指标与 K 线形态因子插件。"""
 
     namespace: str = "talib"
-    version: str = "1.0.0"
+    version: str = "1.1.0"
 
     def specs(self, timeframes: Sequence[str]) -> list[FeatureSpec]:
         """声明本插件在各周期输出的全部因子规格。"""
@@ -231,6 +305,11 @@ class TaLibFeatureProvider:
             ("range_low", "float", 1, "自适应窗口最低价"),
             ("range_position_pct", "float", 1, "当前收盘在区间中的百分比位置"),
             ("volume_ratio", "float", 2, "量比（当根 / 前 20 根均量）"),
+            ("vwap20", "float", 1, "20 周期滚动成交量加权均价"),
+            ("vwap20_dev_atr", "float", 15, "收盘价相对 VWAP20 的 ATR 偏离"),
+            ("bb_width_pct", "float", 20, "布林带宽百分比"),
+            ("squeeze_on", "bool", 20, "布林带收口于肯特纳通道内（波动率挤压）"),
+            ("atr_pctl_60", "float", 20, "ATR 百分比 60 根滚动历史分位 0..1"),
             ("close_location", "float", 1, "收盘价在当根振幅中的位置 0..1"),
             ("bullish_engulfing", "bool", 2, "看涨吞没（含实体过滤）"),
             ("bearish_engulfing", "bool", 2, "看跌吞没（含实体过滤）"),

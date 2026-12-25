@@ -7,7 +7,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from decimal import Decimal
 from typing import Protocol
 
 from astra_trade.backend.modules.market.engine.features import (
@@ -61,7 +60,10 @@ class RuleScorer:
                 f"{t_tf}.talib.ema20",
                 f"{t_tf}.talib.ema50",
                 f"{s_tf}.structure.state",
+                f"{s_tf}.talib.adx14",
+                f"{s_tf}.talib.ema20_deviation_atr",
                 f"{g_tf}.talib.volume_ratio",
+                f"{g_tf}.talib.close_location",
                 "sym.crypto.funding_pctl_30d",
             }
         )
@@ -108,19 +110,25 @@ class RuleScorer:
         elif (is_long and s_state == "HH_HL") or (not is_long and s_state == "LH_LL"):
             breakdown["structure_alignment"] = 10
 
-        # 3. 关键价位极性转换重合加分。
+        # 3. 关键价位极性转换重合加分（实测正贡献最强项，权重由 10 提升至 15）。
         zones = supports if is_long else resistances
         s_atr = features.get_float(f"{s_tf}.talib.atr14") or 0.0
         entry_f = float(candidate.suggested_entry)
         if s_atr > 0 and any(
             z.role_flipped and abs(entry_f - z.center) <= 0.6 * s_atr for z in zones
         ):
-            breakdown["level_confluence"] = 10
+            breakdown["level_confluence"] = 15
 
-        # 4. 触发 K 线放量确认。
+        # 4. 触发 K 线放量确认与强收盘位置加分（剔除历史负相关的 rr_bonus 远端盈亏比奖励）。
         vol_ratio = features.get_float(f"{g_tf}.talib.volume_ratio")
         if vol_ratio is not None and vol_ratio >= 1.25:
             breakdown["trigger_volume"] = 5
+
+        close_loc = features.get_float(f"{g_tf}.talib.close_location")
+        if close_loc is not None and (
+            (is_long and close_loc >= 0.70) or (not is_long and close_loc <= 0.30)
+        ):
+            breakdown["trigger_close_strength"] = 5
 
         # 5. RSI 背离共振。
         div_key = "rsi_bull_div" if is_long else "rsi_bear_div"
@@ -129,9 +137,14 @@ class RuleScorer:
         ):
             breakdown["rsi_divergence"] = 10
 
-        # 6. 盈亏比冗余奖励。
-        if candidate.rr_t1 >= Decimal("2.8"):
-            breakdown["rr_bonus"] = 5
+        # 6. 趋势过热惩罚：主结构 ADX 过高且均线乖离较大时，往往处于趋势衰竭末端。
+        s_adx = features.get_float(f"{s_tf}.talib.adx14")
+        s_dev_atr = features.get_float(f"{s_tf}.talib.ema20_deviation_atr")
+        if s_adx is not None and s_adx >= 32.0:
+            if s_adx >= 38.0 or (s_dev_atr is not None and abs(s_dev_atr) >= 0.8):
+                breakdown["trend_overheat"] = -15
+            else:
+                breakdown["trend_overheat"] = -10
 
         # 7. 衍生品资金费率反向拥挤加分 / 同向微拥挤扣分。
         fr = features.get_float("sym.crypto.funding_rate")

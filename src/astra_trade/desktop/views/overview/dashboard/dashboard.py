@@ -55,6 +55,11 @@ class DashboardPage(BasePage):
         self._range = "今日"
         self._event_filter = "全部"
         self._events_all: list[dict[str, Any]] = []
+        self._color_scheme = context.depth_color if context.depth_color in {"cn", "intl"} else "cn"
+        self._positions_sig: str = ""
+        self._strategies_sig: str = ""
+        self._events_sig: str = ""
+        self._positions_all: list[dict[str, Any]] = []
 
         self.range_control = SegmentedControl(["今日", "7日", "30日"], self)
         self.range_control.changed.connect(self._on_range_changed)
@@ -68,18 +73,26 @@ class DashboardPage(BasePage):
         self.add_header_action(refresh)
 
         self.cards = {
-            "equity": KpiCard("账户权益", tokens, self, icon="bank"),
-            "available": KpiCard("可用保证金", tokens, self, icon="sliders"),
-            "unrealized": KpiCard("未实现盈亏", tokens, self, icon="chart"),
-            "today": KpiCard("今日盈亏", tokens, self, icon="swap"),
-            "total": KpiCard("累计盈亏", tokens, self, icon="dashboard"),
+            "equity": KpiCard("账户权益", tokens, self, icon="bank", color_scheme=self._color_scheme),
+            "available": KpiCard("可用保证金", tokens, self, icon="sliders", color_scheme=self._color_scheme),
+            "unrealized": KpiCard("未实现盈亏", tokens, self, icon="chart", color_scheme=self._color_scheme),
+            "today": KpiCard("今日盈亏", tokens, self, icon="swap", color_scheme=self._color_scheme),
+            "total": KpiCard("累计盈亏", tokens, self, icon="dashboard", color_scheme=self._color_scheme),
         }
         cards_layout = QHBoxLayout()
         cards_layout.setSpacing(14)
         for card in self.cards.values():
             cards_layout.addWidget(card, 1)
         self.content.addLayout(cards_layout)
+
+        # 交易员风控驾驶舱摘要条：总在险名义额 / 净值敞口比 / 手续费磨损率。
+        self.risk_strip = QLabel("在险敞口 --  ·  手续费磨损 --", self)
+        self.risk_strip.setObjectName("Muted")
+        self.risk_strip.setContentsMargins(2, 0, 2, 0)
+        self.content.addWidget(self.risk_strip)
+
         context.theme.add_listener(self._apply_theme)
+        context.add_depth_color_listener(self._on_depth_color_changed)
 
         self.positions = DataTable(
             [
@@ -187,6 +200,14 @@ class DashboardPage(BasePage):
         for card in self.cards.values():
             card.apply_theme(tokens)
 
+    def _on_depth_color_changed(self, scheme: str) -> None:
+        """响应红涨绿跌 / 绿涨红跌全局配色切换，保持仪表盘与行情/交易页语义一致。"""
+        self._color_scheme = scheme if scheme in {"cn", "intl"} else "cn"
+        for card in self.cards.values():
+            card.set_color_scheme(self._color_scheme)
+        self._positions_sig = ""
+        self._render_positions(self._positions_all)
+
     def _on_range_changed(self, value: str) -> None:
         """记录时间范围切换并重新计算盈亏。"""
         self._range = value
@@ -250,21 +271,73 @@ class DashboardPage(BasePage):
         )
 
         positions = data.get("positions") if isinstance(data.get("positions"), list) else []
-        self._render_positions(positions)
+        self._positions_all = [item for item in positions if isinstance(item, dict)]
+        self._render_positions(self._positions_all)
         strategies = data.get("strategies") if isinstance(data.get("strategies"), list) else []
         self._render_strategies(strategies)
         events = data.get("events") if isinstance(data.get("events"), list) else []
         self._events_all = [item for item in events if isinstance(item, dict)]
         self._render_events()
+        self._update_risk_strip(equity, self._positions_all, pnl)
 
         worker = data.get("worker") if isinstance(data.get("worker"), dict) else {}
         if worker.get("error"):
             self.warning.setText(f"Worker: {worker['error']}")
             self.warning.show()
 
+    def _update_risk_strip(
+        self, equity_raw: object, positions: list[dict[str, Any]], pnl: dict[str, Any]
+    ) -> None:
+        """更新总在险名义额、杠杆敞口占比与历史手续费磨损率提示。"""
+        try:
+            equity_dec = Decimal(str(equity_raw))
+        except (InvalidOperation, ValueError, TypeError):
+            equity_dec = Decimal("0")
+        notional_sum = Decimal("0")
+        for pos in positions:
+            try:
+                notional_sum += abs(Decimal(str(pos.get("notional") or 0)))
+            except (InvalidOperation, ValueError, TypeError):
+                continue
+        exp_text = f"{notional_sum:.1f} USDT"
+        if equity_dec > 0:
+            exp_text += f"（{notional_sum / equity_dec * 100:.0f}% 权益 / {notional_sum / equity_dec:.2f}x）"
+        wear = pnl.get("fee_wear_pct")
+        gross = pnl.get("gross_pnl_all")
+        fees = pnl.get("total_fees_all")
+        if wear is not None:
+            wear_text = f"{wear}%（手续费 {decimal_text(fees)} / 毛利 {decimal_text(gross)}）"
+        elif fees is not None:
+            wear_text = f"手续费 {decimal_text(fees)} USDT"
+        else:
+            wear_text = "--"
+        self.risk_strip.setText(
+            f"当前持仓名义敞口：{exp_text}  ·  持仓币数：{len(positions)}  ·  历史手续费磨损：{wear_text}"
+        )
+
     def _render_positions(self, positions: list[Any]) -> None:
-        """渲染持仓表与方向徽章。"""
+        """渲染持仓表与方向徽章（带签名比对避免无变化重建子控件）。"""
+        import json as _json
+
         items = [item for item in positions if isinstance(item, dict)]
+        sig = _json.dumps(
+            [
+                (
+                    i.get("symbol"),
+                    i.get("position_side"),
+                    i.get("volume"),
+                    i.get("notional"),
+                    i.get("mark_price"),
+                    i.get("unrealized_pnl"),
+                    self._color_scheme,
+                )
+                for i in items
+            ],
+            default=str,
+        )
+        if sig == self._positions_sig:
+            return
+        self._positions_sig = sig
         rows = [
             [
                 item.get("symbol"),
@@ -278,7 +351,9 @@ class DashboardPage(BasePage):
         ]
         self.positions.set_rows(rows)
         for index, item in enumerate(items):
-            label, tone = _direction_badge(str(item.get("position_side") or ""))
+            label, tone = _direction_badge(
+                str(item.get("position_side") or ""), scheme=self._color_scheme
+            )
             self.positions.set_cell_widget(
                 index,
                 1,
@@ -287,8 +362,27 @@ class DashboardPage(BasePage):
             )
 
     def _render_strategies(self, strategies: list[Any]) -> None:
-        """渲染策略表、状态与止损徽章。"""
+        """渲染策略表、状态与止损徽章（带签名比对跳过无变化重绘）。"""
+        import json as _json
+
         items = [item for item in strategies if isinstance(item, dict)]
+        sig = _json.dumps(
+            [
+                (
+                    i.get("name"),
+                    i.get("symbol"),
+                    i.get("mode"),
+                    i.get("status"),
+                    i.get("budget"),
+                    i.get("stop_loss_enabled"),
+                )
+                for i in items
+            ],
+            default=str,
+        )
+        if sig == self._strategies_sig:
+            return
+        self._strategies_sig = sig
         rows = [
             [
                 item.get("name"),
@@ -320,13 +414,22 @@ class DashboardPage(BasePage):
             )
 
     def _render_events(self) -> None:
-        """按当前筛选渲染事件表、类型徽章与参数入口。"""
+        """按当前筛选渲染事件表、类型徽章与参数入口（带签名比对跳过无变化重绘）。"""
+        import json as _json
+
         selected = self._event_filter
         items = [
             item
             for item in self._events_all
             if selected == "全部" or event_category(item) == selected
         ]
+        sig = _json.dumps(
+            [(selected, i.get("created_at_ms"), event_category(i), event_summary(i)) for i in items],
+            default=str,
+        )
+        if sig == self._events_sig:
+            return
+        self._events_sig = sig
         rows = [
             [
                 _event_time(item.get("created_at_ms")),
@@ -353,12 +456,12 @@ def _direction_label(side: str) -> str:
     return "做多" if side == "long" else "做空" if side == "short" else "--"
 
 
-def _direction_badge(side: str) -> tuple[str, str]:
-    """持仓方向与语义色。"""
+def _direction_badge(side: str, *, scheme: str = "cn") -> tuple[str, str]:
+    """持仓方向与语义色（跟随全局红涨绿跌 / 绿涨红跌设置）。"""
     if side == "long":
-        return "做多", "danger"
+        return "做多", ("success" if scheme == "intl" else "danger")
     if side == "short":
-        return "做空", "success"
+        return "做空", ("danger" if scheme == "intl" else "success")
     return "--", "neutral"
 
 

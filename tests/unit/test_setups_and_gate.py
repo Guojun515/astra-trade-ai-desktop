@@ -84,17 +84,23 @@ def _baseline_features(**overrides: Any) -> FeatureVector:
 
 
 def test_entry_gate_default_only_enforces_configurable_gates() -> None:
-    """默认配置仅启用核心闸门（G0/G3/G5/G6/G11），其余规则暂不拦截。"""
+    """默认配置启用核心防追与风控闸门（含 G1_POSITION），未默认启用的 G8_NEWS_COOL 暂不拦截。"""
     cand = _baseline_candidate()
-    # 故意触发 G1_POSITION 与 G8_NEWS_COOL，默认 4 项模式下仍应放行。
-    fv = _baseline_features(**{"4h.talib.range_position_pct": 92.0})
+    # 1) 仅触发 G8_NEWS_COOL（非默认启用）：默认配置仍应放行。
+    fv_ok = _baseline_features()
     ctx = GateContext(
         now_ms=1_700_000_000_000,
         recent_high_impact_news_ms=1_700_000_000_000 - 5 * 60_000,
     )
-    res = evaluate_gate(cand, fv, config=GateConfig(), ctx=ctx)
-    assert res.passed is True
-    assert {c.code for c in res.checks} == DEFAULT_ENABLED_GATES
+    res_ok = evaluate_gate(cand, fv_ok, config=GateConfig(), ctx=ctx)
+    assert res_ok.passed is True
+    assert {c.code for c in res_ok.checks} == DEFAULT_ENABLED_GATES
+
+    # 2) 触发 G1_POSITION（区间 92% 高位追多）：默认配置必须拦截。
+    fv_chase = _baseline_features(**{"4h.talib.range_position_pct": 92.0})
+    res_block = evaluate_gate(cand, fv_chase, config=GateConfig(), ctx=ctx)
+    assert res_block.passed is False
+    assert res_block.reject_code == "G1_POSITION"
 
 
 def test_entry_gate_baseline_passes_all_12_checks() -> None:

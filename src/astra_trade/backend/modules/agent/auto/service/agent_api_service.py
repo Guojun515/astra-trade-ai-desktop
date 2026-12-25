@@ -127,12 +127,19 @@ async def signal_detail(runtime: Any, signal_id: str) -> dict[str, Any]:
     return {**item, "outcomes": outcomes}
 
 
-async def get_setup_config(runtime: Any) -> dict[str, Any]:
-    """读取当前主账户的机会引擎模式、扫盘周期预设、最近扫盘摘要与下次扫盘时间。"""
-    exchange_id, account_id = await _current_scope(runtime)
+async def get_setup_config(
+    runtime: Any,
+    *,
+    exchange_id: int | None = None,
+    account_id: int | None = None,
+) -> dict[str, Any]:
+    """读取指定/当前主账户的机会引擎模式、扫盘周期预设、最近扫盘摘要与下次扫盘时间。"""
+    cur_ex, cur_acc = await _current_scope(runtime)
+    ex_id = int(exchange_id) if exchange_id is not None and exchange_id > 0 else cur_ex
+    acc_id = int(account_id) if account_id is not None and account_id > 0 else cur_acc
     cfg = await runtime.signal_repository.get_setup_config(
-        exchange_id=exchange_id,
-        account_id=account_id,
+        exchange_id=ex_id,
+        account_id=acc_id,
     )
     last_scan = getattr(runtime, "last_scan", None)
     if last_scan is not None:
@@ -143,13 +150,24 @@ async def get_setup_config(runtime: Any) -> dict[str, Any]:
     return cfg
 
 
-async def update_setup_config(runtime: Any, body: dict[str, Any] | None) -> dict[str, Any]:
-    """更新当前主账户的机会引擎模式、扫盘周期预设与闸门参数。"""
-    exchange_id, account_id = await _current_scope(runtime)
+async def update_setup_config(
+    runtime: Any,
+    body: dict[str, Any] | None,
+    *,
+    exchange_id: int | None = None,
+    account_id: int | None = None,
+) -> dict[str, Any]:
+    """更新指定/当前主账户的机会引擎模式、扫盘周期预设与闸门参数。"""
+    payload = dict(body or {})
+    cur_ex, cur_acc = await _current_scope(runtime)
+    raw_ex = exchange_id if exchange_id is not None else payload.pop("exchange_id", None)
+    raw_acc = account_id if account_id is not None else payload.pop("account_id", None)
+    ex_id = int(raw_ex) if raw_ex is not None and int(raw_ex) > 0 else cur_ex
+    acc_id = int(raw_acc) if raw_acc is not None and int(raw_acc) > 0 else cur_acc
     return await runtime.signal_repository.update_setup_config(
-        dict(body or {}),
-        exchange_id=exchange_id,
-        account_id=account_id,
+        payload,
+        exchange_id=ex_id,
+        account_id=acc_id,
     )
 
 

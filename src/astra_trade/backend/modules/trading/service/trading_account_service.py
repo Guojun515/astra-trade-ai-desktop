@@ -272,14 +272,20 @@ class TradingAccountService:
             {
                 "symbol": item.symbol,
                 "position_side": item.position_side.value,
+                "margin_mode": item.margin_mode,
                 "volume": str(item.volume),
                 "available": str(item.available),
                 "entry_price": str(item.entry_price),
                 "mark_price": str(item.mark_price),
                 "unrealized_pnl": str(item.unrealized_pnl),
+                "profit_rate": (str(item.profit_rate) if item.profit_rate is not None else None),
+                "margin_rate": (str(item.margin_rate) if item.margin_rate is not None else None),
                 "leverage": item.leverage,
                 "notional": str(item.notional),
                 "initial_margin": str(item.initial_margin),
+                "liquidation_price": (
+                    str(item.liquidation_price) if item.liquidation_price is not None else None
+                ),
             }
             for item in positions
             if symbol is None or item.symbol == symbol

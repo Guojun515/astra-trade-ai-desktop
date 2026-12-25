@@ -12,10 +12,11 @@ from astra_trade.desktop.styles.tokens import DARK_TOKENS, LIGHT_TOKENS
 
 
 def test_theme_tokens_are_red_up_green_down() -> None:
-    """验证红涨绿跌语义。"""
-    assert DARK_TOKENS.up == "#EA3943"
-    assert DARK_TOKENS.down == "#16C784"
-    assert LIGHT_TOKENS.up == "#D92D20"
+    """验证红涨绿跌语义（参考百度股市通明亮红绿，保留 Stripe/Linear 其余令牌）。"""
+    assert DARK_TOKENS.up == "#F54645"
+    assert DARK_TOKENS.down == "#1AC470"
+    assert LIGHT_TOKENS.up == "#EC3434"
+    assert LIGHT_TOKENS.down == "#00A854"
 
 
 def test_stylesheet_uses_tokens() -> None:

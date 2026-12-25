@@ -16,6 +16,7 @@ from astra_trade.backend.modules.market.engine.features.profile import (
 )
 from astra_trade.backend.modules.market.engine.features.providers import (
     RANGE_LOOKBACK_BY_TF,
+    BenchmarkFeatureProvider,
     CryptoDerivativeProvider,
     PriceZone,
     StructureFeatureProvider,
@@ -35,12 +36,13 @@ from astra_trade.backend.modules.market.engine.features.vector import (
 
 
 def build_default_feature_registry(*, load_optional: bool = True) -> FeatureRegistry:
-    """构建默认特征注册中心（内置 TA-Lib、结构与加密衍生品插件，可选加载扩展因子库）。"""
+    """构建默认特征注册中心（内置 TA-Lib、结构、加密衍生品与大盘基准插件，可选加载扩展因子库）。"""
     registry = FeatureRegistry(
         providers=[
             TaLibFeatureProvider(),
             StructureFeatureProvider(),
             CryptoDerivativeProvider(),
+            BenchmarkFeatureProvider(),
         ]
     )
     if load_optional:
@@ -53,6 +55,7 @@ __all__ = [
     "RANGE_LOOKBACK_BY_TF",
     "SCAN_PROFILES",
     "BarFrame",
+    "BenchmarkFeatureProvider",
     "CryptoDerivativeProvider",
     "DataBundle",
     "FeatureDType",

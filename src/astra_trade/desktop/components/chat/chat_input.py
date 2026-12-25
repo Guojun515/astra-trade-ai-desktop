@@ -524,7 +524,7 @@ class ChatInput(QFrame):
             self.model_combo.addItem("跟随默认模型", "")
             self.model_combo.setItemData(
                 0,
-                "使用系统「AI 模型配置」中的对话默认绑定模型",
+                "使用系统「模型配置」中的对话默认绑定模型",
                 Qt.ItemDataRole.ToolTipRole,
             )
             seen_ids: set[str] = {""}

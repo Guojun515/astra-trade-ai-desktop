@@ -274,7 +274,7 @@ class SignalsPage(BasePage):
         """构建机会信号记录与复盘看板。"""
         super().__init__(
             "机会信号",
-            "查看确定性结构扫描记录、入场闸门逐项明细与 24h 复盘归因统计；扫盘参数在「Agent 配置」修改。",
+            "查看确定性结构扫描记录、入场闸门逐项明细与 24h 复盘归因统计；扫盘与闸门参数在「信号配置」修改。",
             context,
             parent,
         )
@@ -297,7 +297,9 @@ class SignalsPage(BasePage):
         self.goto_config_btn = QPushButton("去配置", self)
         self.goto_config_btn.setObjectName("Ghost")
         self.goto_config_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.goto_config_btn.clicked.connect(lambda: self.navigation_requested.emit("agent_config"))
+        self.goto_config_btn.clicked.connect(
+            lambda: self.navigation_requested.emit("signal_config")
+        )
 
         self.scan_btn = QPushButton("立即扫描", self)
         self.scan_btn.setObjectName("Primary")

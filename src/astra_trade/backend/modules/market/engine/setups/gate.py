@@ -23,6 +23,7 @@ from astra_trade.backend.modules.market.engine.setups.base import (
     SetupCandidate,
     compute_net_rr,
 )
+from astra_trade.common.domain.atr import MAX_STOP_ATR_MULTIPLE
 
 ALL_GATE_CODES: frozenset[str] = frozenset(
     {
@@ -42,13 +43,17 @@ ALL_GATE_CODES: frozenset[str] = frozenset(
     }
 )
 
-# 默认启用桌面端可配置的 4 项核心闸门 + G5_STOP_WIDTH（与风控硬上限 2.0×ATR 对齐，避免宽止损无效唤醒 LLM）。
+# 默认启用核心防追与风控闸门（G0/G1/G2/G3/G4/G5/G6/G9/G11），降低高位接盘与连亏报复风险。
 DEFAULT_ENABLED_GATES: frozenset[str] = frozenset(
     {
         "G0_SCORE",
+        "G1_POSITION",
+        "G2_EXTENSION",
         "G3_NET_RR",
+        "G4_FEE_RATIO",
         "G5_STOP_WIDTH",
         "G6_HEADROOM",
+        "G9_ANTI_REVENGE",
         "G11_CORR_EXP",
     }
 )
@@ -68,7 +73,7 @@ class GateConfig:
     fee_rate: Decimal = Decimal("0.0006")
     min_fee_coverage_multiple: Decimal = Decimal("10.0")
     min_stop_atr: float = 0.70
-    max_stop_atr: float = 2.00
+    max_stop_atr: float = float(MAX_STOP_ATR_MULTIPLE)
     min_headroom_r: float = 1.50
     max_funding_pctl_long: float = 0.90
     min_funding_pctl_short: float = 0.10
@@ -108,7 +113,7 @@ class GateConfig:
             fee_rate=Decimal(str(cfg.get("fee_rate") or "0.0006")),
             min_fee_coverage_multiple=Decimal(str(ov.get("min_fee_coverage_multiple", "10.0"))),
             min_stop_atr=float(ov.get("min_stop_atr", 0.70)),
-            max_stop_atr=float(ov.get("max_stop_atr", 3.00)),
+            max_stop_atr=float(ov.get("max_stop_atr", float(MAX_STOP_ATR_MULTIPLE))),
             min_headroom_r=float(ov.get("min_headroom_r", 1.50)),
             max_funding_pctl_long=float(ov.get("max_funding_pctl_long", 0.90)),
             min_funding_pctl_short=float(ov.get("min_funding_pctl_short", 0.10)),
@@ -118,7 +123,9 @@ class GateConfig:
             max_drift_atr=float(ov.get("max_drift_atr", 0.25)),
             max_same_direction=int(cfg.get("max_same_direction") or 2),
             risk_per_trade_pct=(
-                risk_per_trade_pct if risk_per_trade_pct is not None else Decimal("0.01")
+                risk_per_trade_pct
+                if risk_per_trade_pct is not None
+                else Decimal(str(ov.get("risk_per_trade_pct", "0.01")))
             ),
             enabled_gates=enabled_gates,
         )

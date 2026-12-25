@@ -24,14 +24,20 @@ def describe_http_error(status: int, body: str) -> str:
     """
     detail = _error_detail(body)
     probe = f"{detail} {body[:200]}".lower()
-    if status in (401, 403) or "401" in probe or "unauthorized" in probe:
+    if status == 429 or "rate limit" in probe or "exceeded the rate" in probe or "too many requests" in probe:
+        hint = "请求过于频繁，请稍后重试"
+    elif (
+        status in (401, 403)
+        or "unauthorized" in probe
+        or "invalid_api_key" in probe
+        or "invalid api key" in probe
+        or "http 401" in probe
+    ):
         hint = "认证失败，请检查 API Key 是否正确或已过期"
     elif status == 402 or "insufficient balance" in probe or "insufficient_quota" in probe:
         hint = "API 账户余额不足，请充值或切换其他模型"
     elif status == 404:
         hint = "接口或模型不存在，请检查 Base URL 与模型名称"
-    elif status == 429:
-        hint = "请求过于频繁，请稍后重试"
     elif status >= 500:
         hint = "服务端错误，请稍后重试"
     else:

@@ -7,7 +7,11 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
+import structlog
+
 from astra_trade.common.utils.time import utc_now_ms
+
+logger = structlog.get_logger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -124,7 +128,20 @@ class AnalysisRequestQueue:
             prev = self._pending
             merged_symbols = tuple(dict.fromkeys([*prev.symbols, *request.symbols]))
             merged_payload = {**prev.payload, **request.payload}
-            cand_map = {**_candidate_map(prev), **_candidate_map(request)}
+            prev_cand_map = _candidate_map(prev)
+            new_cand_map = _candidate_map(request)
+            for sym, new_meta in new_cand_map.items():
+                old_meta = prev_cand_map.get(sym)
+                old_id = old_meta.get("signal_id") if old_meta else None
+                new_id = new_meta.get("signal_id")
+                if old_id and new_id and old_id != new_id:
+                    logger.warning(
+                        "agent.queue_candidate_overwritten",
+                        symbol=sym,
+                        old_signal_id=old_id,
+                        new_signal_id=new_id,
+                    )
+            cand_map = {**prev_cand_map, **new_cand_map}
             if cand_map:
                 merged_payload["candidates_by_symbol"] = cand_map
             merged_reason = request.reason if request.priority <= prev.priority else prev.reason

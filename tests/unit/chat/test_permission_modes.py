@@ -251,9 +251,15 @@ async def test_setup_config_exposed_in_ask_and_auto_modes(
     setup_state: dict[str, Any] = {
         "mode": "live",
         "min_score": 70,
-        "min_net_rr": "1.5",
+        "min_rr": 1.5,
         "max_same_direction": 2,
-        "enabled_gates": ["trend", "rr"],
+        "signal_valid_bars": 4,
+        "enabled_setups": ["trend_pullback"],
+        "gate_overrides": {
+            "enabled_gates": ["G0_SCORE", "G3_NET_RR"],
+            "min_headroom_r": 1.2,
+            "risk_per_trade_pct": 0.01,
+        },
         "scan_profile": "swing",
         "trigger_timeframe": "1h",
     }
@@ -309,7 +315,7 @@ async def test_setup_config_exposed_in_ask_and_auto_modes(
     assert done["status"] == "succeeded"
     assert setup_state["min_score"] == 60
 
-    # auto 模式：直接更新 min_net_rr
+    # auto 模式：直接更新 min_net_rr（实际写入 min_rr）及嵌套在 gate_overrides 中的 enabled_gates
     auto_ts = rt._build_tool_service(
         "cs_setup_auto", permission_mode="auto", account_id=1, exchange_id=1, trade_env="demo"
     )
@@ -319,4 +325,23 @@ async def test_setup_config_exposed_in_ask_and_auto_modes(
         consumer="chat",
     )
     assert auto_res["status"] == "applied"
-    assert setup_state["min_net_rr"] == "1.8"
+    assert auto_res["old_value"] == 1.5
+    assert auto_res["new_value"] == "1.8"
+    assert setup_state["min_rr"] == "1.8"
+
+    gates_res = await auto_ts.call(
+        "update_setting",
+        {
+            "config_key": "setup.enabled_gates",
+            "new_value": ["G0_SCORE", "G3_NET_RR", "G6_HEADROOM"],
+            "reason": "启用 G6 闸门",
+        },
+        consumer="chat",
+    )
+    assert gates_res["status"] == "applied"
+    assert setup_state["gate_overrides"]["enabled_gates"] == [
+        "G0_SCORE",
+        "G3_NET_RR",
+        "G6_HEADROOM",
+    ]
+    assert setup_state["gate_overrides"]["min_headroom_r"] == 1.2

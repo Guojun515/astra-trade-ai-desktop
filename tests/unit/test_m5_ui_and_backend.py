@@ -151,24 +151,34 @@ def test_backend_tools_and_intel_degradation(backend_client: TestClient) -> None
     reason="未安装 PySide6（uv sync --extra ui）",
 )
 def test_agent_config_four_tabs_and_sentiment_tab() -> None:
-    """AgentConfigPage 拥有 4 个页签，第 4 页签挂载免费舆情数据源配置。"""
+    """AgentConfigPage 仅保留 4 个纯 AI 页签；舆情数据源独立为 SentimentConfigPage。"""
     from PySide6.QtWidgets import QApplication
 
+    from astra_trade.desktop.components.layout.sidebar import Sidebar
     from astra_trade.desktop.stores.context import DesktopContext
     from astra_trade.desktop.views.config.agent_config.agent_config import AgentConfigPage
+    from astra_trade.desktop.views.config.sentiment_config import SentimentConfigPage
 
     app = QApplication.instance() or QApplication([])
     context = DesktopContext()
-    page = AgentConfigPage(context)
+    agent_page = AgentConfigPage(context)
+    agent_page.show()
+    app.processEvents()
+    assert agent_page.stack.count() == 4
+    agent_page.select_tab("工具与 MCP")
+    app.processEvents()
+    assert agent_page.stack.currentIndex() == 3
+    agent_page.close()
+
+    config_group = dict(Sidebar.GROUPS)["配置"]
+    assert "sentiment_config" in config_group
+    assert config_group.index("agent_config") < config_group.index("sentiment_config") < config_group.index("signal_config")
+
+    page = SentimentConfigPage(context)
+    assert page.account_scoped is False
     page.show()
     app.processEvents()
-
-    assert page.stack.count() == 4
-    page.select_tab("舆情与数据源")
-    app.processEvents()
-    assert page.stack.currentIndex() == 3
-
-    page.sentiment_tab._apply_sources(
+    page.apply_data(
         [
             {
                 "source_id": "rss",
