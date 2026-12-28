@@ -156,3 +156,51 @@ def test_parse_ui_settings_parses_kline_session_mode() -> None:
         == "rolling_24h"
     )
     assert parse_ui_settings({"kline_session_mode": "invalid"})["kline_session_mode"] == "utc_8"
+
+
+async def test_account_service_prepends_native_1d_when_limit_exceeds_hourly_cap() -> None:
+    """utc_0 模式下请求超过 1h 单次上限覆盖的日线根数时，应向前拼接更早原生 1d K 线。"""
+    utc0_day = (1_700_000_000_000 // DAY_MS) * DAY_MS
+    # 构造 48 小时（2 天）的重采样输入 + 120 天原生 1d 历史。
+    hourly = _make_1h_bars(utc0_day + 118 * DAY_MS, 48)
+    native_1d = [
+        {
+            "open_time_ms": utc0_day + i * DAY_MS,
+            "open": "100",
+            "high": "105",
+            "low": "95",
+            "close": "102",
+            "volume": "10",
+            "closed": True,
+        }
+        for i in range(120)
+    ]
+    calls: list[tuple[str, str, int]] = []
+
+    class _FakeMarket:
+        async def klines(self, symbol: str, timeframe: str, limit: int) -> list[dict[str, Any]]:
+            calls.append((symbol, timeframe, limit))
+            if timeframe == "1h":
+                return hourly
+            if timeframe == "1d":
+                return native_1d
+            return []
+
+    backend = TradingAccountService(
+        market=_FakeMarket(),  # type: ignore[arg-type]
+        trading=None,  # type: ignore[arg-type]
+        strategies=None,  # type: ignore[arg-type]
+        strategy_repository=None,  # type: ignore[arg-type]
+        trading_repository=None,  # type: ignore[arg-type]
+        risk=None,  # type: ignore[arg-type]
+        kline_session_provider=lambda: "utc_0",
+    )
+    daily = await backend.get_kline("BTC-USDT", "1d", 120)
+    assert ("BTC-USDT", "1h", 2000) in calls
+    assert ("BTC-USDT", "1d", 120) in calls
+    assert len(daily) == 120
+    assert daily[0]["open_time_ms"] == utc0_day
+    assert daily[-1]["open_time_ms"] == utc0_day + 119 * DAY_MS
+    # 严格升序且无重复时间戳
+    ts_list = [int(item["open_time_ms"]) for item in daily]
+    assert ts_list == sorted(set(ts_list))

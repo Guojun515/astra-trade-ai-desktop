@@ -83,7 +83,7 @@ def main(argv: list[str] | None = None) -> int:
         0 表示启动成功，非 0 表示失败。
     """
     args = build_parser().parse_args(argv)
-    configure_logging()
+    configure_logging(log_name="launcher")
     log = structlog.get_logger(__name__)
 
     # Launcher 自己会先弹 Loading 窗口：同样要在 QApplication 创建前设置

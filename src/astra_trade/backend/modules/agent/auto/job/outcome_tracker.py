@@ -33,7 +33,7 @@ def evaluate_signal_outcome(
     frame: BarFrame,
     *,
     horizon: str,
-    fee_rate: Decimal = Decimal("0.0006"),
+    fee_rate: Decimal = Decimal("0.0004"),
 ) -> dict[str, Any]:
     """基于已收盘 1h K 线序列按悲观口径计算单条信号在指定窗口内的 MFE/MAE 与模拟净 R。"""
     created_ms = int(signal.get("created_at_ms") or 0)
@@ -215,7 +215,7 @@ class OutcomeTracker:
         kline_fetcher: Any,
         *,
         horizons: Sequence[str] = ("4h", "24h", "72h"),
-        fee_rate: Decimal = Decimal("0.0006"),
+        fee_rate: Decimal = Decimal("0.0004"),
     ) -> None:
         """绑定信号仓储与 K 线/成交读取器。"""
         self._repo = repository

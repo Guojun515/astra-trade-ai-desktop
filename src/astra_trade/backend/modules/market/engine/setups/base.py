@@ -48,7 +48,7 @@ def compute_net_rr(
     stop: Decimal,
     target: Decimal,
     direction: Direction,
-    fee_rate: Decimal = Decimal("0.0006"),
+    fee_rate: Decimal = Decimal("0.0004"),
 ) -> Decimal:
     """计算扣除双边手续费与滑点预估后的净盈亏比。
 
@@ -81,7 +81,7 @@ class SetupContext:
     features: FeatureVector
     regime: MarketRegime
     profile: ScanProfile = DEFAULT_SCAN_PROFILE
-    fee_rate: Decimal = Decimal("0.0006")
+    fee_rate: Decimal = Decimal("0.0004")
     now_ms: int = 0
     price_tick: Decimal | None = None
     digest_whitelist: tuple[str, ...] | None = None

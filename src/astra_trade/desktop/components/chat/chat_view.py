@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QPoint, QPointF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QMouseEvent
 from PySide6.QtWidgets import (
+    QApplication,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -33,6 +35,24 @@ _HISTORY_PAGE_SIZE = 6
 # 对话内容最大阅读宽度（居中留白，避免宽屏下长行横跨整个窗口，接近 ChatGPT 版式）。
 _CONTENT_MAX_WIDTH = 820
 _SIDE_GUTTER = 18
+# 划选文本拖至滚动视口上下边缘时自动滚动的触发区与步长参数。
+_DRAG_SCROLL_EDGE_PX = 28
+_DRAG_SCROLL_MIN_STEP = 4
+_DRAG_SCROLL_MAX_STEP = 28
+_DRAG_SCROLL_INTERVAL_MS = 16
+
+
+def _compute_drag_scroll_step(vp_local_y: int, vp_height: int) -> int:
+    """根据光标在滚动视口内的 Y 坐标计算自动滚动步长（正数向下、负数向上）。"""
+    if vp_height <= 0:
+        return 0
+    bottom_overflow = vp_local_y - (vp_height - _DRAG_SCROLL_EDGE_PX)
+    if bottom_overflow > 0:
+        return min(_DRAG_SCROLL_MAX_STEP, max(_DRAG_SCROLL_MIN_STEP, int(bottom_overflow * 0.35)))
+    top_overflow = _DRAG_SCROLL_EDGE_PX - vp_local_y
+    if top_overflow > 0:
+        return -min(_DRAG_SCROLL_MAX_STEP, max(_DRAG_SCROLL_MIN_STEP, int(top_overflow * 0.35)))
+    return 0
 
 
 class ChatView(QWidget):
@@ -71,6 +91,15 @@ class ChatView(QWidget):
         self._stick_to_bottom = True
         self._programmatic_scroll = False
         self._tokens: ThemeTokens | None = None
+        self._drag_label: QLabel | None = None
+        self._drag_scroll: QScrollArea | None = None
+        self._drag_global_pos: QPoint | None = None
+        self._replaying_drag_move = False
+
+        # 划选文本拖近视口上下边缘时的自动滚动定时器（~60fps，仅拖动时启动）
+        self._drag_scroll_timer = QTimer(self)
+        self._drag_scroll_timer.setInterval(_DRAG_SCROLL_INTERVAL_MS)
+        self._drag_scroll_timer.timeout.connect(self._tick_drag_auto_scroll)
 
         # 流式 delta 节流定时器（约 18 fps，避免高频重排抖动）
         self._flush_timer = QTimer(self)
@@ -205,10 +234,110 @@ class ChatView(QWidget):
             self._composer_layout.setContentsMargins(side, 4, side, 16)
         self._sync_messages_host_width()
 
+    def _enclosing_scroll_area(self, widget: QWidget) -> QScrollArea:
+        """查找控件所属的最近滚动区（如思考框内滚动区或外层消息滚动区）。"""
+        cur = widget.parentWidget()
+        while cur is not None:
+            if isinstance(cur, QScrollArea):
+                return cur
+            cur = cur.parentWidget()
+        return self.scroll
+
+    def _watch_selectable_labels(self, bubble: MessageBubble) -> None:
+        """为气泡内可划选文本标签安装拖动边缘自动滚动监听。"""
+        flag = Qt.TextInteractionFlag.TextSelectableByMouse
+        for lbl in bubble.findChildren(QLabel):
+            if lbl.textInteractionFlags() & flag:
+                lbl.installEventFilter(self)
+
+    def _stop_drag_auto_scroll(self) -> None:
+        """停止划选自动滚动并清理当前拖动目标引用。"""
+        self._drag_scroll_timer.stop()
+        self._drag_label = None
+        self._drag_scroll = None
+        self._drag_global_pos = None
+
+    def _tick_drag_auto_scroll(self) -> None:
+        """拖动选择接近或超出视口上下边缘时滚动内容，并同步扩展选区。"""
+        label = self._drag_label
+        scroll = self._drag_scroll
+        global_pos = self._drag_global_pos
+        if (
+            label is None
+            or scroll is None
+            or global_pos is None
+            or not (QApplication.mouseButtons() & Qt.MouseButton.LeftButton)
+        ):
+            self._stop_drag_auto_scroll()
+            return
+        vp = scroll.viewport()
+        bar = scroll.verticalScrollBar()
+        if vp is None or bar is None:
+            self._stop_drag_auto_scroll()
+            return
+        vp_pos = vp.mapFromGlobal(global_pos)
+        step = _compute_drag_scroll_step(vp_pos.y(), vp.height())
+        if step == 0:
+            self._drag_scroll_timer.stop()
+            return
+        target = max(bar.minimum(), min(bar.maximum(), bar.value() + step))
+        if target == bar.value():
+            return
+        bar.setValue(target)
+        # 滚动后向 QLabel 合成 MouseMove，将选区顺滑延伸到新露出的文本行。
+        clamped_vp_y = max(0, min(max(0, vp.height() - 1), vp_pos.y()))
+        clamped_global = vp.mapToGlobal(QPoint(vp_pos.x(), clamped_vp_y))
+        local_pos = QPointF(label.mapFromGlobal(clamped_global))
+        move_event = QMouseEvent(
+            QEvent.Type.MouseMove,
+            local_pos,
+            QPointF(clamped_global),
+            Qt.MouseButton.NoButton,
+            Qt.MouseButton.LeftButton,
+            QApplication.keyboardModifiers(),
+        )
+        self._replaying_drag_move = True
+        try:
+            QApplication.sendEvent(label, move_event)
+        finally:
+            self._replaying_drag_move = False
+
+    def hideEvent(self, event: Any) -> None:
+        """页面隐藏时停止自动滚动，避免残留定时器。"""
+        self._stop_drag_auto_scroll()
+        super().hideEvent(event)
+
     def eventFilter(self, watched: Any, event: QEvent) -> bool:
-        """监听滚动视口尺寸变化，实时锁定消息容器宽度。"""
+        """监听视口尺寸变化及气泡文本划选拖动边缘自动滚动。"""
         if watched is self.scroll.viewport() and event.type() == QEvent.Type.Resize:
             self._sync_messages_host_width()
+            return super().eventFilter(watched, event)
+        if not self._replaying_drag_move and isinstance(watched, QLabel):
+            ev_type = event.type()
+            if ev_type == QEvent.Type.MouseButtonPress and isinstance(event, QMouseEvent):
+                if event.button() == Qt.MouseButton.LeftButton:
+                    self._drag_label = watched
+                    self._drag_scroll = self._enclosing_scroll_area(watched)
+                    self._drag_global_pos = event.globalPosition().toPoint()
+            elif ev_type == QEvent.Type.MouseMove and isinstance(event, QMouseEvent):
+                if watched is self._drag_label and (event.buttons() & Qt.MouseButton.LeftButton):
+                    self._drag_global_pos = event.globalPosition().toPoint()
+                    scroll = self._drag_scroll
+                    vp = scroll.viewport() if scroll is not None else None
+                    if vp is not None:
+                        vp_y = vp.mapFromGlobal(self._drag_global_pos).y()
+                        if _compute_drag_scroll_step(vp_y, vp.height()) != 0:
+                            if not self._drag_scroll_timer.isActive():
+                                self._drag_scroll_timer.start()
+                        elif self._drag_scroll_timer.isActive():
+                            self._drag_scroll_timer.stop()
+            elif (
+                ev_type == QEvent.Type.MouseButtonRelease
+                and isinstance(event, QMouseEvent)
+                and event.button() == Qt.MouseButton.LeftButton
+                and watched is self._drag_label
+            ):
+                self._stop_drag_auto_scroll()
         return super().eventFilter(watched, event)
 
     def load_session(self, detail: dict[str, Any]) -> None:
@@ -416,6 +545,7 @@ class ChatView(QWidget):
                 widget.set_action_status(action_id, status, detail)
 
     def _clear_messages(self) -> None:
+        self._stop_drag_auto_scroll()
         self._load_older_btn = None
         while self._messages_layout.count() > 1:
             item = self._messages_layout.takeAt(0)
@@ -462,6 +592,7 @@ class ChatView(QWidget):
         bubble.report_action_requested.connect(self.report_action_requested.emit)
         bubble.action_confirm_requested.connect(self.action_confirm_requested.emit)
         bubble.action_reject_requested.connect(self.action_reject_requested.emit)
+        self._watch_selectable_labels(bubble)
         idx = (
             insert_index if insert_index is not None else max(0, self._messages_layout.count() - 1)
         )

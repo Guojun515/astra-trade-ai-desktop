@@ -115,7 +115,7 @@ class SetupConfigRow(Base):
     )
     min_score: Mapped[int] = mapped_column(Integer, default=60)
     min_rr: Mapped[Decimal] = mapped_column(Numeric(10, 4), default=Decimal("2.0"))
-    fee_rate: Mapped[Decimal] = mapped_column(Numeric(10, 6), default=Decimal("0.0006"))
+    fee_rate: Mapped[Decimal] = mapped_column(Numeric(10, 6), default=Decimal("0.0004"))
     signal_valid_bars: Mapped[int] = mapped_column(Integer, default=3)
     max_same_direction: Mapped[int] = mapped_column(Integer, default=2)
     gate_overrides_json: Mapped[str] = mapped_column(Text, default="{}")

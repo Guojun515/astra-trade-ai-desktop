@@ -260,6 +260,26 @@ class SignalConfigPage(BasePage):
                 parent=self.scan_panel,
             )
         )
+
+        self.fee_rate_spin = QDoubleSpinBox(self.scan_panel)
+        self.fee_rate_spin.setRange(0.0, 0.5)
+        self.fee_rate_spin.setDecimals(3)
+        self.fee_rate_spin.setSingleStep(0.005)
+        self.fee_rate_spin.setValue(0.04)
+        self.fee_rate_spin.setSuffix(" %")
+        self.fee_rate_spin.setFixedHeight(36)
+        self.fee_rate_spin.setToolTip(
+            "单边综合成本估算（往返按 2× 计算）；HTX VIP0 为 Maker 0.02% / Taker 0.05%，建议设 0.040%"
+        )
+        grid.add(
+            Field(
+                "单边综合费率",
+                self.fee_rate_spin,
+                hint="用于净 RR (G3) 与手续费磨损 (G4)",
+                width=0,
+                parent=self.scan_panel,
+            )
+        )
         self.scan_panel.add_widget(grid)
 
         hint_row = QHBoxLayout()
@@ -342,6 +362,7 @@ class SignalConfigPage(BasePage):
         self.max_same_dir_spin.valueChanged.connect(self._mark_dirty)
         self.min_headroom_r_spin.valueChanged.connect(self._mark_dirty)
         self.risk_pct_spin.valueChanged.connect(self._mark_dirty)
+        self.fee_rate_spin.valueChanged.connect(self._mark_dirty)
 
     def _make_tf_combo(self) -> ComboBox:
         cb = ComboBox(self.scan_panel)
@@ -561,6 +582,13 @@ class SignalConfigPage(BasePage):
             self.min_rr_spin.setValue(float(cfg["min_rr"]))
         if cfg.get("max_same_direction") is not None:
             self.max_same_dir_spin.setValue(int(cfg["max_same_direction"]))
+        if cfg.get("fee_rate") is not None:
+            try:
+                self.fee_rate_spin.setValue(float(cfg["fee_rate"]) * 100.0)
+            except (TypeError, ValueError):
+                self.fee_rate_spin.setValue(0.04)
+        else:
+            self.fee_rate_spin.setValue(0.04)
 
         raw_ov = cfg.get("gate_overrides")
         ov = raw_ov if isinstance(raw_ov, dict) else {}
@@ -635,6 +663,7 @@ class SignalConfigPage(BasePage):
             "signal_valid_bars": int(self.valid_bars_spin.value()),
             "min_score": int(self.min_score_spin.value()),
             "min_rr": f"{self.min_rr_spin.value():.2f}",
+            "fee_rate": f"{self.fee_rate_spin.value() / 100.0:.6f}",
             "max_same_direction": int(self.max_same_dir_spin.value()),
             "enabled_setups": enabled_setups,
             "gate_overrides": merged_ov,

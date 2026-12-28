@@ -22,7 +22,7 @@ def main() -> int:
     Returns:
         0 表示正常退出；缺少 PySide6 时返回 1。
     """
-    configure_logging()
+    configure_logging(log_name="desktop")
     log = structlog.get_logger(__name__)
 
     try:
