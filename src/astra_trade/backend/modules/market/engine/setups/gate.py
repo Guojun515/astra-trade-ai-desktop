@@ -70,7 +70,7 @@ class GateConfig:
     max_trigger_rsi_long: float = 68.0
     min_trigger_rsi_short: float = 32.0
     min_rr: Decimal = Decimal("2.0")
-    fee_rate: Decimal = Decimal("0.0006")
+    fee_rate: Decimal = Decimal("0.0004")
     min_fee_coverage_multiple: Decimal = Decimal("10.0")
     min_stop_atr: float = 0.70
     max_stop_atr: float = float(MAX_STOP_ATR_MULTIPLE)
@@ -110,7 +110,7 @@ class GateConfig:
             max_trigger_rsi_long=float(ov.get("max_trigger_rsi_long", 68.0)),
             min_trigger_rsi_short=float(ov.get("min_trigger_rsi_short", 32.0)),
             min_rr=Decimal(str(cfg.get("min_rr") or "2.0")),
-            fee_rate=Decimal(str(cfg.get("fee_rate") or "0.0006")),
+            fee_rate=Decimal(str(cfg.get("fee_rate") or "0.0004")),
             min_fee_coverage_multiple=Decimal(str(ov.get("min_fee_coverage_multiple", "10.0"))),
             min_stop_atr=float(ov.get("min_stop_atr", 0.70)),
             max_stop_atr=float(ov.get("max_stop_atr", float(MAX_STOP_ATR_MULTIPLE))),

@@ -116,18 +116,56 @@ def _classify_structure(
     return "MIXED"
 
 
+def _count_center_crosses(
+    closes: NDArray[np.float64],
+    center: float,
+    *,
+    start_idx: int,
+    end_idx: int,
+) -> int:
+    """统计自 ``start_idx`` 至 ``end_idx`` 收盘价有效穿越价位中心的次数。"""
+    if start_idx >= end_idx or start_idx < 0 or end_idx >= closes.shape[0]:
+        return 0
+    crosses = 0
+    prev_sign = 0
+    for i in range(start_idx, end_idx + 1):
+        val = float(closes[i])
+        if not np.isfinite(val):
+            continue
+        diff = val - center
+        if abs(diff) <= _EPS:
+            continue
+        sign = 1 if diff > 0 else -1
+        if prev_sign != 0 and sign != prev_sign:
+            crosses += 1
+        prev_sign = sign
+    return crosses
+
+
 def _cluster_zones(
     swing_highs: Sequence[SwingPoint],
     swing_lows: Sequence[SwingPoint],
     *,
     close: float,
     atr: float | None,
+    closes: NDArray[np.float64] | None = None,
+    up_to_index: int | None = None,
+    max_age_bars: int = 96,
+    max_crosses: int = 3,
 ) -> tuple[list[PriceZone], list[PriceZone]]:
-    """将已确认摆动点按 ``0.5 × ATR`` 聚类为支撑区与阻力区。"""
+    """将近期有效的已确认摆动点按 ``0.5 × ATR`` 聚类为支撑区与阻力区。
+
+    当提供 ``closes`` 与 ``up_to_index`` 时，严格零未来函数地剔除两类失真价位带：
+    1. 超过 ``max_age_bars`` 根 K 线的陈旧摆动点；
+    2. 在 ``last_index`` 之后被收盘价反复双向穿透 >= ``max_crosses`` 次的失效横盘簇。
+    """
     if atr is None or atr <= _EPS:
         return [], []
     radius = 0.5 * atr
-    points = sorted([*swing_highs, *swing_lows], key=lambda p: p.price)
+    raw_points = [*swing_highs, *swing_lows]
+    if up_to_index is not None and max_age_bars > 0:
+        raw_points = [pt for pt in raw_points if (up_to_index - pt.index) <= max_age_bars]
+    points = sorted(raw_points, key=lambda p: p.price)
     if not points:
         return [], []
 
@@ -147,6 +185,14 @@ def _cluster_zones(
         band_low = min(prices)
         band_high = max(prices)
         last_idx = max(item.index for item in grp)
+        if (
+            closes is not None
+            and up_to_index is not None
+            and max_crosses > 0
+            and _count_center_crosses(closes, center, start_idx=last_idx, end_idx=up_to_index)
+            >= max_crosses
+        ):
+            continue
         has_high = any(item.kind == "high" for item in grp)
         has_low = any(item.kind == "low" for item in grp)
         if center < close:
@@ -268,7 +314,14 @@ def _snapshot_at(
     close_val = float(frame.close[idx])
     swing_highs, swing_lows = find_confirmed_swings(frame, rsi_arr, up_to_index=idx)
     state = _classify_structure(swing_highs, swing_lows, atr_val)
-    supports, resistances = _cluster_zones(swing_highs, swing_lows, close=close_val, atr=atr_val)
+    supports, resistances = _cluster_zones(
+        swing_highs,
+        swing_lows,
+        close=close_val,
+        atr=atr_val,
+        closes=frame.close,
+        up_to_index=idx,
+    )
     bull_fib, bear_fib = _impulse_pullback_fib(
         frame, swing_highs, swing_lows, up_to_index=idx, atr=atr_val
     )
@@ -334,7 +387,7 @@ class StructureFeatureProvider:
     """市场结构、分形摆动点、支撑阻力聚类与 RSI 背离插件。"""
 
     namespace: str = "structure"
-    version: str = "1.0.0"
+    version: str = "1.1.0"
 
     def specs(self, timeframes: Sequence[str]) -> list[FeatureSpec]:
         """声明本插件在各周期输出的结构特征规格。"""

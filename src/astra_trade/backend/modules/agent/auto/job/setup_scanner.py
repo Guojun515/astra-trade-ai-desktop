@@ -218,7 +218,7 @@ class SetupScanner:
 
         enabled_names = list(setup_cfg.get("enabled_setups") or [])
         detectors = build_default_detectors(enabled_names or None)
-        fee_rate = Decimal(str(setup_cfg.get("fee_rate") or "0.0006"))
+        fee_rate = Decimal(str(setup_cfg.get("fee_rate") or "0.0004"))
         digest_keys = tuple(self._registry.default_digest_keys(profile.timeframes))
 
         setup_ctx = SetupContext(

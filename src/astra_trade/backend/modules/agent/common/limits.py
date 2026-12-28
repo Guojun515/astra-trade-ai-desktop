@@ -374,7 +374,7 @@ def compute_risk_position_size(
     remaining_total_notional: Decimal,
     risk_per_trade_pct: Decimal | None = Decimal("0.01"),
     size_factor: Decimal = Decimal("1.0"),
-    fee_rate: Decimal = Decimal("0.0006"),
+    fee_rate: Decimal = Decimal("0.0004"),
     min_lot_risk_cap_multiple: Decimal = Decimal("1.5"),
 ) -> RiskSizingResult:
     """按单笔固定风险预算反算合约张数与保证金，并受最小张数风险上限与风控名义额度收敛。"""

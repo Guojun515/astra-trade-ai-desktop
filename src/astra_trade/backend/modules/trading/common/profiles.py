@@ -84,7 +84,7 @@ DEFAULT_TRADING_PROFILES: tuple[dict[str, Any], ...] = (
             "max_same_direction": 2,
             "enabled_setups": ["trend_pullback", "range_reversion"],
             "gate_overrides": {
-                "min_headroom_r": 1.2,
+                "min_headroom_r": 0.7,
                 "risk_per_trade_pct": 0.01,
                 "enabled_gates": list(DEFAULT_GATE_CODES),
             },

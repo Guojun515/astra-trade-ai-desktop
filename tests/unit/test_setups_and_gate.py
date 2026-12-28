@@ -13,7 +13,11 @@ from astra_trade.backend.modules.market.engine.features.bundle import (
     timeframe_ms,
 )
 from astra_trade.backend.modules.market.engine.features.profile import resolve_scan_profile
-from astra_trade.backend.modules.market.engine.features.providers.structure import PriceZone
+from astra_trade.backend.modules.market.engine.features.providers.structure import (
+    PriceZone,
+    SwingPoint,
+    _cluster_zones,
+)
 from astra_trade.backend.modules.market.engine.features.regime import MarketRegime, classify_regime
 from astra_trade.backend.modules.market.engine.features.vector import FeatureVector
 from astra_trade.backend.modules.market.engine.setups.base import (
@@ -133,7 +137,7 @@ def test_entry_gate_baseline_passes_all_12_checks() -> None:
             {
                 "suggested_entry": Decimal("100"),
                 "stop_price": Decimal("99.7"),
-                "target1": Decimal("100.9"),
+                "target1": Decimal("100.7"),
             },
             {"4h.talib.atr14": 0.3, "4h.talib.ema20": 99.9},
             {},
@@ -458,3 +462,59 @@ def test_intraday_regime_follows_1h_trend_while_swing_stays_strict() -> None:
     cand = _baseline_candidate(direction="long")
     s_intraday = scorer.score(cand, fv_intraday, profile=intraday)
     assert s_intraday.breakdown.get("trend_headwind") == -5
+
+
+def test_fee_rate_calibration_allows_09pct_move() -> None:
+    """校准 fee_rate=0.0004（往返 0.08%）后，0.9% 目标空间可通过 G4_FEE_RATIO（>=0.80%）。"""
+    cand = _baseline_candidate(
+        suggested_entry=Decimal("100"),
+        stop_price=Decimal("99.7"),
+        target1=Decimal("100.9"),
+    )
+    fv = _baseline_features(**{"4h.talib.atr14": 0.3, "4h.talib.ema20": 99.9})
+    res = evaluate_gate(cand, fv, config=GateConfig())
+    g4 = next(item for item in res.checks if item.code == "G4_FEE_RATIO")
+    assert g4.passed is True
+    assert g4.threshold == ">=0.80%"
+
+
+def test_cluster_zones_filters_stale_and_chopped_bands() -> None:
+    """_cluster_zones 应剔除陈旧(>96根)和被收盘反复穿越(>=3次)的失效带，保留干净双顶。"""
+    import numpy as np
+
+    n = 150
+    closes = np.full(n, 99.0, dtype=np.float64)
+    # 110 附近干净双顶（仅出现在 120 与 135 根，后续收盘始终在其下方）
+    clean_highs = [
+        SwingPoint(index=120, open_time_ms=120, price=110.0, rsi=65.0, kind="high"),
+        SwingPoint(index=135, open_time_ms=135, price=110.2, rsi=63.0, kind="high"),
+    ]
+    # 120 附近的陈旧双顶（超过 96 根）
+    stale_highs = [
+        SwingPoint(index=10, open_time_ms=10, price=120.0, rsi=66.0, kind="high"),
+        SwingPoint(index=20, open_time_ms=20, price=120.1, rsi=64.0, kind="high"),
+    ]
+    # 103 附近的失效横盘带（last_index=130 后被收盘价反复双向穿越 >=3 次）
+    choppy_highs = [
+        SwingPoint(index=122, open_time_ms=122, price=103.0, rsi=55.0, kind="high"),
+        SwingPoint(index=130, open_time_ms=130, price=103.1, rsi=54.0, kind="high"),
+    ]
+    closes[130] = 102.0
+    closes[132] = 104.0  # cross 1
+    closes[134] = 101.0  # cross 2
+    closes[136] = 105.0  # cross 3
+    closes[149] = 99.0
+
+    _, resistances = _cluster_zones(
+        [*stale_highs, *clean_highs, *choppy_highs],
+        [],
+        close=99.0,
+        atr=1.0,
+        closes=closes,
+        up_to_index=149,
+        max_age_bars=96,
+        max_crosses=3,
+    )
+    assert len(resistances) == 1
+    assert abs(resistances[0].center - 110.1) < 0.2
+    assert resistances[0].touches == 2
