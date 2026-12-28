@@ -491,6 +491,93 @@ def test_chat_bubble_markdown_follows_published_theme_not_palette() -> None:
         view.deleteLater()
 
 
+def test_chat_view_drag_selection_auto_scrolls_vertically(monkeypatch: object) -> None:
+    """划选气泡输出文本并拖到视口底部或顶部边缘外时，应自动滚动滚动区并保持选区扩展。"""
+    from PySide6.QtCore import QEvent, QPoint, QPointF
+    from PySide6.QtGui import QMouseEvent
+
+    from astra_trade.desktop.components.chat.chat_view import _compute_drag_scroll_step
+
+    app = _ensure_app()
+    assert _compute_drag_scroll_step(150, 300) == 0
+    assert _compute_drag_scroll_step(330, 300) > 0
+    assert _compute_drag_scroll_step(-20, 300) < 0
+
+    view = ChatView()
+    view.resize(760, 420)
+    long_content = "\n".join(f"第 {i} 行：BTC 波段行情分析输出内容" for i in range(1, 80))
+    bubble = view.append_message({"role": "assistant", "content": long_content})
+    view.show()
+    app.processEvents()
+
+    bar = view.scroll.verticalScrollBar()
+    vp = view.scroll.viewport()
+    assert bar is not None and vp is not None
+    assert bar.maximum() > 0
+
+    # 先滚到顶部，从气泡内按下左键并拖至视口底部外
+    bar.setValue(0)
+    app.processEvents()
+    start_global = vp.mapToGlobal(QPoint(40, 40))
+    start_local = QPointF(bubble.body_label.mapFromGlobal(start_global))
+    press = QMouseEvent(
+        QEvent.Type.MouseButtonPress,
+        start_local,
+        QPointF(start_global),
+        Qt.MouseButton.LeftButton,
+        Qt.MouseButton.LeftButton,
+        Qt.KeyboardModifier.NoModifier,
+    )
+    QApplication.sendEvent(bubble.body_label, press)
+
+    below_global = vp.mapToGlobal(QPoint(40, vp.height() + 60))
+    below_local = QPointF(bubble.body_label.mapFromGlobal(below_global))
+    drag_down = QMouseEvent(
+        QEvent.Type.MouseMove,
+        below_local,
+        QPointF(below_global),
+        Qt.MouseButton.NoButton,
+        Qt.MouseButton.LeftButton,
+        Qt.KeyboardModifier.NoModifier,
+    )
+    QApplication.sendEvent(bubble.body_label, drag_down)
+    assert view._drag_scroll_timer.isActive() is True
+
+    monkeypatch.setattr(  # type: ignore[attr-defined]
+        QApplication, "mouseButtons", staticmethod(lambda: Qt.MouseButton.LeftButton)
+    )
+    view._tick_drag_auto_scroll()
+    assert bar.value() > 0
+
+    # 拖至顶部外应向上滚动
+    scrolled_down = bar.value()
+    above_global = vp.mapToGlobal(QPoint(40, -60))
+    above_local = QPointF(bubble.body_label.mapFromGlobal(above_global))
+    drag_up = QMouseEvent(
+        QEvent.Type.MouseMove,
+        above_local,
+        QPointF(above_global),
+        Qt.MouseButton.NoButton,
+        Qt.MouseButton.LeftButton,
+        Qt.KeyboardModifier.NoModifier,
+    )
+    QApplication.sendEvent(bubble.body_label, drag_up)
+    view._tick_drag_auto_scroll()
+    assert bar.value() < scrolled_down
+
+    release = QMouseEvent(
+        QEvent.Type.MouseButtonRelease,
+        above_local,
+        QPointF(above_global),
+        Qt.MouseButton.LeftButton,
+        Qt.MouseButton.NoButton,
+        Qt.KeyboardModifier.NoModifier,
+    )
+    QApplication.sendEvent(bubble.body_label, release)
+    assert view._drag_scroll_timer.isActive() is False
+    view.deleteLater()
+
+
 def test_user_bubble_displays_explicit_skill_pills() -> None:
     """用户消息显式指定 Skill 或附带附件时，应在发送消息气泡下方展示对应标签。"""
     _ensure_app()
