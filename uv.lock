@@ -125,7 +125,7 @@ wheels = [
 
 [[package]]
 name = "astra-trade-ai"
-version = "0.2.3"
+version = "0.2.2"
 source = { editable = "." }
 dependencies = [
     { name = "aiosqlite" },

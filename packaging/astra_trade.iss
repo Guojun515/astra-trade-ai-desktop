@@ -8,7 +8,7 @@
 ; AppVersion 必须与 src\astra_trade\__init__.py 的 __version__ 保持一致。
 
 #define AppName "AstraTrade AI"
-#define AppVersion "0.2.3"
+#define AppVersion "0.2.2"
 #define AppExe "AstraTrade.exe"
 #define AppPublisher "AstraTrade"
 #define DistDir "..\dist\AstraTrade"
