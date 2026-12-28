@@ -184,3 +184,69 @@ def test_all_business_log_event_keys_have_chinese_descriptions() -> None:
     stale = sorted(EVENT_DESCRIPTIONS.keys() - found_keys)
     assert not missing, f"以下业务日志事件键缺少中文说明：{missing}"
     assert not stale, f"以下中文日志映射已不再被业务代码使用：{stale}"
+
+
+def test_build_handlers_supports_process_log_name(tmp_path: Path) -> None:
+    """不同进程可指定独立日志文件名，避免 Windows 共享句柄轮转冲突。"""
+    handlers = logging_module.build_handlers(Settings(logs_dir=tmp_path), log_name="desktop")
+    try:
+        file_handlers = [h for h in handlers if isinstance(h, logging.FileHandler)]
+        assert len(file_handlers) == 1
+        assert Path(file_handlers[0].baseFilename).name == "desktop.log"
+    finally:
+        for h in handlers:
+            if isinstance(h, logging.FileHandler):
+                h.close()
+
+
+def test_safe_rotating_handler_survives_permission_error_and_backs_off(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """轮转遇到 PermissionError（WinError 32）时不抛错、继续写入并退避重试。"""
+    log_path = tmp_path / "astra_trade.log"
+    handler = logging_module._SafeRotatingFileHandler(
+        log_path, maxBytes=16, backupCount=2, encoding="utf-8"
+    )
+    handler.setFormatter(logging.Formatter("%(message)s"))
+    attempts = 0
+    blocked = True
+
+    import os
+
+    real_rename = os.rename
+
+    def fake_rename(src: str | Path, dst: str | Path) -> None:
+        nonlocal attempts
+        attempts += 1
+        if blocked:
+            raise PermissionError(32, "文件正被另一进程占用")
+        real_rename(src, dst)
+
+    now = [100.0]
+    monkeypatch.setattr("os.rename", fake_rename)
+    monkeypatch.setattr(logging_module.time, "monotonic", lambda: now[0])
+
+    try:
+        rec1 = logging.LogRecord("t", logging.INFO, __file__, 1, "x" * 24, (), None)
+        handler.emit(rec1)
+        assert attempts == 1
+        assert handler.stream is not None
+        assert "x" * 24 in log_path.read_text(encoding="utf-8")
+
+        # 冷却期内不重复触发 rename
+        rec2 = logging.LogRecord("t", logging.INFO, __file__, 2, "y" * 24, (), None)
+        handler.emit(rec2)
+        assert attempts == 1
+        assert "y" * 24 in log_path.read_text(encoding="utf-8")
+
+        # 解除占用并超过冷却时间后，轮转恢复成功
+        blocked = False
+        now[0] += logging_module._ROLLOVER_RETRY_SECONDS + 1.0
+        rec3 = logging.LogRecord("t", logging.INFO, __file__, 3, "z" * 24, (), None)
+        handler.emit(rec3)
+        assert attempts == 2
+        assert (tmp_path / "astra_trade.log.1").exists()
+        assert "z" * 24 in log_path.read_text(encoding="utf-8")
+    finally:
+        handler.close()

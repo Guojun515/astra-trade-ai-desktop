@@ -2,7 +2,9 @@
 
 日志会同时输出到：
 1. 控制台（开发时便于观察）；
-2. ``logs/astra_trade.log`` 轮转文件（保留最近 5 个、每个 10MB）。
+2. 按进程隔离的轮转文件（默认 ``logs/astra_trade.log``，桌面端 ``logs/desktop.log``，
+   启动器 ``logs/launcher.log``，每个保留最近 5 个、单文件最大 10MB），
+   避免 Windows 下多进程同时占用同一日志文件导致轮转报 ``WinError 32``。
 
 开发环境不重定向子进程 stdout，后台服务与各模块运行时的日志直接汇入启动
 它们的 IDE 控制台（或终端）；打包/生产环境才把子进程输出写进各自日志文件。
@@ -15,6 +17,7 @@ from __future__ import annotations
 
 import logging
 import sys
+import time
 from logging.handlers import RotatingFileHandler
 from urllib.parse import parse_qs, urlsplit
 
@@ -131,11 +134,37 @@ class AppLogFormatter(logging.Formatter):
         return f"{message} | {description}" if description else message
 
 
-def build_handlers(settings: Settings) -> list[logging.Handler]:
-    """组装日志 handlers：标准输出 + 轮转文件。
+_ROLLOVER_RETRY_SECONDS = 30.0
+
+
+class _SafeRotatingFileHandler(RotatingFileHandler):
+    """Windows 友好的轮转文件 handler：遇到文件占用时延后重试并保持日志可写。"""
+
+    def __init__(self, *args: object, **kwargs: object) -> None:
+        super().__init__(*args, **kwargs)  # type: ignore[arg-type]
+        self._retry_after: float = 0.0
+
+    def shouldRollover(self, record: logging.LogRecord) -> int:
+        if self._retry_after and time.monotonic() < self._retry_after:
+            return 0
+        return super().shouldRollover(record)
+
+    def doRollover(self) -> None:
+        try:
+            super().doRollover()
+            self._retry_after = 0.0
+        except PermissionError:
+            self._retry_after = time.monotonic() + _ROLLOVER_RETRY_SECONDS
+            if self.stream is None and not self.delay:
+                self.stream = self._open()
+
+
+def build_handlers(settings: Settings, *, log_name: str = "astra_trade") -> list[logging.Handler]:
+    """组装日志 handlers：标准输出 + 按进程隔离的轮转文件。
 
     Args:
         settings: 应用配置，提供日志目录。
+        log_name: 日志文件主名（不含扩展名），默认 ``astra_trade``（后台服务）。
 
     Returns:
         可直接交给 ``logging.basicConfig`` 的 handler 列表。
@@ -144,9 +173,10 @@ def build_handlers(settings: Settings) -> list[logging.Handler]:
     # 打包成窗口程序（pythonw 无标准输出）时 sys.stdout 为 None，跳过该 handler。
     if sys.stdout is not None:
         handlers.append(logging.StreamHandler(sys.stdout))
+    safe_name = log_name.strip() or "astra_trade"
     handlers.append(
-        RotatingFileHandler(
-            settings.logs_dir / "astra_trade.log",
+        _SafeRotatingFileHandler(
+            settings.logs_dir / f"{safe_name}.log",
             maxBytes=10 * 1024 * 1024,  # 单文件最大 10MB
             backupCount=5,  # 最多保留 5 个历史文件
             encoding="utf-8",
@@ -161,11 +191,13 @@ def _log_level(level: str) -> int:
     return getattr(logging, level.upper(), logging.INFO)
 
 
-def configure_logging(level: str | None = None) -> None:
+def configure_logging(level: str | None = None, *, log_name: str = "astra_trade") -> None:
     """配置当前进程的标准库日志与 structlog。
 
     Args:
         level: 可选日志级别覆盖值；未传时使用 Settings.log_level。
+        log_name: 日志文件主名（不含扩展名），不同常驻进程应传入不同名称以避免
+            Windows 下多进程同时轮转同一文件引发 ``WinError 32``。
     """
     settings = get_settings()
     settings.logs_dir.mkdir(parents=True, exist_ok=True)
@@ -174,7 +206,7 @@ def configure_logging(level: str | None = None) -> None:
 
     # 标准库日志负责真正写文件；structlog 最终也走这里。
     # 开发环境的 stdout 就是 IDE 运行窗口，日志因此直接可见。
-    handlers = build_handlers(settings)
+    handlers = build_handlers(settings, log_name=log_name)
     formatter = AppLogFormatter("%(message)s")
     for handler in handlers:
         handler.setFormatter(formatter)
