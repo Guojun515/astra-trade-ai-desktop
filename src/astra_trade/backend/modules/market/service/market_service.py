@@ -12,15 +12,25 @@ from astra_trade.backend.modules.market.repository import (
     MarketKlineRepository,
 )
 
+# 每个 (exchange, symbol, timeframe) 至少保留的已收盘 K 线根数，确保 EMA200 等长周期指标不被按天清理误删。
+DEFAULT_MIN_KEEP_BARS_PER_SERIES = 250
+
 
 def _market_repository() -> MarketKlineRepository:
     """延迟创建 K 线仓储（与 Worker 共用同一 SQLite 文件）。"""
     return MarketKlineRepository.default()
 
 
-async def prune_closed_klines(cutoff_ms: int) -> int:
-    """删除截止时间之前已收盘的 K 线，返回删除行数。"""
-    return await _market_repository().prune_closed(cutoff_ms)
+async def prune_closed_klines(
+    cutoff_ms: int,
+    *,
+    min_keep_per_series: int = DEFAULT_MIN_KEEP_BARS_PER_SERIES,
+) -> int:
+    """删除截止时间之前已收盘的 K 线（按序列保底保留最少根数），返回删除行数。"""
+    return await _market_repository().prune_closed(
+        cutoff_ms,
+        min_keep_per_series=min_keep_per_series,
+    )
 
 
 def create_freshness_guard() -> MarketFreshnessGuard:
@@ -57,6 +67,7 @@ def build_derivative_collector(
 
 
 __all__ = [
+    "DEFAULT_MIN_KEEP_BARS_PER_SERIES",
     "build_derivative_collector",
     "build_kline_store",
     "build_market_stream_hub",

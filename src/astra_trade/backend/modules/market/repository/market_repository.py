@@ -125,7 +125,13 @@ class MarketKlineRepository(BaseRepository[MarketKline]):
 
         return await self._read(_op)
 
-    async def prune_closed(self, before_ms: int, *, batch_size: int = 5000) -> int:
+    async def prune_closed(
+        self,
+        before_ms: int,
+        *,
+        batch_size: int = 5000,
+        min_keep_per_series: int = 0,
+    ) -> int:
         """删除开盘时间早于 ``before_ms`` 的已收盘 K 线，返回删除行数。
 
         只删 ``closed=True`` 的终值行：形成中的 K 线还在被推送覆写，
@@ -134,6 +140,9 @@ class MarketKlineRepository(BaseRepository[MarketKline]):
         Args:
             before_ms: 回收截止时间（Unix 毫秒，不含）。
             batch_size: 单批删除行数。
+            min_keep_per_series: 每个 ``(exchange, symbol, timeframe)`` 序列至少
+                保留的已收盘 K 线根数（如 ``250``，避免 90 天裁剪误删日线/周线导致
+                ``EMA200`` 等长周期指标失效）；``<= 0`` 表示不按序列保底。
 
         Returns:
             实际删除的行数。
@@ -142,27 +151,99 @@ class MarketKlineRepository(BaseRepository[MarketKline]):
             return 0
         deleted = 0
 
-        async def _delete_batch(session: AsyncSession) -> int:
-            ids = (
-                await session.scalars(
-                    select(MarketKline.id)
-                    .where(
-                        MarketKline.closed.is_(True),
-                        MarketKline.open_time_ms < before_ms,
+        if min_keep_per_series <= 0:
+
+            async def _delete_batch(session: AsyncSession) -> int:
+                ids = (
+                    await session.scalars(
+                        select(MarketKline.id)
+                        .where(
+                            MarketKline.closed.is_(True),
+                            MarketKline.open_time_ms < before_ms,
+                        )
+                        .limit(batch_size)
                     )
-                    .limit(batch_size)
+                ).all()
+                if not ids:
+                    return 0
+                await session.execute(delete(MarketKline).where(MarketKline.id.in_(ids)))
+                return len(ids)
+
+            while True:
+                batch_deleted = await self._write(_delete_batch)
+                if batch_deleted == 0:
+                    break
+                deleted += batch_deleted
+            return deleted
+
+        keep_n = int(min_keep_per_series)
+
+        async def _load_series_cutoffs(
+            session: AsyncSession,
+        ) -> list[tuple[str, str, str, int]]:
+            series_rows = (
+                await session.execute(
+                    select(
+                        MarketKline.exchange,
+                        MarketKline.symbol,
+                        MarketKline.timeframe,
+                    )
+                    .where(MarketKline.closed.is_(True))
+                    .distinct()
                 )
             ).all()
-            if not ids:
-                return 0
-            await session.execute(delete(MarketKline).where(MarketKline.id.in_(ids)))
-            return len(ids)
+            cutoffs: list[tuple[str, str, str, int]] = []
+            for ex, sym, tf in series_rows:
+                boundary = await session.scalar(
+                    select(MarketKline.open_time_ms)
+                    .where(
+                        MarketKline.exchange == ex,
+                        MarketKline.symbol == sym,
+                        MarketKline.timeframe == tf,
+                        MarketKline.closed.is_(True),
+                    )
+                    .order_by(MarketKline.open_time_ms.desc())
+                    .offset(keep_n - 1)
+                    .limit(1)
+                )
+                if boundary is None:
+                    continue
+                cutoffs.append((str(ex), str(sym), str(tf), min(before_ms, int(boundary))))
+            return cutoffs
 
-        while True:
-            batch_deleted = await self._write(_delete_batch)
-            if batch_deleted == 0:
-                break
-            deleted += batch_deleted
+        cutoffs = await self._read(_load_series_cutoffs)
+        for ex, sym, tf, series_cutoff in cutoffs:
+
+            async def _delete_series_batch(
+                session: AsyncSession,
+                _ex: str = ex,
+                _sym: str = sym,
+                _tf: str = tf,
+                _cutoff: int = series_cutoff,
+            ) -> int:
+                ids = (
+                    await session.scalars(
+                        select(MarketKline.id)
+                        .where(
+                            MarketKline.exchange == _ex,
+                            MarketKline.symbol == _sym,
+                            MarketKline.timeframe == _tf,
+                            MarketKline.closed.is_(True),
+                            MarketKline.open_time_ms < _cutoff,
+                        )
+                        .limit(batch_size)
+                    )
+                ).all()
+                if not ids:
+                    return 0
+                await session.execute(delete(MarketKline).where(MarketKline.id.in_(ids)))
+                return len(ids)
+
+            while True:
+                batch_deleted = await self._write(_delete_series_batch)
+                if batch_deleted == 0:
+                    break
+                deleted += batch_deleted
         return deleted
 
     @staticmethod

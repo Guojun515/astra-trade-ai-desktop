@@ -234,13 +234,35 @@ class TradingAccountService:
             else DEFAULT_KLINE_SESSION_MODE
         )
         if tf_norm in {"1d", "1day"} and mode is not KlineSessionMode.UTC_8:
-            hourly_limit = min(max(int(limit) * 24 + 24, 48), 2000)
+            target = int(limit)
+            hourly_limit = min(max(target * 24 + 24, 48), 2000)
             hourly = await self._market.klines(symbol, "1h", hourly_limit)
             resampled = resample_daily_from_1h(
                 [dict(item) for item in hourly],
                 offset_ms=session_offset_ms(mode),
             )
-            return resampled[-int(limit) :]
+            # 交易所单次最多返回 2000 根 1h（约 83 天）；当调用方需要更多日线（如 220 根算 EMA200）时，
+            # 用更早的原生 1d K 线向前拼接，保留最近 ~83 天的精确时区重采样边界。
+            if hourly_limit == 2000 and len(resampled) < target:
+                native = [dict(item) for item in await self._market.klines(symbol, "1d", target)]
+                if native:
+                    earliest_resampled = (
+                        int(resampled[0]["open_time_ms"]) if resampled else None
+                    )
+                    older = (
+                        [
+                            bar
+                            for bar in native
+                            if int(bar.get("open_time_ms") or 0) < earliest_resampled
+                        ]
+                        if earliest_resampled is not None
+                        else native
+                    )
+                    resampled = sorted(
+                        [*older, *resampled],
+                        key=lambda bar: int(bar.get("open_time_ms") or 0),
+                    )
+            return resampled[-target:]
         items = await self._market.klines(symbol, timeframe, limit)
         return [dict(item) for item in items]
 
