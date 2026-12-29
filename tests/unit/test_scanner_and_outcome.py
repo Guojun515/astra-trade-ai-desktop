@@ -418,3 +418,154 @@ async def test_reconcile_stopped_strategies_closes_stuck_signals(
     row = await repo.get_signal("sig_stuck_pending")
     assert row is not None
     assert row["status"] == "closed"
+
+
+async def test_setup_scanner_recent_loss_state_groups_partials_and_blocks_g9(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """G9 统计应按策略聚合分批成交、识别同币同向止损时间与全局连亏数，并阻断报复开仓。"""
+    from astra_trade.backend.modules.agent.auto.job.setup_scanner import SetupScanner
+    from astra_trade.backend.modules.market.engine.setups.gate import (
+        GateConfig,
+        GateContext,
+        evaluate_gate,
+    )
+
+    now = 1_798_500_000_000
+    sol_stop_ts = now - 58 * 60_000  # 58 分钟前 SOL 空单止损
+    btc_stop_ts = now - 90 * 60_000  # 90 分钟前 BTC 空单止损
+    eth_win_ts = now - 180 * 60_000  # 更早一笔 ETH 多单盈利（应截断连亏计数）
+
+    class _FakeBackend:
+        async def list_fills_summary(
+            self, *, since_hours: int = 0, limit: int = 100
+        ) -> dict[str, Any]:
+            assert since_hours == 0 and limit >= 100
+            return {
+                "items": [
+                    # 开仓成交（realized_pnl == 0）应忽略
+                    {
+                        "symbol": "SOL-USDT",
+                        "side": "sell",
+                        "position_side": "short",
+                        "realized_pnl": "0",
+                        "strategy_id": "str_sol_loss",
+                        "created_at_ms": sol_stop_ts - 600_000,
+                    },
+                    # SOL 分批止损两笔，应聚合为 1 笔亏损而非 2 笔连亏
+                    {
+                        "symbol": "SOL-USDT",
+                        "side": "buy",
+                        "position_side": "short",
+                        "realized_pnl": "-2.0",
+                        "strategy_id": "str_sol_loss",
+                        "created_at_ms": sol_stop_ts,
+                    },
+                    {
+                        "symbol": "SOL-USDT",
+                        "side": "buy",
+                        "position_side": "short",
+                        "realized_pnl": "-2.1",
+                        "strategy_id": "str_sol_loss",
+                        "created_at_ms": sol_stop_ts - 10_000,
+                    },
+                    # BTC 单笔止损
+                    {
+                        "symbol": "BTC-USDT",
+                        "side": "buy",
+                        "position_side": "short",
+                        "realized_pnl": "-4.6",
+                        "strategy_id": "str_btc_loss",
+                        "created_at_ms": btc_stop_ts,
+                    },
+                    # 更早 ETH 盈利，截断连亏计数
+                    {
+                        "symbol": "ETH-USDT",
+                        "side": "sell",
+                        "position_side": "long",
+                        "realized_pnl": "5.2",
+                        "strategy_id": "str_eth_win",
+                        "created_at_ms": eth_win_ts,
+                    },
+                ]
+            }
+
+    scanner = SetupScanner(_FakeBackend(), SignalRepository(session_factory))
+    state = await scanner._recent_loss_state(now_ms=now)
+
+    assert state.consecutive_losses == 2
+    assert state.last_loss_ms == sol_stop_ts
+    assert state.last_same_side_stop_ms[("SOL-USDT", "short")] == sol_stop_ts
+    assert state.last_same_side_stop_ms[("BTC-USDT", "short")] == btc_stop_ts
+    assert ("SOL-USDT", "long") not in state.last_same_side_stop_ms
+
+    # 验证真实 GateContext 在 58 分钟后拦下 SOL 同向做空，但不拦 SOL 做多。
+    from decimal import Decimal
+
+    from astra_trade.backend.modules.market.engine.features.regime import MarketRegime
+    from astra_trade.backend.modules.market.engine.features.vector import FeatureVector
+    from astra_trade.backend.modules.market.engine.setups.base import SetupCandidate
+
+    short_cand = SetupCandidate(
+        signal_id="sig_g9_short",
+        dedup_key="SOL-USDT:trend_pullback:short:1",
+        symbol="SOL-USDT",
+        setup_type="trend_pullback",
+        direction="short",
+        regime=MarketRegime.TREND_DOWN,
+        entry_low=Decimal("59.0"),
+        entry_high=Decimal("59.2"),
+        suggested_entry=Decimal("59.1"),
+        stop_price=Decimal("59.8"),
+        target1=Decimal("57.5"),
+        target2=Decimal("56.0"),
+        rr_t1=Decimal("2.2"),
+        score=70,
+        anchor_open_time_ms=now,
+        valid_until_ms=now + 3_600_000,
+    )
+    g9_cfg = GateConfig(enabled_gates=frozenset({"G9_ANTI_REVENGE"}))
+    res_short = evaluate_gate(
+        short_cand,
+        FeatureVector(symbol="SOL-USDT", as_of_ms=now),
+        config=g9_cfg,
+        ctx=GateContext(
+            now_ms=now,
+            last_same_side_stop_ms=state.last_same_side_stop_ms.get(("SOL-USDT", "short")),
+            consecutive_losses=state.consecutive_losses,
+            last_loss_ms=state.last_loss_ms,
+        ),
+    )
+    assert res_short.passed is False
+    assert res_short.reject_code == "G9_ANTI_REVENGE"
+
+    long_cand = SetupCandidate(
+        signal_id="sig_g9_long",
+        dedup_key="SOL-USDT:trend_pullback:long:1",
+        symbol="SOL-USDT",
+        setup_type="trend_pullback",
+        direction="long",
+        regime=MarketRegime.TREND_UP,
+        entry_low=Decimal("59.0"),
+        entry_high=Decimal("59.2"),
+        suggested_entry=Decimal("59.1"),
+        stop_price=Decimal("58.4"),
+        target1=Decimal("60.7"),
+        target2=Decimal("62.0"),
+        rr_t1=Decimal("2.2"),
+        score=70,
+        anchor_open_time_ms=now,
+        valid_until_ms=now + 3_600_000,
+    )
+    res_long = evaluate_gate(
+        long_cand,
+        FeatureVector(symbol="SOL-USDT", as_of_ms=now),
+        config=g9_cfg,
+        ctx=GateContext(
+            now_ms=now,
+            last_same_side_stop_ms=state.last_same_side_stop_ms.get(("SOL-USDT", "long")),
+            consecutive_losses=state.consecutive_losses,
+            last_loss_ms=state.last_loss_ms,
+        ),
+    )
+    assert res_long.passed is True

@@ -47,6 +47,27 @@ _ACTIVE_STATUSES = frozenset({"running", "starting", "pending_entry", "paused"})
 
 
 @dataclass(frozen=True, slots=True)
+class _RecentLossState:
+    """从近期成交明细汇总出的 G9 防报复冷却与连亏熔断状态。"""
+
+    consecutive_losses: int = 0
+    last_loss_ms: int | None = None
+    last_same_side_stop_ms: dict[tuple[str, str], int] = field(default_factory=dict)
+
+
+def _infer_closed_direction(fill: Mapping[str, Any]) -> str:
+    pos_side = str(fill.get("position_side") or "").strip().lower()
+    if pos_side in {"long", "short"}:
+        return pos_side
+    side = str(fill.get("side") or "").strip().lower()
+    if side == "sell":
+        return "long"
+    if side == "buy":
+        return "short"
+    return ""
+
+
+@dataclass(frozen=True, slots=True)
 class ScanSymbolResult:
     """单个币种一轮扫描的结构化结果。"""
 
@@ -167,6 +188,74 @@ class SetupScanner:
                 counts[direction] += 1
         return counts
 
+    async def _recent_loss_state(self, *, now_ms: int) -> _RecentLossState:
+        """从近期成交汇总同币同向最近止损时间与全局连亏计数，供 ``G9_ANTI_REVENGE`` 使用。"""
+        loader = getattr(self._backend, "list_fills_summary", None)
+        if loader is None:
+            return _RecentLossState()
+        try:
+            payload = await loader(since_hours=0, limit=200)
+        except Exception:
+            return _RecentLossState()
+        items = payload.get("items") if isinstance(payload, Mapping) else None
+        if not isinstance(items, Sequence) or isinstance(items, (str, bytes)):
+            return _RecentLossState()
+
+        # 按 strategy_id 聚合分批平仓盈亏，避免同一笔分批止盈/止损重复计入连亏次数。
+        grouped: dict[tuple[str, str, str], dict[str, Any]] = {}
+        for raw in items:
+            if not isinstance(raw, Mapping):
+                continue
+            ts = int(raw.get("created_at_ms") or 0)
+            if ts <= 0 or ts > now_ms:
+                continue
+            try:
+                pnl = Decimal(str(raw.get("realized_pnl") or "0"))
+            except Exception:
+                continue
+            if pnl == 0:
+                continue
+            sym = str(raw.get("symbol") or "").strip().upper()
+            direction = _infer_closed_direction(raw)
+            if not sym or not direction:
+                continue
+            strat_id = str(raw.get("strategy_id") or "").strip()
+            key = (sym, direction, strat_id or f"fill:{ts}")
+            bucket = grouped.get(key)
+            if bucket is None:
+                grouped[key] = {"symbol": sym, "direction": direction, "pnl": pnl, "ts": ts}
+            else:
+                bucket["pnl"] += pnl
+                if ts > bucket["ts"]:
+                    bucket["ts"] = ts
+
+        if not grouped:
+            return _RecentLossState()
+
+        closed_trades = sorted(grouped.values(), key=lambda x: int(x["ts"]), reverse=True)
+        last_same_side_stop_ms: dict[tuple[str, str], int] = {}
+        for trade in closed_trades:
+            if trade["pnl"] < 0:
+                pair = (str(trade["symbol"]), str(trade["direction"]))
+                if pair not in last_same_side_stop_ms:
+                    last_same_side_stop_ms[pair] = int(trade["ts"])
+
+        consecutive_losses = 0
+        last_loss_ms: int | None = None
+        for trade in closed_trades:
+            if trade["pnl"] < 0:
+                consecutive_losses += 1
+                if last_loss_ms is None:
+                    last_loss_ms = int(trade["ts"])
+            elif trade["pnl"] > 0:
+                break
+
+        return _RecentLossState(
+            consecutive_losses=consecutive_losses,
+            last_loss_ms=last_loss_ms,
+            last_same_side_stop_ms=last_same_side_stop_ms,
+        )
+
     async def scan_symbol(
         self,
         symbol: str,
@@ -235,6 +324,7 @@ class SetupScanner:
         gate_cfg = GateConfig.from_setup_config(setup_cfg)
         dir_counts = await self._active_same_direction_counts()
         news_ms = self._latest_news_ms(sym)
+        loss_state: _RecentLossState | None = None
 
         evaluated: list[tuple[SetupCandidate, GateResult]] = []
         for detector in detectors:
@@ -253,12 +343,19 @@ class SetupScanner:
                 continue
             if required_direction is not None and cand.direction != required_direction:
                 continue
+            if loss_state is None:
+                loss_state = await self._recent_loss_state(now_ms=ts)
             score_res = self._scorer.score(cand, features, profile=profile)
             scored = cand.with_score(score_res.score, score_res.breakdown)
             gate_ctx = GateContext(
                 live_price=None,
                 now_ms=ts,
                 recent_high_impact_news_ms=news_ms,
+                last_same_side_stop_ms=loss_state.last_same_side_stop_ms.get(
+                    (sym, scored.direction)
+                ),
+                consecutive_losses=loss_state.consecutive_losses,
+                last_loss_ms=loss_state.last_loss_ms,
                 active_same_direction_count=dir_counts.get(scored.direction, 0),
             )
             gate_res = evaluate_gate(
