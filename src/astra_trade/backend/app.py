@@ -68,9 +68,9 @@ from astra_trade.backend.modules.system.api import (
 )
 from astra_trade.backend.modules.trading import service as _trading_service
 from astra_trade.backend.modules.trading.api import (
-    build_risk_router,
     dashboard_router,
     orders_router,
+    risk_router,
     strategies_router,
 )
 from astra_trade.common.config import get_settings
@@ -263,6 +263,7 @@ def create_app(
     app.include_router(dashboard_router)
     app.include_router(orders_router)
     app.include_router(strategies_router)
+    app.include_router(risk_router)
     app.include_router(gates_router)
     app.include_router(reports_router)
     app.include_router(tools_router)
@@ -284,7 +285,6 @@ def create_app(
 
     # 其余尚未迁移的模块路由暂沿用旧工厂挂载，后续分批迁为静态 APIRouter + Depends()。
     for builder in (
-        build_risk_router,
         build_auto_gateway_router,
         build_chat_router,
         build_prompts_router,

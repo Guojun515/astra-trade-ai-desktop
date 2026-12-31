@@ -1,11 +1,11 @@
-"""交易模块 API 路由：仪表盘聚合视图。"""
+"""交易模块 API 路由：仪表盘聚合视图（标准静态 APIRouter）。"""
 
 from __future__ import annotations
 
 import asyncio
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, Query, Request
 
 from astra_trade.backend.infra.http import AppError, ServiceUnavailableError, require_auth
 from astra_trade.backend.modules.trading import service as _service
@@ -14,18 +14,19 @@ from astra_trade.backend.modules.trading.api.dependencies import (
     get_optional_agent_runtime,
     resolve_account_key,
 )
+from astra_trade.backend.modules.trading.models.dto import DashboardResponse
 
 router = APIRouter(tags=["trading"], dependencies=[Depends(require_auth)])
 
 
-@router.get("/api/dashboard")
+@router.get("/api/dashboard", response_model=DashboardResponse)
 async def dashboard(
     request: Request,
     start_ms: int | None = Query(default=None, ge=0),
     manager: Any = Depends(get_manager),
     agent: Any = Depends(get_optional_agent_runtime),
     account: str | None = Depends(resolve_account_key),
-) -> dict[str, Any]:
+) -> DashboardResponse:
     """仪表盘聚合：账户、持仓、策略、事件、风控与 Agent 状态。"""
 
     def runtime() -> Any:
@@ -59,15 +60,13 @@ async def dashboard(
             return key, agent.status()
         except AppError as exc:
             return key, {"error": exc.message}
-        except HTTPException as exc:
-            return key, {"error": exc.detail}
         except Exception as exc:
             return key, {"error": str(exc)}
 
     keys = ("account", "pnl", "positions", "strategies", "events", "risk", "worker", "agent")
     payload = dict(await asyncio.gather(*(fetch(key) for key in keys)))
     payload["backend"] = manager.status().model_dump()
-    return payload
+    return DashboardResponse.model_validate(payload)
 
 
 __all__ = ["router"]

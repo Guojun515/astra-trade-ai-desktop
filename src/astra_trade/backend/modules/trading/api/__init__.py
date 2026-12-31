@@ -1,4 +1,4 @@
-"""交易模块 API 门面：导出各资源路由工厂。"""
+"""交易模块 API 门面：导出标准静态路由。"""
 
 from __future__ import annotations
 
@@ -6,26 +6,15 @@ import importlib
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from astra_trade.backend.modules.trading.api.dashboard import (
-        router as dashboard_router,
-    )
-    from astra_trade.backend.modules.trading.api.orders import (
-        router as orders_router,
-    )
-    from astra_trade.backend.modules.trading.api.risk import (
-        build_risk_router as build_risk_router,
-    )
-    from astra_trade.backend.modules.trading.api.strategies import (
-        router as strategies_router,
-    )
+    from astra_trade.backend.modules.trading.api.dashboard import router as dashboard_router
+    from astra_trade.backend.modules.trading.api.orders import router as orders_router
+    from astra_trade.backend.modules.trading.api.risk import router as risk_router
+    from astra_trade.backend.modules.trading.api.strategies import router as strategies_router
 
 _EXPORT_MODULES: dict[str, tuple[str, str]] = {
     "dashboard_router": ("astra_trade.backend.modules.trading.api.dashboard", "router"),
     "orders_router": ("astra_trade.backend.modules.trading.api.orders", "router"),
-    "build_risk_router": (
-        "astra_trade.backend.modules.trading.api.risk",
-        "build_risk_router",
-    ),
+    "risk_router": ("astra_trade.backend.modules.trading.api.risk", "router"),
     "strategies_router": ("astra_trade.backend.modules.trading.api.strategies", "router"),
 }
 
@@ -40,8 +29,8 @@ def __getattr__(name: str) -> Any:
 
 
 __all__ = [
-    "build_risk_router",
     "dashboard_router",
     "orders_router",
+    "risk_router",
     "strategies_router",
 ]

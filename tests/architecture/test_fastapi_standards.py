@@ -24,7 +24,6 @@ LEGACY_FACTORY_ROUTER_FILES: frozenset[str] = frozenset(
         "modules/agent/api/chat.py",
         "modules/agent/api/prompts.py",
         "modules/system/api/websocket.py",
-        "modules/trading/api/risk.py",
     }
 )
 
@@ -33,10 +32,6 @@ LEGACY_HTTP_EXCEPTION_FILES: frozenset[str] = frozenset(
         "modules/agent/api/auto.py",
         "modules/agent/api/chat.py",
         "modules/agent/api/prompts.py",
-        "modules/trading/api/dashboard.py",
-        "modules/trading/api/orders.py",
-        "modules/trading/api/risk.py",
-        "modules/trading/api/strategies.py",
     }
 )
 
@@ -49,7 +44,6 @@ LEGACY_MYPY_DISABLE_FILES: frozenset[str] = frozenset(
         "modules/agent/auto/service/context_builder.py",
         "modules/agent/auto/service/decision_executor.py",
         "modules/agent/auto/service/reverse_probe.py",
-        "modules/trading/api/risk.py",
         "modules/trading/service/query_service.py",
     }
 )
@@ -59,10 +53,6 @@ LEGACY_MISSING_RESPONSE_MODEL_COUNTS: dict[str, int] = {
     "modules/agent/api/chat.py": 28,
     "modules/agent/api/prompts.py": 4,
     "modules/agent/api/tools.py": 8,
-    "modules/trading/api/dashboard.py": 1,
-    "modules/trading/api/orders.py": 8,
-    "modules/trading/api/risk.py": 12,
-    "modules/trading/api/strategies.py": 5,
 }
 
 LEGACY_RAW_DICT_BODY_COUNTS: dict[str, int] = {
@@ -70,7 +60,6 @@ LEGACY_RAW_DICT_BODY_COUNTS: dict[str, int] = {
     "modules/agent/api/chat.py": 13,
     "modules/agent/api/prompts.py": 2,
     "modules/agent/api/tools.py": 2,
-    "modules/trading/api/risk.py": 5,
 }
 
 
