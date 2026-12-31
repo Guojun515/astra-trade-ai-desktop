@@ -20,12 +20,15 @@ from astra_trade.backend.modules.trading.api.dependencies import (
 )
 from astra_trade.backend.modules.trading.models.dto import (
     KillSwitchRequest,
+    RiskConfigDTO,
     RiskConfigUpdateRequest,
+    RiskOverrideResponse,
     RiskOverrideUpdateRequest,
+    RiskRecordDTO,
     TradingProfileApplyResponse,
+    TradingProfileDTO,
     TradingProfileListResponse,
     TradingProfileWriteRequest,
-    TradingRecordDTO,
 )
 from astra_trade.common.domain.risk import RiskConfigError
 
@@ -54,25 +57,25 @@ async def _current_setup_and_risk(
     return ex_id, acc_id, selected, setup_cfg, risk_cfg
 
 
-@router.get("/api/risk/config", response_model=TradingRecordDTO)
+@router.get("/api/risk/config", response_model=RiskConfigDTO)
 async def risk_config(
     runtime: Any = Depends(get_trading_runtime),
     selected: str | None = Depends(resolve_account_key),
-) -> TradingRecordDTO:
+) -> RiskConfigDTO:
     """风控配置（按账户）。"""
     try:
         data = await _service.get_risk_config(runtime, selected)
     except KeyError as exc:
         raise NotFoundError(str(exc)) from exc
-    return TradingRecordDTO.model_validate(data)
+    return RiskConfigDTO.model_validate(data)
 
 
-@router.put("/api/risk/config", response_model=TradingRecordDTO)
+@router.put("/api/risk/config", response_model=RiskConfigDTO)
 async def update_risk_config(
     body: RiskConfigUpdateRequest,
     runtime: Any = Depends(get_trading_runtime),
     selected: str | None = Depends(resolve_account_key),
-) -> TradingRecordDTO:
+) -> RiskConfigDTO:
     """更新风控配置（按账户）。"""
     try:
         data = await _service.update_risk_config(
@@ -82,16 +85,16 @@ async def update_risk_config(
         raise NotFoundError(str(exc)) from exc
     except (RiskConfigError, ValueError) as exc:
         raise BadRequestError(str(exc)) from exc
-    return TradingRecordDTO.model_validate(data)
+    return RiskConfigDTO.model_validate(data)
 
 
-@router.put("/api/risk/overrides/{symbol}", response_model=TradingRecordDTO)
+@router.put("/api/risk/overrides/{symbol}", response_model=RiskOverrideResponse)
 async def save_risk_override(
     symbol: str,
     body: RiskOverrideUpdateRequest,
     runtime: Any = Depends(get_trading_runtime),
     selected: str | None = Depends(resolve_account_key),
-) -> TradingRecordDTO:
+) -> RiskOverrideResponse:
     """保存某个币种的风控覆盖（按账户）。"""
     try:
         data = await _service.save_risk_override(
@@ -101,44 +104,44 @@ async def save_risk_override(
         raise NotFoundError(str(exc)) from exc
     except (RiskConfigError, ValueError) as exc:
         raise BadRequestError(str(exc)) from exc
-    return TradingRecordDTO.model_validate(data)
+    return RiskOverrideResponse.model_validate(data)
 
 
-@router.delete("/api/risk/overrides/{symbol}", response_model=TradingRecordDTO)
+@router.delete("/api/risk/overrides/{symbol}", response_model=RiskOverrideResponse)
 async def delete_risk_override(
     symbol: str,
     runtime: Any = Depends(get_trading_runtime),
     selected: str | None = Depends(resolve_account_key),
-) -> TradingRecordDTO:
+) -> RiskOverrideResponse:
     """删除某个币种的风控覆盖（按账户）。"""
     try:
         data = await _service.delete_risk_override(runtime, selected, symbol)
     except KeyError as exc:
         raise NotFoundError(str(exc)) from exc
-    return TradingRecordDTO.model_validate(data)
+    return RiskOverrideResponse.model_validate(data)
 
 
-@router.post("/api/risk/kill-switch", response_model=TradingRecordDTO)
+@router.post("/api/risk/kill-switch", response_model=RiskConfigDTO)
 async def kill_switch(
     body: KillSwitchRequest,
     runtime: Any = Depends(get_trading_runtime),
     selected: str | None = Depends(resolve_account_key),
-) -> TradingRecordDTO:
+) -> RiskConfigDTO:
     """停止新开仓（按账户）。"""
     try:
         data = await _service.set_kill_switch(runtime, selected, body.model_dump())
     except KeyError as exc:
         raise NotFoundError(str(exc)) from exc
-    return TradingRecordDTO.model_validate(data)
+    return RiskConfigDTO.model_validate(data)
 
 
-@router.get("/api/risk/records", response_model=list[TradingRecordDTO])
+@router.get("/api/risk/records", response_model=list[RiskRecordDTO])
 async def risk_records(
     strategy_id: str | None = None,
     limit: int = Query(default=100, ge=1, le=1000),
     runtime: Any = Depends(get_trading_runtime),
     selected: str | None = Depends(resolve_account_key),
-) -> list[TradingRecordDTO]:
+) -> list[RiskRecordDTO]:
     """风控记录（按账户）。"""
     try:
         rows = await _service.list_risk_records(
@@ -146,7 +149,7 @@ async def risk_records(
         )
     except KeyError as exc:
         raise NotFoundError(str(exc)) from exc
-    return [TradingRecordDTO.model_validate(row) for row in rows]
+    return [RiskRecordDTO.model_validate(row) for row in rows]
 
 
 @router.get("/api/trading-profiles", response_model=TradingProfileListResponse)
@@ -173,13 +176,13 @@ async def list_trading_profiles(
     return TradingProfileListResponse(items=items, matched_profile_id=matched_id)
 
 
-@router.post("/api/trading-profiles", response_model=TradingRecordDTO)
+@router.post("/api/trading-profiles", response_model=TradingProfileDTO)
 async def create_trading_profile(
     body: TradingProfileWriteRequest,
     request: Request,
     selected: str | None = Depends(resolve_account_key),
     agent_rt: Any = Depends(get_optional_agent_runtime),
-) -> TradingRecordDTO:
+) -> TradingProfileDTO:
     """创建自定义交易方案；未传的参数按对应周期默认值或当前账户配置补齐。"""
     payload = body.model_dump(exclude_unset=True)
     worker_rt = getattr(request.app.state, "worker_runtime", None)
@@ -196,15 +199,15 @@ async def create_trading_profile(
         data = await _service.create_trading_profile(_profile_sf(request), payload)
     except ValueError as exc:
         raise BadRequestError(str(exc)) from exc
-    return TradingRecordDTO.model_validate(data)
+    return TradingProfileDTO.model_validate(data)
 
 
-@router.put("/api/trading-profiles/{profile_id}", response_model=TradingRecordDTO)
+@router.put("/api/trading-profiles/{profile_id}", response_model=TradingProfileDTO)
 async def update_trading_profile(
     profile_id: str,
     body: TradingProfileWriteRequest,
     request: Request,
-) -> TradingRecordDTO:
+) -> TradingProfileDTO:
     """更新交易方案（内置与自定义均允许修改，修改后以修改值为准）。"""
     try:
         data = await _service.update_trading_profile(
@@ -214,11 +217,11 @@ async def update_trading_profile(
         raise NotFoundError(str(exc)) from exc
     except ValueError as exc:
         raise BadRequestError(str(exc)) from exc
-    return TradingRecordDTO.model_validate(data)
+    return TradingProfileDTO.model_validate(data)
 
 
-@router.post("/api/trading-profiles/{profile_id}/reset", response_model=TradingRecordDTO)
-async def reset_trading_profile(profile_id: str, request: Request) -> TradingRecordDTO:
+@router.post("/api/trading-profiles/{profile_id}/reset", response_model=TradingProfileDTO)
+async def reset_trading_profile(profile_id: str, request: Request) -> TradingProfileDTO:
     """将内置交易方案恢复为出厂默认配置。"""
     try:
         data = await _service.reset_trading_profile(_profile_sf(request), profile_id)
@@ -226,7 +229,7 @@ async def reset_trading_profile(profile_id: str, request: Request) -> TradingRec
         raise NotFoundError(str(exc)) from exc
     except ValueError as exc:
         raise BadRequestError(str(exc)) from exc
-    return TradingRecordDTO.model_validate(data)
+    return TradingProfileDTO.model_validate(data)
 
 
 @router.delete("/api/trading-profiles/{profile_id}", response_model=OkResponse)

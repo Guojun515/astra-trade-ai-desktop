@@ -9,8 +9,11 @@ from fastapi import APIRouter, Body, Depends, Request
 from astra_trade.backend.infra.http import BadRequestError, require_auth
 from astra_trade.backend.modules.agent.models.dto import (
     AgentPromptPreviewRequest,
+    AgentPromptPreviewResponse,
+    AgentPromptResetResponse,
+    AgentPromptSaveResponse,
+    AgentPromptSectionDTO,
     AgentPromptWriteRequest,
-    AgentRecordDTO,
 )
 from astra_trade.backend.modules.agent.prompts import (
     PromptValidationError,
@@ -37,40 +40,40 @@ async def _reload_prompts(request: Request) -> None:
             await provider.refresh_overrides()
 
 
-@router.get("", response_model=list[AgentRecordDTO])
-async def list_agent_prompts() -> list[AgentRecordDTO]:
+@router.get("", response_model=list[AgentPromptSectionDTO])
+async def list_agent_prompts() -> list[AgentPromptSectionDTO]:
     """列出全部内置提示词片段及用户自定义覆盖状态。"""
     rows = await list_prompt_sections()
-    return [AgentRecordDTO.model_validate(row) for row in rows]
+    return [AgentPromptSectionDTO.model_validate(row) for row in rows]
 
 
-@router.put("/{key}", response_model=AgentRecordDTO)
+@router.put("/{key}", response_model=AgentPromptSaveResponse)
 async def save_agent_prompt(
     key: str,
     request: Request,
     body: AgentPromptWriteRequest = Body(default_factory=AgentPromptWriteRequest),
-) -> AgentRecordDTO:
+) -> AgentPromptSaveResponse:
     """校验并保存用户自定义提示词覆盖。"""
     try:
         saved = await save_prompt_override(key, body.content, mode=body.mode)
     except PromptValidationError as exc:
         raise BadRequestError(str(exc)) from exc
     await _reload_prompts(request)
-    return AgentRecordDTO.model_validate(saved)
+    return AgentPromptSaveResponse.model_validate(saved)
 
 
-@router.delete("/{key}", response_model=AgentRecordDTO)
-async def reset_agent_prompt(key: str, request: Request) -> AgentRecordDTO:
+@router.delete("/{key}", response_model=AgentPromptResetResponse)
+async def reset_agent_prompt(key: str, request: Request) -> AgentPromptResetResponse:
     """删除用户自定义覆盖，恢复内置默认提示词。"""
     result = await reset_prompt_override(key)
     await _reload_prompts(request)
-    return AgentRecordDTO.model_validate(result)
+    return AgentPromptResetResponse.model_validate(result)
 
 
-@router.post("/preview", response_model=AgentRecordDTO)
+@router.post("/preview", response_model=AgentPromptPreviewResponse)
 async def preview_agent_prompts(
     body: AgentPromptPreviewRequest = Body(default_factory=AgentPromptPreviewRequest),
-) -> AgentRecordDTO:
+) -> AgentPromptPreviewResponse:
     """按指定场景预览组合后的完整提示词。"""
     data = await preview_prompt(
         body.target,
@@ -78,7 +81,7 @@ async def preview_agent_prompts(
         trade_mode=body.trade_mode,
         present_sections=body.present_sections,
     )
-    return AgentRecordDTO.model_validate(data)
+    return AgentPromptPreviewResponse.model_validate(data)
 
 
 __all__ = ["router"]

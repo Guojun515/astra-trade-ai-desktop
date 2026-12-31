@@ -135,3 +135,27 @@ def test_no_new_missing_response_model_or_raw_dict_body() -> None:
     }
     assert not resp_regressions, f"新增了缺少 response_model 的端点: {resp_regressions}"
     assert not body_regressions, f"新增了接收裸 dict 请求体的端点: {body_regressions}"
+
+
+def test_no_extra_allow_in_module_dtos() -> None:
+    """禁止模块 API DTO 使用 ``extra="allow"`` 透传壳，所有字段必须显式声明。"""
+    offenders: list[str] = []
+    for rel, text in _iter_backend_files():
+        if "/models/dto/" not in rel:
+            continue
+        tree = ast.parse(text, filename=rel)
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id == "ConfigDict"
+                and any(
+                    kw.arg == "extra"
+                    and isinstance(kw.value, ast.Constant)
+                    and kw.value.value == "allow"
+                    for kw in node.keywords
+                )
+            ):
+                offenders.append(rel)
+                break
+    assert not offenders, f"存在仍使用 extra='allow' 的 DTO 文件: {offenders}"

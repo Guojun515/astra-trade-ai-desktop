@@ -13,47 +13,47 @@ from astra_trade.backend.modules.trading.api.dependencies import (
     resolve_account_key,
 )
 from astra_trade.backend.modules.trading.models.dto import (
+    StrategyDTO,
     StrategyWriteRequest,
-    TradingRecordDTO,
 )
 
 router = APIRouter(tags=["trading"], dependencies=[Depends(require_auth)])
 
 
-@router.get("/api/strategies", response_model=list[TradingRecordDTO])
+@router.get("/api/strategies", response_model=list[StrategyDTO])
 async def strategies(
     runtime: Any = Depends(get_trading_runtime),
     selected: str | None = Depends(resolve_account_key),
-) -> list[TradingRecordDTO]:
+) -> list[StrategyDTO]:
     """策略列表。"""
     try:
         rows = await _service.list_strategies(runtime, selected)
     except KeyError as exc:
         raise NotFoundError(str(exc)) from exc
-    return [TradingRecordDTO.model_validate(row) for row in rows]
+    return [StrategyDTO.model_validate(row) for row in rows]
 
 
-@router.get("/api/strategies/{strategy_id}", response_model=TradingRecordDTO)
+@router.get("/api/strategies/{strategy_id}", response_model=StrategyDTO)
 async def strategy_detail(
     strategy_id: str,
     runtime: Any = Depends(get_trading_runtime),
     selected: str | None = Depends(resolve_account_key),
-) -> TradingRecordDTO:
+) -> StrategyDTO:
     """策略详情。"""
     try:
         data = await _service.get_strategy_detail(runtime, selected, strategy_id)
     except KeyError as exc:
         raise NotFoundError(str(exc)) from exc
-    return TradingRecordDTO.model_validate(data)
+    return StrategyDTO.model_validate(data)
 
 
-@router.put("/api/strategies/{strategy_id}", response_model=TradingRecordDTO)
+@router.put("/api/strategies/{strategy_id}", response_model=StrategyDTO)
 async def edit_strategy(
     strategy_id: str,
     body: StrategyWriteRequest,
     runtime: Any = Depends(get_trading_runtime),
     selected: str | None = Depends(resolve_account_key),
-) -> TradingRecordDTO:
+) -> StrategyDTO:
     """编辑未启动策略；策略归属于所选账户。"""
     try:
         data = await _service.edit_strategy_from_runtime(
@@ -65,15 +65,15 @@ async def edit_strategy(
         raise NotFoundError(str(exc)) from exc
     except Exception as exc:
         raise BadRequestError(str(exc)) from exc
-    return TradingRecordDTO.model_validate(data)
+    return StrategyDTO.model_validate(data)
 
 
-@router.post("/api/strategies", response_model=TradingRecordDTO)
+@router.post("/api/strategies", response_model=StrategyDTO)
 async def create_strategy(
     body: StrategyWriteRequest,
     runtime: Any = Depends(get_trading_runtime),
     selected: str | None = Depends(resolve_account_key),
-) -> TradingRecordDTO:
+) -> StrategyDTO:
     """创建策略；策略归属于所选账户。"""
     try:
         data = await _service.create_strategy_from_runtime(
@@ -83,16 +83,16 @@ async def create_strategy(
         raise
     except Exception as exc:
         raise BadRequestError(str(exc)) from exc
-    return TradingRecordDTO.model_validate(data)
+    return StrategyDTO.model_validate(data)
 
 
-@router.post("/api/strategies/{strategy_id}/{action}", response_model=TradingRecordDTO)
+@router.post("/api/strategies/{strategy_id}/{action}", response_model=StrategyDTO)
 async def strategy_action(
     strategy_id: str,
     action: str,
     runtime: Any = Depends(get_trading_runtime),
     selected: str | None = Depends(resolve_account_key),
-) -> TradingRecordDTO:
+) -> StrategyDTO:
     """策略启动/暂停/恢复/停止/平仓。"""
     try:
         data = await _service.run_strategy_action(runtime, selected, strategy_id, action)
@@ -102,7 +102,7 @@ async def strategy_action(
         raise NotFoundError(str(exc)) from exc
     except Exception as exc:
         raise BadRequestError(str(exc)) from exc
-    return TradingRecordDTO.model_validate(data)
+    return StrategyDTO.model_validate(data)
 
 
 __all__ = ["router"]

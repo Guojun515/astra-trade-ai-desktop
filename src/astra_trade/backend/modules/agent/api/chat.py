@@ -32,18 +32,28 @@ from astra_trade.backend.modules.agent.chat.service import (
     SkillService,
 )
 from astra_trade.backend.modules.agent.models.dto import (
-    AgentRecordDTO,
     ChatActionDecisionRequest,
+    ChatActionDTO,
+    ChatAttachmentDTO,
     ChatCommandDTO,
+    ChatExportDTO,
+    ChatMemoryDTO,
     ChatMemoryWriteRequest,
     ChatMessageSendRequest,
+    ChatMessageStartResponse,
+    ChatSessionDTO,
     ChatSessionWriteRequest,
+    ChatSettingsDTO,
     ChatSettingsUpdateRequest,
     MemoryDeleteResponse,
+    SkillDTO,
     SkillGithubInstallRequest,
+    SkillGithubItemDTO,
     SkillImportRequest,
     SkillIndexInstallRequest,
+    SkillIndexItemDTO,
     SkillMarketInstallRequest,
+    SkillMarketItemDTO,
     SkillUpdateRequest,
 )
 
@@ -52,7 +62,7 @@ router = APIRouter(tags=["chat"])
 
 @router.get(
     "/api/chat/sessions",
-    response_model=list[AgentRecordDTO],
+    response_model=list[ChatSessionDTO],
     dependencies=[Depends(require_auth)],
 )
 async def list_chat_sessions(
@@ -60,61 +70,61 @@ async def list_chat_sessions(
     search: str = Query(default=""),
     limit: int = Query(default=100, ge=1, le=500),
     runtime: Any = Depends(get_chat_runtime),
-) -> list[AgentRecordDTO]:
+) -> list[ChatSessionDTO]:
     """列出对话会话。"""
     rows = await runtime.list_sessions(
         include_archived=include_archived,
         search=search,
         limit=limit,
     )
-    return [AgentRecordDTO.model_validate(row) for row in rows]
+    return [ChatSessionDTO.model_validate(row) for row in rows]
 
 
 @router.post(
     "/api/chat/sessions",
-    response_model=AgentRecordDTO,
+    response_model=ChatSessionDTO,
     dependencies=[Depends(require_auth)],
 )
 async def create_chat_session(
     body: ChatSessionWriteRequest = Body(default_factory=ChatSessionWriteRequest),
     runtime: Any = Depends(get_chat_runtime),
-) -> AgentRecordDTO:
+) -> ChatSessionDTO:
     """创建新对话会话。"""
     data = await runtime.create_session(body.model_dump(exclude_unset=True))
-    return AgentRecordDTO.model_validate(data)
+    return ChatSessionDTO.model_validate(data)
 
 
 @router.get(
     "/api/chat/sessions/{session_id}",
-    response_model=AgentRecordDTO,
+    response_model=ChatSessionDTO,
     dependencies=[Depends(require_auth)],
 )
 async def get_chat_session(
     session_id: str,
     runtime: Any = Depends(get_chat_runtime),
-) -> AgentRecordDTO:
+) -> ChatSessionDTO:
     """获取会话详情及历史消息。"""
     detail = await runtime.get_session_detail(session_id)
     if detail is None:
         raise NotFoundError(f"会话不存在: {session_id}")
-    return AgentRecordDTO.model_validate(detail)
+    return ChatSessionDTO.model_validate(detail)
 
 
 @router.put(
     "/api/chat/sessions/{session_id}",
-    response_model=AgentRecordDTO,
+    response_model=ChatSessionDTO,
     dependencies=[Depends(require_auth)],
 )
 async def update_chat_session(
     session_id: str,
     body: ChatSessionWriteRequest = Body(default_factory=ChatSessionWriteRequest),
     runtime: Any = Depends(get_chat_runtime),
-) -> AgentRecordDTO:
+) -> ChatSessionDTO:
     """更新会话标题、模型、权限或激活技能。"""
     updated = await runtime.update_session(session_id, body.model_dump(exclude_unset=True))
     if updated is None:
         raise NotFoundError(f"会话不存在: {session_id}")
-    return AgentRecordDTO.model_validate(updated)
+    return ChatSessionDTO.model_validate(updated)
 
 
 @router.delete(
@@ -135,14 +145,14 @@ async def delete_chat_session(
 
 @router.post(
     "/api/chat/sessions/{session_id}/messages",
-    response_model=AgentRecordDTO,
+    response_model=ChatMessageStartResponse,
     dependencies=[Depends(require_auth)],
 )
 async def send_chat_message(
     session_id: str,
     body: ChatMessageSendRequest = Body(default_factory=ChatMessageSendRequest),
     runtime: Any = Depends(get_chat_runtime),
-) -> AgentRecordDTO:
+) -> ChatMessageStartResponse:
     """发送用户消息并异步启动对话轮次。"""
     effort = str(body.reasoning_effort or "").strip().lower() or None
     try:
@@ -157,7 +167,7 @@ async def send_chat_message(
         raise NotFoundError(str(exc)) from exc
     except ValueError as exc:
         raise BadRequestError(str(exc)) from exc
-    return AgentRecordDTO.model_validate(data)
+    return ChatMessageStartResponse.model_validate(data)
 
 
 @router.post(
@@ -175,14 +185,14 @@ async def cancel_chat_run(
 
 @router.post(
     "/api/chat/attachments",
-    response_model=AgentRecordDTO,
+    response_model=ChatAttachmentDTO,
     dependencies=[Depends(require_auth)],
 )
 async def upload_chat_attachment(
     session_id: str = Form(...),
     file: UploadFile = File(...),
     runtime: Any = Depends(get_chat_runtime),
-) -> AgentRecordDTO:
+) -> ChatAttachmentDTO:
     """上传并解析对话附件。"""
     data = await file.read()
     try:
@@ -196,88 +206,88 @@ async def upload_chat_attachment(
         raise NotFoundError(str(exc)) from exc
     except ValueError as exc:
         raise BadRequestError(str(exc)) from exc
-    return AgentRecordDTO.model_validate(saved)
+    return ChatAttachmentDTO.model_validate(saved)
 
 
 @router.get(
     "/api/chat/exports/{export_id}",
-    response_model=AgentRecordDTO,
+    response_model=ChatExportDTO,
     dependencies=[Depends(require_auth)],
 )
 async def get_chat_export(
     export_id: str,
     runtime: Any = Depends(get_chat_runtime),
-) -> AgentRecordDTO:
+) -> ChatExportDTO:
     """获取导出记录元数据。"""
     record = await runtime.get_export(export_id)
     if record is None:
         raise NotFoundError(f"导出记录不存在: {export_id}")
-    return AgentRecordDTO.model_validate(record)
+    return ChatExportDTO.model_validate(record)
 
 
 @router.get(
     "/api/chat/settings",
-    response_model=AgentRecordDTO,
+    response_model=ChatSettingsDTO,
     dependencies=[Depends(require_auth)],
 )
-async def get_chat_settings(runtime: Any = Depends(get_chat_runtime)) -> AgentRecordDTO:
+async def get_chat_settings(runtime: Any = Depends(get_chat_runtime)) -> ChatSettingsDTO:
     """读取对话全局设置。"""
-    return AgentRecordDTO.model_validate(runtime.get_chat_settings())
+    return ChatSettingsDTO.model_validate(runtime.get_chat_settings())
 
 
 @router.put(
     "/api/chat/settings",
-    response_model=AgentRecordDTO,
+    response_model=ChatSettingsDTO,
     dependencies=[Depends(require_auth)],
 )
 async def update_chat_settings(
     body: ChatSettingsUpdateRequest = Body(default_factory=ChatSettingsUpdateRequest),
     runtime: Any = Depends(get_chat_runtime),
-) -> AgentRecordDTO:
+) -> ChatSettingsDTO:
     """更新并持久化对话全局设置。"""
     data = await runtime.save_chat_settings(body.model_dump(exclude_unset=True))
-    return AgentRecordDTO.model_validate(data)
+    return ChatSettingsDTO.model_validate(data)
 
 
 @router.get(
     "/api/chat/memories",
-    response_model=list[AgentRecordDTO],
+    response_model=list[ChatMemoryDTO],
     dependencies=[Depends(require_auth)],
 )
 async def list_chat_memories(
     runtime: Any = Depends(get_chat_runtime),
-) -> list[AgentRecordDTO]:
+) -> list[ChatMemoryDTO]:
     """列出持久化对话记忆。"""
-    return [AgentRecordDTO.model_validate(row) for row in runtime.list_memories()]
+    return [ChatMemoryDTO.model_validate(row) for row in runtime.list_memories()]
 
 
 @router.post(
     "/api/chat/memories",
-    response_model=AgentRecordDTO,
+    response_model=ChatMemoryDTO,
     dependencies=[Depends(require_auth)],
 )
 async def create_chat_memory(
     body: ChatMemoryWriteRequest = Body(default_factory=ChatMemoryWriteRequest),
     runtime: Any = Depends(get_chat_runtime),
-) -> AgentRecordDTO:
+) -> ChatMemoryDTO:
     """创建对话记忆。"""
     try:
         data = await runtime.create_memory(body.model_dump(exclude_unset=True))
     except ValueError as exc:
         raise BadRequestError(str(exc)) from exc
-    return AgentRecordDTO.model_validate(data)
+    return ChatMemoryDTO.model_validate(data)
 
 
 @router.put(
     "/api/chat/memories/{memory_id}",
-    response_model=AgentRecordDTO,
+    response_model=ChatMemoryDTO,
     dependencies=[Depends(require_auth)],
 )
 async def update_chat_memory(
     memory_id: str,
     body: ChatMemoryWriteRequest = Body(default_factory=ChatMemoryWriteRequest),
     runtime: Any = Depends(get_chat_runtime),
-) -> AgentRecordDTO:
+) -> ChatMemoryDTO:
     """更新指定对话记忆。"""
     try:
         data = await runtime.update_memory(memory_id, body.model_dump(exclude_unset=True))
@@ -285,7 +295,7 @@ async def update_chat_memory(
         raise NotFoundError(str(exc)) from exc
     except ValueError as exc:
         raise BadRequestError(str(exc)) from exc
-    return AgentRecordDTO.model_validate(data)
+    return ChatMemoryDTO.model_validate(data)
 
 
 @router.delete(
@@ -318,57 +328,57 @@ async def list_chat_commands(
 
 @router.post(
     "/api/chat/actions/{action_id}/confirm",
-    response_model=AgentRecordDTO,
+    response_model=ChatActionDTO,
     dependencies=[Depends(require_auth)],
 )
 async def confirm_chat_action(
     action_id: str,
     body: ChatActionDecisionRequest = Body(default_factory=ChatActionDecisionRequest),
     runtime: Any = Depends(get_chat_runtime),
-) -> AgentRecordDTO:
+) -> ChatActionDTO:
     """人工确认并执行待审批提案卡片。"""
     try:
         data = await runtime.confirm_action(action_id, body.model_dump(exclude_unset=True))
     except ValueError as exc:
         raise BadRequestError(str(exc)) from exc
-    return AgentRecordDTO.model_validate(data)
+    return ChatActionDTO.model_validate(data)
 
 
 @router.post(
     "/api/chat/actions/{action_id}/reject",
-    response_model=AgentRecordDTO,
+    response_model=ChatActionDTO,
     dependencies=[Depends(require_auth)],
 )
 async def reject_chat_action(
     action_id: str,
     body: ChatActionDecisionRequest = Body(default_factory=ChatActionDecisionRequest),
     runtime: Any = Depends(get_chat_runtime),
-) -> AgentRecordDTO:
+) -> ChatActionDTO:
     """人工拒绝待审批提案卡片。"""
     try:
         data = runtime.reject_action(action_id, body.model_dump(exclude_unset=True))
     except ValueError as exc:
         raise BadRequestError(str(exc)) from exc
-    return AgentRecordDTO.model_validate(data)
+    return ChatActionDTO.model_validate(data)
 
 
 @router.get(
     "/api/skills",
-    response_model=list[AgentRecordDTO],
+    response_model=list[SkillDTO],
     dependencies=[Depends(require_auth)],
 )
-async def list_skills() -> list[AgentRecordDTO]:
+async def list_skills() -> list[SkillDTO]:
     """列出已安装 Skill。"""
     rows = await SkillService().list_skills()
-    return [AgentRecordDTO.model_validate(row) for row in rows]
+    return [SkillDTO.model_validate(row) for row in rows]
 
 
 @router.get(
     "/api/skills/index",
-    response_model=list[AgentRecordDTO],
+    response_model=list[SkillIndexItemDTO],
     dependencies=[Depends(require_auth)],
 )
-async def preview_skill_index(index_url: str = Query(default="")) -> list[AgentRecordDTO]:
+async def preview_skill_index(index_url: str = Query(default="")) -> list[SkillIndexItemDTO]:
     """预览远程 Skill 索引。"""
     if not index_url.strip():
         return []
@@ -376,17 +386,17 @@ async def preview_skill_index(index_url: str = Query(default="")) -> list[AgentR
         rows = await SkillService().preview_index(index_url)
     except SkillIndexError as exc:
         raise BadRequestError(str(exc)) from exc
-    return [AgentRecordDTO.model_validate(row) for row in rows]
+    return [SkillIndexItemDTO.model_validate(row) for row in rows]
 
 
 @router.post(
     "/api/skills/index/install",
-    response_model=AgentRecordDTO,
+    response_model=SkillDTO,
     dependencies=[Depends(require_auth)],
 )
 async def install_skill_from_index(
     body: SkillIndexInstallRequest = Body(default_factory=SkillIndexInstallRequest),
-) -> AgentRecordDTO:
+) -> SkillDTO:
     """从远程索引安装 Skill。"""
     download_url = body.download_url.strip()
     expected_sha256 = body.sha256.strip()
@@ -396,34 +406,34 @@ async def install_skill_from_index(
         data = await SkillService().import_from_index(download_url, expected_sha256)
     except (SkillIndexError, SkillManifestError) as exc:
         raise BadRequestError(str(exc)) from exc
-    return AgentRecordDTO.model_validate(data)
+    return SkillDTO.model_validate(data)
 
 
 @router.get(
     "/api/skills/github",
-    response_model=list[AgentRecordDTO],
+    response_model=list[SkillGithubItemDTO],
     dependencies=[Depends(require_auth)],
 )
 async def browse_github_skill_repo(
     repo: str = Query(default="anthropics/skills"),
     path: str = Query(default="skills"),
-) -> list[AgentRecordDTO]:
+) -> list[SkillGithubItemDTO]:
     """浏览 GitHub Skill 仓库目录。"""
     try:
         rows = await SkillService().browse_github(repo=repo, path=path)
     except SkillIndexError as exc:
         raise BadRequestError(str(exc)) from exc
-    return [AgentRecordDTO.model_validate(row) for row in rows]
+    return [SkillGithubItemDTO.model_validate(row) for row in rows]
 
 
 @router.post(
     "/api/skills/github/install",
-    response_model=AgentRecordDTO,
+    response_model=SkillDTO,
     dependencies=[Depends(require_auth)],
 )
 async def install_skill_from_github(
     body: SkillGithubInstallRequest = Body(default_factory=SkillGithubInstallRequest),
-) -> AgentRecordDTO:
+) -> SkillDTO:
     """从 GitHub 原始 SKILL.md 安装 Skill。"""
     raw_skill_md = body.raw_skill_md.strip()
     if not raw_skill_md:
@@ -432,34 +442,34 @@ async def install_skill_from_github(
         data = await SkillService().import_from_github(raw_skill_md)
     except (SkillIndexError, SkillManifestError) as exc:
         raise BadRequestError(str(exc)) from exc
-    return AgentRecordDTO.model_validate(data)
+    return SkillDTO.model_validate(data)
 
 
 @router.get(
     "/api/skills/market",
-    response_model=list[AgentRecordDTO],
+    response_model=list[SkillMarketItemDTO],
     dependencies=[Depends(require_auth)],
 )
 async def search_skills_market(
     q: str = Query(default="trading"),
     limit: int = Query(default=30, ge=1, le=100),
-) -> list[AgentRecordDTO]:
+) -> list[SkillMarketItemDTO]:
     """搜索远程 Skill 市场。"""
     try:
         rows = await SkillService().search_market(q, limit=limit)
     except SkillIndexError as exc:
         raise BadRequestError(str(exc)) from exc
-    return [AgentRecordDTO.model_validate(row) for row in rows]
+    return [SkillMarketItemDTO.model_validate(row) for row in rows]
 
 
 @router.post(
     "/api/skills/market/install",
-    response_model=AgentRecordDTO,
+    response_model=SkillDTO,
     dependencies=[Depends(require_auth)],
 )
 async def install_skill_from_market(
     body: SkillMarketInstallRequest = Body(default_factory=SkillMarketInstallRequest),
-) -> AgentRecordDTO:
+) -> SkillDTO:
     """从市场安装指定 Skill。"""
     repo = body.repo.strip()
     skill_id = body.skill_id.strip()
@@ -469,17 +479,17 @@ async def install_skill_from_market(
         data = await SkillService().import_from_market(repo, skill_id)
     except (SkillIndexError, SkillManifestError) as exc:
         raise BadRequestError(str(exc)) from exc
-    return AgentRecordDTO.model_validate(data)
+    return SkillDTO.model_validate(data)
 
 
 @router.post(
     "/api/skills/import",
-    response_model=AgentRecordDTO,
+    response_model=SkillDTO,
     dependencies=[Depends(require_auth)],
 )
 async def import_skill(
     body: SkillImportRequest = Body(default_factory=SkillImportRequest),
-) -> AgentRecordDTO:
+) -> SkillDTO:
     """从本地路径导入 Skill。"""
     source_path = body.source_path.strip()
     if not source_path:
@@ -488,23 +498,23 @@ async def import_skill(
         data = await SkillService().import_local(source_path)
     except SkillManifestError as exc:
         raise BadRequestError(str(exc)) from exc
-    return AgentRecordDTO.model_validate(data)
+    return SkillDTO.model_validate(data)
 
 
 @router.put(
     "/api/skills/{skill_id}",
-    response_model=AgentRecordDTO,
+    response_model=SkillDTO,
     dependencies=[Depends(require_auth)],
 )
 async def update_skill(
     skill_id: str,
     body: SkillUpdateRequest = Body(default_factory=SkillUpdateRequest),
-) -> AgentRecordDTO:
+) -> SkillDTO:
     """启用或停用指定 Skill。"""
     updated = await SkillService().set_enabled(skill_id, body.enabled)
     if updated is None:
         raise NotFoundError(f"Skill 不存在: {skill_id}")
-    return AgentRecordDTO.model_validate(updated)
+    return SkillDTO.model_validate(updated)
 
 
 @router.delete(

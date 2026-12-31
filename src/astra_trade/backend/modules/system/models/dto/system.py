@@ -1,4 +1,4 @@
-"""系统模块 API DTO 定义。"""
+"""系统模块 API DTO 定义（全显式强类型字段）。"""
 
 from __future__ import annotations
 
@@ -12,11 +12,15 @@ from astra_trade.backend.infra.http import HealthResponse as HealthResponse
 class ShutdownResponse(BaseModel):
     """后台优雅退出响应。"""
 
+    model_config = ConfigDict(extra="ignore")
+
     status: str = "shutting_down"
 
 
 class SystemInfoDTO(BaseModel):
     """系统与数据库状态信息响应。"""
+
+    model_config = ConfigDict(extra="ignore")
 
     version: str
     environment: str
@@ -46,6 +50,8 @@ class SystemCleanupRequest(BaseModel):
 class SystemCleanupResponse(BaseModel):
     """系统清理执行结果响应。"""
 
+    model_config = ConfigDict(extra="ignore")
+
     scope: str
     released_bytes: int = 0
     before: dict[str, int | None] = Field(default_factory=dict)
@@ -56,6 +62,8 @@ class SystemCleanupResponse(BaseModel):
 
 class UiSettingsDTO(BaseModel):
     """桌面端与展示偏好设置。"""
+
+    model_config = ConfigDict(extra="ignore")
 
     theme: str = "light"
     close_action: str = "background"
@@ -85,27 +93,40 @@ class UiSettingsUpdateRequest(BaseModel):
 class SettingSpecDTO(BaseModel):
     """可修改系统参数元数据声明。"""
 
-    model_config = ConfigDict(extra="allow")
+    model_config = ConfigDict(extra="ignore")
 
     key: str
     scope: Literal["global", "account", "symbol"] | str = "global"
     type: str = "str"
     title: str = ""
     description: str = ""
+    constraints: dict[str, Any] = Field(default_factory=dict)
+    risk_direction: str = ""
+    level_tighten: str = "L2"
+    level_loosen: str = "L3"
+    locked: bool = False
+    reader: str = ""
+    writer: str = ""
+    requires_reload: list[str] = Field(default_factory=list)
 
 
 class ConfigChangeDTO(BaseModel):
     """系统参数变更留痕记录。"""
 
-    model_config = ConfigDict(extra="allow")
+    model_config = ConfigDict(extra="ignore")
 
     id: int | None = None
     config_key: str = ""
     old_value: Any = None
     new_value: Any = None
+    risk_level: str = "L2"
+    status: str = "applied"
     changed_by: str = ""
     reason: str = ""
+    request_id: str = ""
     changed_at_ms: int | None = None
+    rolled_back_at_ms: int | None = None
+    rolled_back_by: str | None = None
 
 
 class ConfigChangeRollbackRequest(BaseModel):

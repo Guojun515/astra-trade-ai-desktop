@@ -16,21 +16,28 @@ from astra_trade.backend.infra.http import (
 from astra_trade.backend.modules.agent.api.dependencies import get_agent_runtime
 from astra_trade.backend.modules.agent.auto import service as _service
 from astra_trade.backend.modules.agent.models.dto import (
-    AgentRecordDTO,
+    AgentDecisionDTO,
+    AgentExecutionDTO,
+    AgentRunResponse,
+    AgentStatusDTO,
+    AgentToolCallDTO,
+    MarketSignalDTO,
+    SetupConfigDTO,
     SetupConfigUpdateRequest,
+    SignalPerformanceResponse,
     SignalScanRequest,
 )
 
 router = APIRouter(prefix="/api/agent", tags=["agent"], dependencies=[Depends(require_auth)])
 
 
-@router.get("/status", response_model=AgentRecordDTO)
-async def agent_status(runtime: Any = Depends(get_agent_runtime)) -> AgentRecordDTO:
+@router.get("/status", response_model=AgentStatusDTO)
+async def agent_status(runtime: Any = Depends(get_agent_runtime)) -> AgentStatusDTO:
     """Agent 状态。"""
-    return AgentRecordDTO.model_validate(runtime.status())
+    return AgentStatusDTO.model_validate(runtime.status())
 
 
-@router.get("/decisions", response_model=list[AgentRecordDTO])
+@router.get("/decisions", response_model=list[AgentDecisionDTO])
 async def agent_decisions(
     limit: int = Query(default=100, ge=1, le=500),
     before_ms: int | None = Query(default=None),
@@ -39,7 +46,7 @@ async def agent_decisions(
     symbol: str | None = Query(default=None),
     action: str | None = Query(default=None),
     runtime: Any = Depends(get_agent_runtime),
-) -> list[AgentRecordDTO]:
+) -> list[AgentDecisionDTO]:
     """AI 决策记录（支持游标分页与筛选）。"""
     rows = await _service.list_decisions(
         runtime,
@@ -50,39 +57,39 @@ async def agent_decisions(
         symbol=symbol,
         action=action,
     )
-    return [AgentRecordDTO.model_validate(row) for row in rows]
+    return [AgentDecisionDTO.model_validate(row) for row in rows]
 
 
-@router.get("/executions", response_model=list[AgentRecordDTO])
+@router.get("/executions", response_model=list[AgentExecutionDTO])
 async def agent_executions(
     limit: int = Query(default=100, ge=1, le=1000),
     status: str | None = Query(default=None),
     runtime: Any = Depends(get_agent_runtime),
-) -> list[AgentRecordDTO]:
+) -> list[AgentExecutionDTO]:
     """Agent 运行记录（用于呈现失败轮次）。"""
     rows = await _service.list_executions(runtime, limit=limit, status=status)
-    return [AgentRecordDTO.model_validate(row) for row in rows]
+    return [AgentExecutionDTO.model_validate(row) for row in rows]
 
 
-@router.get("/tool-calls", response_model=list[AgentRecordDTO])
+@router.get("/tool-calls", response_model=list[AgentToolCallDTO])
 async def agent_tool_calls(
     limit: int = Query(default=200, ge=1, le=1000),
     execution_ids: str | None = Query(default=None),
     runtime: Any = Depends(get_agent_runtime),
-) -> list[AgentRecordDTO]:
+) -> list[AgentToolCallDTO]:
     """工具调用记录（支持按运行 ID 批量筛选）。"""
     rows = await _service.list_tool_calls(runtime, limit=limit, execution_ids=execution_ids)
-    return [AgentRecordDTO.model_validate(row) for row in rows]
+    return [AgentToolCallDTO.model_validate(row) for row in rows]
 
 
-@router.get("/signals", response_model=list[AgentRecordDTO])
+@router.get("/signals", response_model=list[MarketSignalDTO])
 async def agent_signals(
     symbol: str | None = Query(default=None),
     status: str | None = Query(default=None),
     setup_type: str | None = Query(default=None),
     limit: int = Query(default=100, ge=1, le=500),
     runtime: Any = Depends(get_agent_runtime),
-) -> list[AgentRecordDTO]:
+) -> list[MarketSignalDTO]:
     """波段/多周期候选与被拦截信号流水。"""
     rows = await _service.list_signals(
         runtime,
@@ -91,64 +98,64 @@ async def agent_signals(
         setup_type=setup_type,
         limit=limit,
     )
-    return [AgentRecordDTO.model_validate(row) for row in rows]
+    return [MarketSignalDTO.model_validate(row) for row in rows]
 
 
-@router.get("/signals/performance", response_model=AgentRecordDTO)
+@router.get("/signals/performance", response_model=SignalPerformanceResponse)
 async def agent_signals_performance(
     horizon: str = Query(default="24h"),
     runtime: Any = Depends(get_agent_runtime),
-) -> AgentRecordDTO:
+) -> SignalPerformanceResponse:
     """按形态聚合信号事后期望 R、胜率与 LLM 否决归因。"""
     data = await _service.signals_performance(runtime, horizon=horizon)
-    return AgentRecordDTO.model_validate(data)
+    return SignalPerformanceResponse.model_validate(data)
 
 
-@router.post("/signals/scan", response_model=list[AgentRecordDTO])
+@router.post("/signals/scan", response_model=list[MarketSignalDTO])
 async def agent_signals_scan(
     body: SignalScanRequest = Body(default_factory=SignalScanRequest),
     runtime: Any = Depends(get_agent_runtime),
-) -> list[AgentRecordDTO]:
+) -> list[MarketSignalDTO]:
     """手动触发一次全币种（或指定币种）确定性机会扫描。"""
     symbols = [s.strip() for s in (body.symbols or []) if s.strip()] or None
     try:
         rows = await _service.scan_signals(runtime, symbols)
     except RuntimeError as exc:
         raise ServiceUnavailableError(str(exc)) from exc
-    return [AgentRecordDTO.model_validate(row) for row in rows]
+    return [MarketSignalDTO.model_validate(row) for row in rows]
 
 
-@router.get("/signals/{signal_id}", response_model=AgentRecordDTO)
+@router.get("/signals/{signal_id}", response_model=MarketSignalDTO)
 async def agent_signal_detail(
     signal_id: str,
     runtime: Any = Depends(get_agent_runtime),
-) -> AgentRecordDTO:
+) -> MarketSignalDTO:
     """单条信号详情（含 12 项闸门明细与多窗口结果）。"""
     try:
         data = await _service.signal_detail(runtime, signal_id)
     except _service.SignalNotFoundError as exc:
         raise NotFoundError(str(exc)) from exc
-    return AgentRecordDTO.model_validate(data)
+    return MarketSignalDTO.model_validate(data)
 
 
-@router.get("/setup-config", response_model=AgentRecordDTO)
+@router.get("/setup-config", response_model=SetupConfigDTO)
 async def get_setup_config(
     exchange_id: int | None = Query(default=None),
     account_id: int | None = Query(default=None),
     runtime: Any = Depends(get_agent_runtime),
-) -> AgentRecordDTO:
+) -> SetupConfigDTO:
     """读取机会引擎模式、扫盘周期预设与闸门配置。"""
     data = await _service.get_setup_config(runtime, exchange_id=exchange_id, account_id=account_id)
-    return AgentRecordDTO.model_validate(data)
+    return SetupConfigDTO.model_validate(data)
 
 
-@router.put("/setup-config", response_model=AgentRecordDTO)
+@router.put("/setup-config", response_model=SetupConfigDTO)
 async def update_setup_config(
     body: SetupConfigUpdateRequest,
     exchange_id: int | None = Query(default=None),
     account_id: int | None = Query(default=None),
     runtime: Any = Depends(get_agent_runtime),
-) -> AgentRecordDTO:
+) -> SetupConfigDTO:
     """更新机会引擎模式、扫盘周期预设与闸门配置。"""
     data = await _service.update_setup_config(
         runtime,
@@ -156,11 +163,11 @@ async def update_setup_config(
         exchange_id=exchange_id,
         account_id=account_id,
     )
-    return AgentRecordDTO.model_validate(data)
+    return SetupConfigDTO.model_validate(data)
 
 
-@router.post("/run", response_model=AgentRecordDTO)
-async def agent_run(runtime: Any = Depends(get_agent_runtime)) -> AgentRecordDTO:
+@router.post("/run", response_model=AgentRunResponse)
+async def agent_run(runtime: Any = Depends(get_agent_runtime)) -> AgentRunResponse:
     """手动触发一次 Agent 分析。"""
     try:
         data = await _service.run_once(runtime)
@@ -168,7 +175,7 @@ async def agent_run(runtime: Any = Depends(get_agent_runtime)) -> AgentRecordDTO
         raise
     except Exception as exc:
         raise BadRequestError(str(exc)) from exc
-    return AgentRecordDTO.model_validate(data)
+    return AgentRunResponse.model_validate(data)
 
 
 __all__ = ["router"]

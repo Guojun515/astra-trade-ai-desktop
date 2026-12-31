@@ -1,4 +1,4 @@
-"""LLM 模块 HTTP API 请求与响应 DTO。"""
+"""LLM 模块 HTTP API 请求与响应 DTO（全显式强类型字段）。"""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 class AIProviderWriteRequest(BaseModel):
     """创建或更新模型供应商请求体。"""
 
-    model_config = ConfigDict(extra="allow")
+    model_config = ConfigDict(extra="ignore")
 
     provider_id: str | None = None
     name: str | None = None
@@ -24,6 +24,8 @@ class AIProviderWriteRequest(BaseModel):
 
 class AIProviderDTO(BaseModel):
     """模型供应商视图（不包含明文 Key）。"""
+
+    model_config = ConfigDict(extra="ignore")
 
     provider_id: str
     name: str
@@ -39,7 +41,7 @@ class AIProviderDTO(BaseModel):
 class AIProviderTestResponse(BaseModel):
     """供应商下全量模型连通测试汇总响应。"""
 
-    model_config = ConfigDict(extra="allow")
+    model_config = ConfigDict(extra="ignore")
 
     provider_id: str
     provider_name: str
@@ -53,7 +55,7 @@ class AIProviderTestResponse(BaseModel):
 class AIModelWriteRequest(BaseModel):
     """创建或更新模型请求体。"""
 
-    model_config = ConfigDict(extra="allow")
+    model_config = ConfigDict(extra="ignore")
 
     model_id: str | None = None
     provider_id: str = ""
@@ -74,6 +76,8 @@ class AIModelWriteRequest(BaseModel):
 
 class AIModelDTO(BaseModel):
     """模型视图。"""
+
+    model_config = ConfigDict(extra="ignore")
 
     model_id: str
     provider_id: str
@@ -98,15 +102,20 @@ class AIModelDTO(BaseModel):
 class AIModelTestResponse(BaseModel):
     """单模型连通测试响应。"""
 
-    model_config = ConfigDict(extra="allow")
+    model_config = ConfigDict(extra="ignore")
 
+    model_id: str = ""
+    model_name: str = ""
     provider_name: str = ""
     ok: bool = False
+    latency_ms: int | None = None
     message: str = ""
 
 
 class AITaskDTO(BaseModel):
     """固定任务清单及当前绑定模型视图。"""
+
+    model_config = ConfigDict(extra="ignore")
 
     task: str
     label: str
@@ -127,12 +136,16 @@ class AITaskBindRequest(BaseModel):
 class AITaskBindResponse(BaseModel):
     """任务绑定响应。"""
 
+    model_config = ConfigDict(extra="ignore")
+
     task: str
     model_id: str | None = None
 
 
 class AgentRuntimeConfigDTO(BaseModel):
     """Agent 运行时配置视图。"""
+
+    model_config = ConfigDict(extra="ignore")
 
     enabled: bool = False
     interval_seconds: float = 300.0
@@ -156,13 +169,35 @@ class AgentRuntimeConfigUpdateRequest(BaseModel):
 class TokenStatsDTO(BaseModel):
     """Token 用量统计响应。"""
 
-    model_config = ConfigDict(extra="allow")
+    model_config = ConfigDict(extra="ignore")
+
+    total: dict[str, Any] = Field(default_factory=dict)
+    models: list[dict[str, Any]] = Field(default_factory=list)
+    daily: list[dict[str, Any]] = Field(default_factory=list)
+    monthly: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class ModelCallLogDTO(BaseModel):
     """单次模型调用审计日志。"""
 
-    model_config = ConfigDict(extra="allow")
+    model_config = ConfigDict(extra="ignore")
+
+    call_id: str = ""
+    execution_id: str = ""
+    exchange_id: int = 0
+    account_id: int = 0
+    account_label: str = ""
+    model_id: str = ""
+    model: str = ""
+    task: str = ""
+    status: str = ""
+    request: Any = None
+    response: str = ""
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    latency_ms: int = 0
+    error: str = ""
+    created_at_ms: int = 0
 
 
 __all__ = [

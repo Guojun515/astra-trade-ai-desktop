@@ -404,7 +404,9 @@ def test_worker_strategy_edit_uses_tool() -> None:
         )
 
     assert response.status_code == 200
-    assert response.json() == {"strategy_id": "str_1", "status": "draft"}
+    payload = response.json()
+    assert payload["strategy_id"] == "str_1"
+    assert payload["status"] == "draft"
     assert runtime.tools.calls[-1] == (
         "edit_strategy",
         {"name": "新名称", "strategy_id": "str_1"},
