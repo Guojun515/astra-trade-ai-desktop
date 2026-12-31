@@ -155,6 +155,7 @@ async def test_latest_fill_times_and_direct_occupied_notional(
 ) -> None:
     """批量查询最近成交时间覆盖 DIRECT 策略，且运行中持仓按实际持仓名义额统计。"""
     from decimal import Decimal
+
     from astra_trade.backend.modules.trading.common.risk_helpers import _occupied_maps
     from astra_trade.common.domain.risk import total_occupied_notional
     from astra_trade.common.domain.strategy import StrategyEventType

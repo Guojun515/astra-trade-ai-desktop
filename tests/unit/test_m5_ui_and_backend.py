@@ -76,13 +76,13 @@ def test_backend_prompts_crud_and_preview(backend_client: TestClient) -> None:
     assert resp.status_code == 200
     items = resp.json()
     keys = {item["key"]: item for item in items}
-    assert "decision.safety" in keys
-    assert keys["decision.safety"]["locked"] is True
-    assert "decision.role" in keys
+    assert "chat.safety" in keys
+    assert keys["chat.safety"]["locked"] is True
+    assert "report.daily_review" in keys
 
     # 锁定段不可覆盖
     locked_resp = backend_client.put(
-        "/api/agent/prompts/decision.safety",
+        "/api/agent/prompts/chat.safety",
         headers=HEADERS,
         json={"content": "hacked", "mode": "replace"},
     )
@@ -90,22 +90,22 @@ def test_backend_prompts_crud_and_preview(backend_client: TestClient) -> None:
 
     # 可编辑段保存 + 预览 + 重置
     save_resp = backend_client.put(
-        "/api/agent/prompts/decision.role",
+        "/api/agent/prompts/report.daily_review",
         headers=HEADERS,
-        json={"content": "你是谨慎的量化交易员。", "mode": "replace"},
+        json={"content": "你是谨慎的量化复盘分析师。${fact_snapshot}", "mode": "replace"},
     )
     assert save_resp.status_code == 200
-    assert "你是谨慎的量化交易员。" in save_resp.json()["rendered_content"]
+    assert "你是谨慎的量化复盘分析师。" in save_resp.json()["rendered_content"]
 
     preview_resp = backend_client.post(
         "/api/agent/prompts/preview",
         headers=HEADERS,
-        json={"target": "agent.decision", "reason": "scheduled", "trade_mode": "AUTO"},
+        json={"target": "report.generator", "reason": "scheduled", "trade_mode": "AUTO"},
     )
     assert preview_resp.status_code == 200
-    assert "你是谨慎的量化交易员。" in preview_resp.json()["content"]
+    assert "你是谨慎的量化复盘分析师。" in preview_resp.json()["content"]
 
-    reset_resp = backend_client.delete("/api/agent/prompts/decision.role", headers=HEADERS)
+    reset_resp = backend_client.delete("/api/agent/prompts/report.daily_review", headers=HEADERS)
     assert reset_resp.status_code == 200
     assert reset_resp.json()["reset"] is True
 

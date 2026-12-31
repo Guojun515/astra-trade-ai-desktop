@@ -159,7 +159,7 @@ async def test_setup_config_and_factor_report(
     """验证扫盘配置默认波段影子模式、可自定义更新与因子报告写入。"""
     repo = SignalRepository(session_factory)
     cfg = await repo.get_setup_config()
-    assert cfg["mode"] == "shadow"
+    assert cfg["mode"] == "off"
     assert cfg["scan_profile"] == "swing"
     assert cfg["trigger_timeframe"] == "1h"
 

@@ -308,10 +308,10 @@ def test_agent_config_prompt_tab_displays_real_prompts(monkeypatch: pytest.Monke
     assert "第三阶段" not in text
     assert "{{" not in text
 
-    QTest.mouseClick(page._prompt_items["scenario.reverse_probe"], Qt.MouseButton.LeftButton)
+    QTest.mouseClick(page._prompt_items["report.daily_review"], Qt.MouseButton.LeftButton)
     app.processEvents()
-    reverse_text = sections["scenario.reverse_probe"].template
-    assert page.prompt_editor.toPlainText() == reverse_text
+    report_text = sections["report.daily_review"].template
+    assert page.prompt_editor.toPlainText() == report_text
 
     copied: list[str] = []
 
@@ -322,7 +322,7 @@ def test_agent_config_prompt_tab_displays_real_prompts(monkeypatch: pytest.Monke
     monkeypatch.setattr(QApplication, "clipboard", staticmethod(lambda: _FakeClipboard()))
     page.copy_prompt_btn.click()
     app.processEvents()
-    assert copied == [reverse_text]
+    assert copied == [report_text]
 
     page.deleteLater()
     context.close()

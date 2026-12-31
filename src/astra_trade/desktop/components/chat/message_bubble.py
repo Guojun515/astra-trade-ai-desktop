@@ -53,6 +53,7 @@ class MarkdownCopyDialog(QDialog):
     """展示完整 Markdown 原文的弹窗：支持默认复制全部与自由划选局部复制。"""
 
     def __init__(self, markdown_text: str, parent: QWidget | None = None) -> None:
+        """初始化 Markdown 原文复制弹窗。"""
         super().__init__(parent)
         self._markdown_text = markdown_text
         self.setWindowTitle("Markdown 原文")

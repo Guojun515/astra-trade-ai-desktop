@@ -93,13 +93,19 @@ class LlmRouter:
         """按任务调用模型，并带上该模型的采样参数。"""
         route = self.route_for(task)
         effective_max_tokens = route.max_tokens if max_tokens is None else max_tokens
-        kwargs = {"reasoning_effort": route.reasoning_effort} if route.reasoning_effort else {}
-        response = await route.client.complete(
-            messages,
-            temperature=route.temperature,
-            max_tokens=effective_max_tokens,
-            **kwargs,
-        )
+        if route.reasoning_effort:
+            response = await route.client.complete(
+                messages,
+                temperature=route.temperature,
+                max_tokens=effective_max_tokens,
+                reasoning_effort=route.reasoning_effort,
+            )
+        else:
+            response = await route.client.complete(
+                messages,
+                temperature=route.temperature,
+                max_tokens=effective_max_tokens,
+            )
         return replace(response, model_id=route.model_id)
 
     def describe(self) -> dict[str, str]:

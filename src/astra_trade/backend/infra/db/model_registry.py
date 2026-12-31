@@ -127,5 +127,6 @@ __all__ = [
     "TradeFill",
     "TradeOrder",
     "TradePosition",
+    "TradingProfileRow",
     "load_models",
 ]

@@ -943,6 +943,7 @@ def test_message_bubble_markdown_copy_default_and_selection() -> None:
     """AI 回复完成后展示复制 MD 按钮：默认复制全部，弹窗内支持无选区复制全部与自由划选复制。"""
     from PySide6.QtGui import QTextCursor
     from PySide6.QtWidgets import QApplication
+
     from astra_trade.desktop.components.chat.message_bubble import MarkdownCopyDialog
 
     _ensure_app()

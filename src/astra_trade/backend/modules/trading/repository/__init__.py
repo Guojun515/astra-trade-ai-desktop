@@ -6,11 +6,11 @@ import importlib
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from astra_trade.backend.modules.trading.repository.risk_repository import (
-        RiskRepository as RiskRepository,
-    )
     from astra_trade.backend.modules.trading.repository.profile_repository import (
         TradingProfileRepository as TradingProfileRepository,
+    )
+    from astra_trade.backend.modules.trading.repository.risk_repository import (
+        RiskRepository as RiskRepository,
     )
     from astra_trade.backend.modules.trading.repository.strategy_repository import (
         StrategyRepository as StrategyRepository,
@@ -37,7 +37,7 @@ def __getattr__(name: str) -> Any:
 
 __all__ = [
     "RiskRepository",
-    "TradingProfileRepository",
     "StrategyRepository",
+    "TradingProfileRepository",
     "TradingRepository",
 ]
