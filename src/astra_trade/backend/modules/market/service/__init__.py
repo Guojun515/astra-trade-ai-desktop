@@ -29,6 +29,18 @@ if TYPE_CHECKING:
     from astra_trade.backend.modules.market.engine.indicators import (
         summarize_klines as summarize_klines,
     )
+    from astra_trade.backend.modules.market.engine.setups import (
+        GATE_ORDER_BY_CODE as GATE_ORDER_BY_CODE,
+    )
+    from astra_trade.backend.modules.market.engine.setups import (
+        GATE_RULE_SPECS as GATE_RULE_SPECS,
+    )
+    from astra_trade.backend.modules.market.engine.setups import (
+        GATE_SHARED_GLOBAL_KEYS as GATE_SHARED_GLOBAL_KEYS,
+    )
+    from astra_trade.backend.modules.market.engine.setups import (
+        GATE_SPEC_MAP as GATE_SPEC_MAP,
+    )
     from astra_trade.backend.modules.market.engine.setups import Direction as Direction
     from astra_trade.backend.modules.market.engine.setups import GateConfig as GateConfig
     from astra_trade.backend.modules.market.engine.setups import GateContext as GateContext
@@ -40,9 +52,18 @@ if TYPE_CHECKING:
     from astra_trade.backend.modules.market.engine.setups import (
         build_default_detectors as build_default_detectors,
     )
+    from astra_trade.backend.modules.market.engine.setups import (
+        default_gate_params as default_gate_params,
+    )
     from astra_trade.backend.modules.market.engine.setups import evaluate_gate as evaluate_gate
     from astra_trade.backend.modules.market.engine.setups import (
+        get_gate_spec as get_gate_spec,
+    )
+    from astra_trade.backend.modules.market.engine.setups import (
         resolve_candidate_conflicts as resolve_candidate_conflicts,
+    )
+    from astra_trade.backend.modules.market.engine.setups import (
+        validate_gate_params as validate_gate_params,
     )
     from astra_trade.backend.modules.market.service.derivative_service import (
         DerivativeQueryService as DerivativeQueryService,
@@ -96,7 +117,14 @@ _EXPORT_MODULES: dict[str, str] = {
     "DerivativeQueryService": "astra_trade.backend.modules.market.service.derivative_service",
     "Direction": "astra_trade.backend.modules.market.engine.setups",
     "FeatureRegistry": "astra_trade.backend.modules.market.engine.features",
+    "GATE_ORDER_BY_CODE": "astra_trade.backend.modules.market.engine.setups",
+    "GATE_RULE_SPECS": "astra_trade.backend.modules.market.engine.setups",
+    "GATE_SHARED_GLOBAL_KEYS": "astra_trade.backend.modules.market.engine.setups",
+    "GATE_SPEC_MAP": "astra_trade.backend.modules.market.engine.setups",
     "GateConfig": "astra_trade.backend.modules.market.engine.setups",
+    "default_gate_params": "astra_trade.backend.modules.market.engine.setups",
+    "get_gate_spec": "astra_trade.backend.modules.market.engine.setups",
+    "validate_gate_params": "astra_trade.backend.modules.market.engine.setups",
     "GateContext": "astra_trade.backend.modules.market.engine.setups",
     "GateResult": "astra_trade.backend.modules.market.engine.setups",
     "MarketDataError": "astra_trade.backend.modules.market.service.market_query_service",
@@ -140,6 +168,10 @@ def __getattr__(name: str) -> Any:
 
 
 __all__ = [
+    "GATE_ORDER_BY_CODE",
+    "GATE_RULE_SPECS",
+    "GATE_SHARED_GLOBAL_KEYS",
+    "GATE_SPEC_MAP",
     "BarFrame",
     "DataBundle",
     "DerivativeQueryService",
@@ -164,8 +196,10 @@ __all__ = [
     "classify_regime",
     "cleanup_market_state",
     "create_freshness_guard",
+    "default_gate_params",
     "derivative_service_for",
     "evaluate_gate",
+    "get_gate_spec",
     "market_contract",
     "market_data",
     "market_derivatives",
@@ -177,4 +211,5 @@ __all__ = [
     "set_kline_session_mode",
     "summarize_klines",
     "timeframe_ms",
+    "validate_gate_params",
 ]

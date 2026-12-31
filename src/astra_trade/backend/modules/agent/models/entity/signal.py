@@ -148,4 +148,30 @@ class FactorReport(Base):
     evaluated_at_ms: Mapped[int] = mapped_column(BigInteger, default=utc_now_ms, index=True)
 
 
-__all__ = ["FactorReport", "MarketSignal", "SetupConfigRow", "SignalOutcome"]
+class GateConfigRow(Base):
+    """账户级入场闸门独立配置表（每账户 × 每条闸门一行）。
+
+    仅保存用户启停开关、排序与私有参数 JSON；规则逻辑、说明与参数边界由代码
+    ``GATE_RULE_SPECS`` 维护，公共全局参数（``fee_rate`` / ``risk_per_trade_pct``）
+    只读引用顶层配置，严禁写入本表。
+    """
+
+    __tablename__ = "gate_config"
+    __table_args__ = (
+        UniqueConstraint(
+            "exchange_id", "account_id", "gate_code", name="uq_gate_config_account_code"
+        ),
+        Index("ix_gate_config_account_order", "exchange_id", "account_id", "priority_order"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    exchange_id: Mapped[int] = mapped_column(Integer, default=0)
+    account_id: Mapped[int] = mapped_column(Integer, default=0)
+    gate_code: Mapped[str] = mapped_column(String(32))
+    priority_order: Mapped[int] = mapped_column(Integer, default=100)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    params_json: Mapped[str] = mapped_column(Text, default="{}")
+    updated_at_ms: Mapped[int] = mapped_column(BigInteger, default=utc_now_ms, onupdate=utc_now_ms)
+
+
+__all__ = ["FactorReport", "GateConfigRow", "MarketSignal", "SetupConfigRow", "SignalOutcome"]

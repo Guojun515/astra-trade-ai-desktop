@@ -686,6 +686,54 @@ class BackendApiClient:
         result = self._put_json("/api/agent/setup-config", payload, params=params or None)
         return result if isinstance(result, dict) else {}
 
+    def gates(
+        self,
+        *,
+        exchange_id: int | None = None,
+        account_id: int | None = None,
+    ) -> dict[str, Any]:
+        """读取按重要程度排序（#1..#13）的独立入场闸门配置列表。"""
+        params: dict[str, Any] = {}
+        if exchange_id and exchange_id > 0:
+            params["exchange_id"] = int(exchange_id)
+        if account_id and account_id > 0:
+            params["account_id"] = int(account_id)
+        payload = self._get_json("/api/agent/gates", **params)
+        return payload if isinstance(payload, dict) else {}
+
+    def update_gate(
+        self,
+        gate_code: str,
+        payload: dict[str, Any],
+        *,
+        exchange_id: int | None = None,
+        account_id: int | None = None,
+    ) -> dict[str, Any]:
+        """更新单条闸门的启停、排序或私有参数（禁止包含公共全局参数）。"""
+        params: dict[str, Any] = {}
+        if exchange_id and exchange_id > 0:
+            params["exchange_id"] = int(exchange_id)
+        if account_id and account_id > 0:
+            params["account_id"] = int(account_id)
+        result = self._put_json(f"/api/agent/gates/{gate_code}", payload, params=params or None)
+        return result if isinstance(result, dict) else {}
+
+    def reset_gate(
+        self,
+        gate_code: str,
+        *,
+        exchange_id: int | None = None,
+        account_id: int | None = None,
+    ) -> dict[str, Any]:
+        """将单条闸门恢复为出厂默认值。"""
+        params: dict[str, Any] = {}
+        if exchange_id and exchange_id > 0:
+            params["exchange_id"] = int(exchange_id)
+        if account_id and account_id > 0:
+            params["account_id"] = int(account_id)
+        result = self._post_json(f"/api/agent/gates/{gate_code}/reset", {}, params=params or None)
+        return result if isinstance(result, dict) else {}
+
     def exchanges(self) -> list[dict[str, Any]]:
         """列出交易所对接。"""
         return _as_list(self._get_json("/api/exchanges"))

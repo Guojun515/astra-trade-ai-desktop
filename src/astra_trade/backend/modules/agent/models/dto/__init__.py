@@ -22,6 +22,19 @@ if TYPE_CHECKING:
     from astra_trade.backend.modules.agent.models.dto.chat import (
         ChatSessionRecord as ChatSessionRecord,
     )
+    from astra_trade.backend.modules.agent.models.dto.gates import GateItemDTO as GateItemDTO
+    from astra_trade.backend.modules.agent.models.dto.gates import (
+        GateListResponse as GateListResponse,
+    )
+    from astra_trade.backend.modules.agent.models.dto.gates import (
+        GateParamMetaDTO as GateParamMetaDTO,
+    )
+    from astra_trade.backend.modules.agent.models.dto.gates import (
+        GateSharedGlobalDTO as GateSharedGlobalDTO,
+    )
+    from astra_trade.backend.modules.agent.models.dto.gates import (
+        GateUpdateRequest as GateUpdateRequest,
+    )
 
 _EXPORT_MODULES: dict[str, str] = {
     "ChatAttachmentRecord": "astra_trade.backend.modules.agent.models.dto.chat",
@@ -30,6 +43,11 @@ _EXPORT_MODULES: dict[str, str] = {
     "ChatExportRecord": "astra_trade.backend.modules.agent.models.dto.chat",
     "ChatMessageRecord": "astra_trade.backend.modules.agent.models.dto.chat",
     "ChatSessionRecord": "astra_trade.backend.modules.agent.models.dto.chat",
+    "GateItemDTO": "astra_trade.backend.modules.agent.models.dto.gates",
+    "GateListResponse": "astra_trade.backend.modules.agent.models.dto.gates",
+    "GateParamMetaDTO": "astra_trade.backend.modules.agent.models.dto.gates",
+    "GateSharedGlobalDTO": "astra_trade.backend.modules.agent.models.dto.gates",
+    "GateUpdateRequest": "astra_trade.backend.modules.agent.models.dto.gates",
 }
 
 
@@ -48,4 +66,9 @@ __all__ = [
     "ChatExportRecord",
     "ChatMessageRecord",
     "ChatSessionRecord",
+    "GateItemDTO",
+    "GateListResponse",
+    "GateParamMetaDTO",
+    "GateSharedGlobalDTO",
+    "GateUpdateRequest",
 ]

@@ -1,4 +1,4 @@
-"""12 项硬性入场闸门（EntryGate）与多候选冲突消解。
+"""13 项硬性入场闸门（EntryGate）与多候选冲突消解。
 
 纯函数实现，同时用于：
 1. 扫描期（SetupScanner）对候选信号的初筛；
@@ -22,6 +22,10 @@ from astra_trade.backend.modules.market.engine.setups.base import (
     SETUP_PRIORITY,
     SetupCandidate,
     compute_net_rr,
+)
+from astra_trade.backend.modules.market.engine.setups.gate_specs import (
+    GATE_ORDER_BY_CODE,
+    ORDERED_GATE_CODES,
 )
 from astra_trade.common.domain.atr import MAX_STOP_ATR_MULTIPLE
 
@@ -78,13 +82,15 @@ class GateConfig:
     max_funding_pctl_long: float = 0.90
     min_funding_pctl_short: float = 0.10
     news_cooldown_minutes: int = 60
-    same_side_stop_cooldown_hours: int = 24
+    same_side_stop_cooldown_hours: int = 6
+    loss_streak_cooldown_hours: int = 24
     max_consecutive_losses: int = 3
     max_drift_atr: float = 0.25
     max_same_direction: int = 2
     risk_per_trade_pct: Decimal = Decimal("0.01")
     min_lot_risk_cap_multiple: Decimal = Decimal("1.5")
     enabled_gates: frozenset[str] = DEFAULT_ENABLED_GATES
+    priority_order: dict[str, int] | None = None
 
     @classmethod
     def from_setup_config(
@@ -118,7 +124,10 @@ class GateConfig:
             max_funding_pctl_long=float(ov.get("max_funding_pctl_long", 0.90)),
             min_funding_pctl_short=float(ov.get("min_funding_pctl_short", 0.10)),
             news_cooldown_minutes=int(ov.get("news_cooldown_minutes", 60)),
-            same_side_stop_cooldown_hours=int(ov.get("same_side_stop_cooldown_hours", 24)),
+            same_side_stop_cooldown_hours=int(ov.get("same_side_stop_cooldown_hours", 6)),
+            loss_streak_cooldown_hours=int(
+                ov.get("loss_streak_cooldown_hours", ov.get("same_side_stop_cooldown_hours", 24))
+            ),
             max_consecutive_losses=int(ov.get("max_consecutive_losses", 3)),
             max_drift_atr=float(ov.get("max_drift_atr", 0.25)),
             max_same_direction=int(cfg.get("max_same_direction") or 2),
@@ -127,7 +136,59 @@ class GateConfig:
                 if risk_per_trade_pct is not None
                 else Decimal(str(ov.get("risk_per_trade_pct", "0.01")))
             ),
+            min_lot_risk_cap_multiple=Decimal(str(ov.get("min_lot_risk_cap_multiple", "1.5"))),
             enabled_gates=enabled_gates,
+        )
+
+    @classmethod
+    def from_gate_rows(
+        cls,
+        rows: Sequence[Mapping[str, Any]],
+        *,
+        fee_rate: Decimal = Decimal("0.0004"),
+        risk_per_trade_pct: Decimal = Decimal("0.01"),
+    ) -> GateConfig:
+        """从独立 ``gate_config`` 表记录列表构造强类型 ``GateConfig``。"""
+        enabled: set[str] = set()
+        order: dict[str, int] = dict(GATE_ORDER_BY_CODE)
+        merged: dict[str, Any] = {}
+        for row in rows:
+            code = str(row.get("gate_code") or "").strip().upper()
+            if code not in ALL_GATE_CODES:
+                continue
+            if bool(row.get("enabled", True)):
+                enabled.add(code)
+            raw_order = row.get("priority_order")
+            if raw_order is not None:
+                order[code] = int(raw_order)
+            params = row.get("params")
+            if isinstance(params, Mapping):
+                merged.update(params)
+        return cls(
+            min_score=int(merged.get("min_score", 60)),
+            max_position_pct=float(merged.get("max_position_pct", 80.0)),
+            max_range_edge_pct=float(merged.get("max_range_edge_pct", 18.0)),
+            max_ema20_dev_atr=float(merged.get("max_ema20_dev_atr", 1.20)),
+            max_trigger_rsi_long=float(merged.get("max_trigger_rsi_long", 68.0)),
+            min_trigger_rsi_short=float(merged.get("min_trigger_rsi_short", 32.0)),
+            min_rr=Decimal(str(merged.get("min_rr", "2.0"))),
+            fee_rate=fee_rate,
+            min_fee_coverage_multiple=Decimal(str(merged.get("min_fee_coverage_multiple", "10.0"))),
+            min_stop_atr=float(merged.get("min_stop_atr", 0.70)),
+            max_stop_atr=float(merged.get("max_stop_atr", float(MAX_STOP_ATR_MULTIPLE))),
+            min_headroom_r=float(merged.get("min_headroom_r", 1.50)),
+            max_funding_pctl_long=float(merged.get("max_funding_pctl_long", 0.90)),
+            min_funding_pctl_short=float(merged.get("min_funding_pctl_short", 0.10)),
+            news_cooldown_minutes=int(merged.get("news_cooldown_minutes", 60)),
+            same_side_stop_cooldown_hours=int(merged.get("same_side_stop_cooldown_hours", 6)),
+            loss_streak_cooldown_hours=int(merged.get("loss_streak_cooldown_hours", 24)),
+            max_consecutive_losses=int(merged.get("max_consecutive_losses", 3)),
+            max_drift_atr=float(merged.get("max_drift_atr", 0.25)),
+            max_same_direction=int(merged.get("max_same_direction", 2)),
+            risk_per_trade_pct=risk_per_trade_pct,
+            min_lot_risk_cap_multiple=Decimal(str(merged.get("min_lot_risk_cap_multiple", "1.5"))),
+            enabled_gates=frozenset(enabled),
+            priority_order=order,
         )
 
 
@@ -170,7 +231,7 @@ class GateCheckItem:
 
 @dataclass(frozen=True, slots=True)
 class GateResult:
-    """12 项硬闸门汇总结果。"""
+    """13 项硬闸门汇总结果。"""
 
     passed: bool
     reject_code: str
@@ -189,7 +250,7 @@ def evaluate_gate(
     ctx: GateContext = GateContext(),
     profile: ScanProfile = DEFAULT_SCAN_PROFILE,
 ) -> GateResult:
-    """执行全部 12 项硬性入场闸门检查，输出逐项明细与首个拒绝码。"""
+    """执行全部 13 项硬性入场闸门检查，按重要程度排序输出逐项明细与首个拒绝码。"""
     s_tf = profile.structure_tf
     g_tf = profile.trigger_tf
     is_long = candidate.direction == "long"
@@ -390,15 +451,16 @@ def evaluate_gate(
         )
     )
 
-    # G9_ANTI_REVENGE：同币同向 24h 止损冷却 + 全局连亏 3 笔 24h 熔断。
-    revenge_ms = config.same_side_stop_cooldown_hours * 3_600_000
+    # G9_ANTI_REVENGE：同币同向止损冷却 + 全局连亏熔断冷却（独立参数）。
+    same_stop_cool_ms = config.same_side_stop_cooldown_hours * 3_600_000
+    streak_cool_ms = config.loss_streak_cooldown_hours * 3_600_000
     same_side_blocked = (
         ctx.last_same_side_stop_ms is not None
         and now_ms > 0
-        and (now_ms - ctx.last_same_side_stop_ms) < revenge_ms
+        and (now_ms - ctx.last_same_side_stop_ms) < same_stop_cool_ms
     )
     streak_blocked = ctx.consecutive_losses >= config.max_consecutive_losses and (
-        ctx.last_loss_ms is None or now_ms <= 0 or (now_ms - ctx.last_loss_ms) < revenge_ms
+        ctx.last_loss_ms is None or now_ms <= 0 or (now_ms - ctx.last_loss_ms) < streak_cool_ms
     )
     g9_ok = not (same_side_blocked or streak_blocked)
     g9_act = f"losses={ctx.consecutive_losses}, same_stop={same_side_blocked}"
@@ -471,7 +533,14 @@ def evaluate_gate(
         )
     )
 
-    active_checks = [item for item in checks if item.code in config.enabled_gates]
+    order_map = config.priority_order or GATE_ORDER_BY_CODE
+    active_checks = sorted(
+        (item for item in checks if item.code in config.enabled_gates),
+        key=lambda item: (
+            order_map.get(item.code, 999),
+            ORDERED_GATE_CODES.index(item.code) if item.code in ORDERED_GATE_CODES else 999,
+        ),
+    )
     first_failed = next((item.code for item in active_checks if not item.passed), "")
     return GateResult(
         passed=not first_failed, reject_code=first_failed, checks=tuple(active_checks)

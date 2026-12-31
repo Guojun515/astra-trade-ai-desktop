@@ -331,8 +331,13 @@ class SignalConfigPage(BasePage):
         select_all_btn.setObjectName("Ghost")
         select_all_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         select_all_btn.clicked.connect(lambda: self._set_all_gates(True))
+        self.gate_params_btn = QPushButton("闸门明细与私有参数 (#1~#13)", self.gates_panel)
+        self.gate_params_btn.setObjectName("Ghost")
+        self.gate_params_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.gate_params_btn.clicked.connect(self._open_gate_rules_dialog)
         gates_toolbar.addWidget(recommended_btn)
         gates_toolbar.addWidget(select_all_btn)
+        gates_toolbar.addWidget(self.gate_params_btn)
         gates_toolbar.addStretch(1)
         self.gates_panel.add_layout(gates_toolbar)
 
@@ -534,7 +539,9 @@ class SignalConfigPage(BasePage):
         merged_ov = dict(existing_ov) if isinstance(existing_ov, dict) else {}
         merged_ov["min_headroom_r"] = round(float(self.min_headroom_r_spin.value()), 2)
         merged_ov["risk_per_trade_pct"] = round(float(self.risk_pct_spin.value()) / 100.0, 4)
-        merged_ov["enabled_gates"] = [code for code, cb in self.gate_boxes.items() if cb.isChecked()]
+        merged_ov["enabled_gates"] = [
+            code for code, cb in self.gate_boxes.items() if cb.isChecked()
+        ]
         return {
             "scan_profile": prof,
             "trend_timeframe": trend_tf,
@@ -572,7 +579,9 @@ class SignalConfigPage(BasePage):
 
         raw_bars = cfg.get("signal_valid_bars")
         self.valid_bars_spin.setValue(
-            int(raw_bars) if raw_bars not in (None, "", 0) else _PROFILE_DEFAULT_VALID_BARS.get(prof, 3)
+            int(raw_bars)
+            if raw_bars not in (None, "", 0)
+            else _PROFILE_DEFAULT_VALID_BARS.get(prof, 3)
         )
         self._update_valid_hint()
 
@@ -629,6 +638,55 @@ class SignalConfigPage(BasePage):
             self._apply_form(self._config)
             show_toast(self, "已恢复上次保存的配置", self.context.theme.tokens)
 
+    def _open_gate_rules_dialog(self) -> None:
+        """打开按重要程度排序的 13 项独立闸门规则与私有参数配置弹窗。"""
+        from astra_trade.desktop.views.config.signal_config.gate_rules_dialog import (
+            GateRulesDialog,
+        )
+
+        client = getattr(self.context, "api", None)
+        if client is None or not hasattr(client, "gates"):
+            show_toast(
+                self, "当前连接不支持独立闸门配置接口", self.context.theme.tokens, kind="error"
+            )
+            return
+        ex_id = getattr(self.context, "exchange_id", None)
+        acc_id = getattr(self.context, "account_id", None)
+        try:
+            payload = client.gates(exchange_id=ex_id, account_id=acc_id)
+        except Exception as exc:
+            show_toast(self, f"加载闸门列表失败: {exc}", self.context.theme.tokens, kind="error")
+            return
+        items = payload.get("items") if isinstance(payload, dict) else []
+        if not isinstance(items, list) or not items:
+            show_toast(self, "未获取到闸门规则列表", self.context.theme.tokens, kind="error")
+            return
+
+        def _save(code: str, body: dict[str, Any]) -> dict[str, Any]:
+            try:
+                updated = client.update_gate(code, body, exchange_id=ex_id, account_id=acc_id)
+                if code in self.gate_boxes and isinstance(updated, dict):
+                    self.gate_boxes[code].setChecked(bool(updated.get("enabled", True)))
+                show_toast(self, f"已保存闸门 {code}", self.context.theme.tokens)
+                return updated if isinstance(updated, dict) else {}
+            except Exception as exc:
+                show_toast(self, f"保存闸门失败: {exc}", self.context.theme.tokens, kind="error")
+                return {}
+
+        def _reset(code: str) -> dict[str, Any]:
+            try:
+                updated = client.reset_gate(code, exchange_id=ex_id, account_id=acc_id)
+                if code in self.gate_boxes and isinstance(updated, dict):
+                    self.gate_boxes[code].setChecked(bool(updated.get("enabled", True)))
+                show_toast(self, f"已恢复闸门 {code} 默认值", self.context.theme.tokens)
+                return updated if isinstance(updated, dict) else {}
+            except Exception as exc:
+                show_toast(self, f"恢复默认失败: {exc}", self.context.theme.tokens, kind="error")
+                return {}
+
+        dlg = GateRulesDialog(items, on_save_gate=_save, on_reset_gate=_reset, parent=self)
+        dlg.exec()
+
     def save(self) -> None:
         """保存当前账户的机会信号与闸门配置。"""
         prof = str(self.profile_combo.currentData() or "swing")
@@ -651,7 +709,9 @@ class SignalConfigPage(BasePage):
         merged_ov = dict(existing_ov) if isinstance(existing_ov, dict) else {}
         merged_ov["min_headroom_r"] = round(float(self.min_headroom_r_spin.value()), 2)
         merged_ov["risk_per_trade_pct"] = round(float(self.risk_pct_spin.value()) / 100.0, 4)
-        merged_ov["enabled_gates"] = [code for code, cb in self.gate_boxes.items() if cb.isChecked()]
+        merged_ov["enabled_gates"] = [
+            code for code, cb in self.gate_boxes.items() if cb.isChecked()
+        ]
 
         enabled_setups = [code for code, cb in self.setup_boxes.items() if cb.isChecked()]
         payload: dict[str, Any] = {
