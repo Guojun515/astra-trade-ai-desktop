@@ -608,7 +608,56 @@ class DirectStrategyEngine:
         exit_kind: str = "",
         source_decision_id: str = "",
     ) -> StrategyDefinition:
-        """停止策略；不会取消已有仓位的强制止损，并写入结构化离场载荷。"""
+        """停止策略；若存在未成交限价入场挂单则先撤单，绝不留下无主孤儿挂单。
+
+        不会取消已有仓位的强制止损；撤单瞬间若发生成交，则立即挂载止损保护并转 ``RUNNING``。
+        """
+        was_pending = strategy.status is StrategyStatus.PENDING_ENTRY
+        if (
+            was_pending
+            and strategy.direct is not None
+            and strategy.direct.pending_order_id
+        ):
+            cfg = strategy.direct
+            pending_order_id = cfg.pending_order_id
+            assert pending_order_id is not None
+            order = await self._trading.get_order(pending_order_id)
+            if order is not None and (
+                order.status is OrderStatus.FILLED or order.filled_volume > 0
+            ):
+                await self._ensure_entry_protection(strategy, cfg, order)
+                updated = await self._repository.update_status(
+                    strategy.strategy_id, StrategyStatus.RUNNING
+                )
+                await self._sync_signal_status(cfg.signal_id, "filled")
+                return updated
+            if order is not None and (
+                order.status.is_open
+                or order.status in {OrderStatus.CANCEL_PENDING, OrderStatus.PARTIALLY_CANCELED}
+            ):
+                canceled = await self._trading.cancel(pending_order_id)
+                if canceled.filled_volume > 0:
+                    await self._ensure_entry_protection(strategy, cfg, canceled)
+                    if canceled.filled_volume >= cfg.min_volume:
+                        updated = await self._repository.update_status(
+                            strategy.strategy_id, StrategyStatus.RUNNING
+                        )
+                        await self._repository.append_execution(
+                            strategy.strategy_id,
+                            StrategyEventType.POSITION_OPENED,
+                            status="running",
+                            message=(
+                                "停止撤单瞬间成交 @ "
+                                f"{money_text(canceled.avg_price or cfg.entry_price or 0)}"
+                            ),
+                            payload={"local_order_id": canceled.local_order_id},
+                        )
+                        await self._sync_signal_status(cfg.signal_id, "filled")
+                        return updated
+                    raise StrategyValidationError("停止策略撤单时发生部分成交，已挂载止损保护")
+                if canceled.is_uncertain:
+                    raise StrategyValidationError("撤销未成交挂单状态不明确，禁止直接停止策略")
+
         protection = await self._latest_protection_safe(strategy.strategy_id)
         current_price: Decimal | None = None
         if protection is not None:
@@ -639,9 +688,7 @@ class DirectStrategyEngine:
             },
         )
         updated = await self._repository.update_status(strategy.strategy_id, StrategyStatus.STOPPED)
-        target_signal_status = (
-            "invalidated" if strategy.status is StrategyStatus.PENDING_ENTRY else "closed"
-        )
+        target_signal_status = "invalidated" if was_pending else "closed"
         if strategy.direct is not None and strategy.direct.signal_id:
             await self._sync_signal_status(
                 strategy.direct.signal_id,

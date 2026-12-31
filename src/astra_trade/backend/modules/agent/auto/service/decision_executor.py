@@ -34,6 +34,10 @@ from astra_trade.common.utils.time import utc_now_ms
 
 logger = structlog.get_logger(__name__)
 
+# 未成交限价挂单在创建后短时间内禁止 Agent 主动撤单（避免刚复核下单即被舆情巡检推翻）；
+# 结构止损失效、漂移撤单、超时与用户手动停止均不受此限制。
+PENDING_ENTRY_MIN_HOLD_SECONDS = 600
+
 
 class DecisionExecutorMixin:
     """为 AgentService 提供决策风控收敛与策略执行能力。"""
@@ -228,17 +232,28 @@ class DecisionExecutorMixin:
                 )
                 return True, "", None, "monitoring"
             if decision.action is AgentAction.STOP_STRATEGY:
+                target_sid = decision.strategy_id or ""
+                if target_sid and await self._is_fresh_pending_entry(target_sid):
+                    return (
+                        False,
+                        (
+                            f"限价挂单创建未满 {PENDING_ENTRY_MIN_HOLD_SECONDS // 60} 分钟，"
+                            "暂不接受 Agent 主动撤单（止损失效与漂移仍由看守实时保护）"
+                        ),
+                        None,
+                        "stop_cooldown",
+                    )
                 stop_reason = (decision.reason or "").strip() or "agent_stop_strategy"
                 stop_fn = self._backend.stop_strategy
                 try:
                     stopped = await stop_fn(
-                        decision.strategy_id or "",
+                        target_sid,
                         reason=stop_reason,
                         exit_kind="agent_stop",
                         source_decision_id=decision_id or "",
                     )
                 except TypeError:
-                    stopped = await stop_fn(decision.strategy_id or "")
+                    stopped = await stop_fn(target_sid)
                 if stopped.get("status") not in {"stopped", "stopping"}:
                     return False, "策略停止结果未确认", None, "stop_failed"
                 return True, "", None, "monitoring"
@@ -724,6 +739,31 @@ class DecisionExecutorMixin:
             }
         )
         return None
+
+    async def _is_fresh_pending_entry(self, strategy_id: str, *, now_ms: int | None = None) -> bool:
+        """判断目标策略是否处于刚创建不久的 ``pending_entry`` 保护期内。"""
+        loader = getattr(self._backend, "get_strategies", None)
+        if loader is None:
+            return False
+        try:
+            strategies = list(await loader() or [])
+        except Exception:
+            return False
+        target = next(
+            (
+                item
+                for item in strategies
+                if isinstance(item, Mapping) and str(item.get("strategy_id") or "") == strategy_id
+            ),
+            None,
+        )
+        if target is None or str(target.get("status") or "").strip().lower() != "pending_entry":
+            return False
+        created_ms = int(target.get("created_at_ms") or 0)
+        if created_ms <= 0:
+            return False
+        ts = now_ms if now_ms is not None else utc_now_ms()
+        return 0 <= (ts - created_ms) < PENDING_ENTRY_MIN_HOLD_SECONDS * 1000
 
     async def _pending_direct_strategy_id(self, symbol: str) -> str | None:
         """查找同币种未成交的 DIRECT 限价挂单策略，用于迁移重挂。"""
