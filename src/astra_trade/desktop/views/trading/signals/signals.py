@@ -119,7 +119,9 @@ class SignalDetailDialog(QDialog):
             "================ 硬性入场闸门逐项明细 ================",
         ]
         gate_checks = [
-            chk for chk in (item.get("gate") or item.get("gate_checks") or []) if isinstance(chk, dict)
+            chk
+            for chk in (item.get("gate") or item.get("gate_checks") or [])
+            if isinstance(chk, dict)
         ]
         has_failed_gate = False
         has_reject_code_in_gate = False

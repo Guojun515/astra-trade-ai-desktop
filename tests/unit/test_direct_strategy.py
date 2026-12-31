@@ -1268,7 +1268,13 @@ async def _manual_close_direct_fixture(
     session_factory: async_sessionmaker[AsyncSession],
     *,
     volume: str,
-) -> tuple[StrategyRepository, StrategyDefinition, TradingRepository, _RecordingSignalUpdater, dict[str, object]]:
+) -> tuple[
+    StrategyRepository,
+    StrategyDefinition,
+    TradingRepository,
+    _RecordingSignalUpdater,
+    dict[str, object],
+]:
     """构造 DIRECT 策略已开仓并带本地持仓的手动平仓环境。"""
     from types import SimpleNamespace
 
@@ -1296,7 +1302,11 @@ async def _manual_close_direct_fixture(
     )
     signals = _RecordingSignalUpdater()
     direct = DirectStrategyEngine(
-        strategies, trading, risk, market, signal_status=signals  # type: ignore[arg-type]
+        strategies,
+        trading,
+        risk,
+        market,
+        signal_status=signals,  # type: ignore[arg-type]
     )
     grid = GridStrategyEngine(strategies, EngineGridPort(trading), risk, market)
     dispatcher = StrategyEngine(strategies, direct, grid, risk, market)
@@ -1325,11 +1335,17 @@ async def _manual_close_direct_fixture(
         signal_status=signals,
     )
     runtime = SimpleNamespace(account=lambda _key=None: account)
-    return strategies, strategy, trading_repo, signals, {
-        "runtime": runtime,
-        "query_service": query_service,
-        "volume": volume,
-    }
+    return (
+        strategies,
+        strategy,
+        trading_repo,
+        signals,
+        {
+            "runtime": runtime,
+            "query_service": query_service,
+            "volume": volume,
+        },
+    )
 
 
 async def test_manual_close_full_position_stops_direct_strategy_and_closes_signal(

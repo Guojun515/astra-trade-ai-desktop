@@ -141,9 +141,7 @@ def _to_protection(row: RiskRecord) -> StopProtection | None:
         note=row.reason,
         initial_stop_loss_price=to_decimal(raw_init_stop) if raw_init_stop is not None else None,
         excursion=dict(raw_excursion) if isinstance(raw_excursion, dict) else None,
-        trailing_stop_enabled=(
-            bool(raw_trail_enabled) if raw_trail_enabled is not None else None
-        ),
+        trailing_stop_enabled=(bool(raw_trail_enabled) if raw_trail_enabled is not None else None),
         breakeven_trigger_atr=to_decimal(raw_be_trigger) if raw_be_trigger is not None else None,
         breakeven_fee_buffer=to_decimal(raw_be_buffer) if raw_be_buffer is not None else None,
         trailing_stop_atr=to_decimal(raw_trail_atr) if raw_trail_atr is not None else None,

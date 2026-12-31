@@ -39,9 +39,7 @@ async def update_trading_profile(
     return await TradingProfileRepository(session_factory).update_profile(profile_id, payload)
 
 
-async def reset_trading_profile(
-    session_factory: SessionFactory, profile_id: str
-) -> dict[str, Any]:
+async def reset_trading_profile(session_factory: SessionFactory, profile_id: str) -> dict[str, Any]:
     """恢复内置交易方案为出厂默认配置。"""
     return await TradingProfileRepository(session_factory).reset_builtin_profile(profile_id)
 

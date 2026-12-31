@@ -259,9 +259,7 @@ def test_chat_view_streaming_cards_and_theme_switch() -> None:
     assert len(report_data["metrics"]) == 5
     report_card = MarketReportCard(report_data)
     section_labels = [
-        lbl
-        for lbl in report_card.findChildren(QLabel)
-        if lbl.objectName() == "ChatBody"
+        lbl for lbl in report_card.findChildren(QLabel) if lbl.objectName() == "ChatBody"
     ]
     assert section_labels
     assert all(lbl.textFormat() == Qt.TextFormat.RichText for lbl in section_labels)
@@ -480,9 +478,7 @@ def test_chat_bubble_markdown_follows_published_theme_not_palette() -> None:
         assert "#1E293B" not in bubble.body_label.text()
 
         # 深色主题下新增消息（即使调色板仍为浅色）同样按深色渲染
-        new_bubble = view.append_message(
-            {"role": "assistant", "content": "## 新回复\n\n- 条目二"}
-        )
+        new_bubble = view.append_message({"role": "assistant", "content": "## 新回复\n\n- 条目二"})
         assert new_bubble.palette().color(QPalette.ColorRole.Window).lightness() >= 128
         assert "#E6EDF3" in new_bubble.body_label.text()
     finally:

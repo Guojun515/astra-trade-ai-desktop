@@ -64,7 +64,12 @@ def _pick_ref_pair(
             continue
         sym_f = bundle.frame(tf)
         bench_f = bundle.benchmark_bars.get(normalize_timeframe(tf))
-        if sym_f is not None and not sym_f.is_empty and bench_f is not None and not bench_f.is_empty:
+        if (
+            sym_f is not None
+            and not sym_f.is_empty
+            and bench_f is not None
+            and not bench_f.is_empty
+        ):
             return sym_f, bench_f
     return None, None
 
@@ -106,7 +111,9 @@ class BenchmarkFeatureProvider:
         """计算截面最新已收盘 K 线的相对 BTC 强弱指标。"""
         if bundle.symbol.upper().startswith("BTC-"):
             sym_f = bundle.frame("1h") or bundle.frame("4h")
-            btc_dir = float(_trend_dir_series(sym_f)[-1]) if sym_f is not None and len(sym_f) else 0.0
+            btc_dir = (
+                float(_trend_dir_series(sym_f)[-1]) if sym_f is not None and len(sym_f) else 0.0
+            )
             return {
                 f"sym.{self.namespace}.rs_vs_btc_4h": 0.0,
                 f"sym.{self.namespace}.rs_vs_btc_24h": 0.0,
@@ -126,8 +133,12 @@ class BenchmarkFeatureProvider:
         bars_24h = max(1, round((24 * 3_600_000) / step))
         sym_r4 = _pct_return_series(sym_f.close, bars_4h)[-1]
         sym_r24 = _pct_return_series(sym_f.close, bars_24h)[-1]
-        btc_r4 = align_series_to_base(bench_f, _pct_return_series(bench_f.close, bars_4h), sym_f)[-1]
-        btc_r24 = align_series_to_base(bench_f, _pct_return_series(bench_f.close, bars_24h), sym_f)[-1]
+        btc_r4 = align_series_to_base(bench_f, _pct_return_series(bench_f.close, bars_4h), sym_f)[
+            -1
+        ]
+        btc_r24 = align_series_to_base(bench_f, _pct_return_series(bench_f.close, bars_24h), sym_f)[
+            -1
+        ]
         btc_dir = float(align_series_to_base(bench_f, _trend_dir_series(bench_f), sym_f)[-1])
 
         return {

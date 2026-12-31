@@ -775,9 +775,7 @@ class ChatRuntime:
             raise ValueError("交易服务未挂载风控配置更新能力")
 
         sig_repo = SignalRepository(self._session_factory)
-        cur_setup = await sig_repo.get_setup_config(
-            exchange_id=exchange_id, account_id=account_id
-        )
+        cur_setup = await sig_repo.get_setup_config(exchange_id=exchange_id, account_id=account_id)
         setup_updates = dict(profile["setup_params"])
         raw_ov = cur_setup.get("gate_overrides")
         merged_ov = dict(raw_ov) if isinstance(raw_ov, Mapping) else {}
@@ -790,9 +788,7 @@ class ChatRuntime:
         )
 
         risk_updates = {
-            k: v
-            for k, v in dict(profile["risk_params"]).items()
-            if k not in FORBIDDEN_SAFETY_KEYS
+            k: v for k, v in dict(profile["risk_params"]).items() if k not in FORBIDDEN_SAFETY_KEYS
         }
         updated_risk = await trading_service.update_risk_config(risk_updates, updated_by=actor)
         try:
@@ -1062,9 +1058,7 @@ class ChatRuntime:
             if prov is None:
                 continue
             return model, self._client_factory(prov, model)
-        raise RuntimeError(
-            "尚未配置可用的 AI 模型（请确保至少有一个已启用供应商及其下已启用模型）"
-        )
+        raise RuntimeError("尚未配置可用的 AI 模型（请确保至少有一个已启用供应商及其下已启用模型）")
 
     def _build_tool_service(
         self,

@@ -148,7 +148,11 @@ class ReportRepository(BaseRepository[ReportTaskRow]):
                     "prompt_override",
                 ):
                     if col in payload and payload[col] is not None:
-                        setattr(row, col, str(payload[col]).strip() if col == "model_id" else str(payload[col]))
+                        setattr(
+                            row,
+                            col,
+                            str(payload[col]).strip() if col == "model_id" else str(payload[col]),
+                        )
                 if "scope" in payload and payload["scope"] is not None:
                     row.scope_json = json.dumps(dict(payload["scope"]), ensure_ascii=False)
                 if "channels" in payload and payload["channels"] is not None:

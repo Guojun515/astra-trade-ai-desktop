@@ -293,7 +293,9 @@ def test_resolve_report_prompt_exact_placeholders_and_fallback() -> None:
     assert "事实快照（JSON，严禁编造数字）" not in rendered
     assert "signals_performance_24h" not in rendered
 
-    utc_rendered = _resolve_report_prompt("custom", snapshot, "时间：${generated_at}", timezone="UTC")
+    utc_rendered = _resolve_report_prompt(
+        "custom", snapshot, "时间：${generated_at}", timezone="UTC"
+    )
     assert "2023-11-14" in utc_rendered
     assert "UTC" in utc_rendered
 

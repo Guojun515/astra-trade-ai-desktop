@@ -204,7 +204,9 @@ class GateRowCard(QFrame):
         root.addWidget(body)
 
     def _sync_status_badge(self, enabled: bool) -> None:
-        self.status_badge.set_status("已启用" if enabled else "已停用", "success" if enabled else "neutral")
+        self.status_badge.set_status(
+            "已启用" if enabled else "已停用", "success" if enabled else "neutral"
+        )
 
     def set_checked_quietly(self, enabled: bool) -> None:
         """静默更新复选框与状态徽标（不触发变更信号）。"""

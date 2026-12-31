@@ -37,7 +37,11 @@ def fetch_htx_klines(
     now_ms = int(time.time() * 1000)
     resp = client.get(
         HTX_KLINE_URL,
-        params={"contract_code": symbol.upper(), "period": period, "size": min(2000, max(10, limit))},
+        params={
+            "contract_code": symbol.upper(),
+            "period": period,
+            "size": min(2000, max(10, limit)),
+        },
     )
     resp.raise_for_status()
     payload = resp.json()
@@ -110,7 +114,9 @@ def upsert_klines(
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI 入口：拉取多币种多周期历史 K 线入库，为 ``evaluate_factors.py`` 提供深度数据。"""
     parser = argparse.ArgumentParser(description="HTX 历史 K 线回补工具")
-    parser.add_argument("--symbols", default="BTC-USDT,ETH-USDT,SOL-USDT,LINK-USDT,XRP-USDT,DOGE-USDT")
+    parser.add_argument(
+        "--symbols", default="BTC-USDT,ETH-USDT,SOL-USDT,LINK-USDT,XRP-USDT,DOGE-USDT"
+    )
     parser.add_argument("--timeframes", default="15m,1h,4h,1d")
     parser.add_argument("--limit", type=int, default=1500)
     parser.add_argument("--db", default="data/astra_trade.db")

@@ -168,8 +168,12 @@ class HtxPerpAdapter:
                 reduce_only=request.reduce_only,
                 time_in_force=request.time_in_force.value,
                 # 启用 T1/T2 分批止盈时不在入场单附带 100% T1 止盈，避免抢跑本地 50% 分批平仓。
-                tp_trigger_price=None if (is_market or has_partial_tp) else request.take_profit_price,
-                tp_order_price=None if (is_market or has_partial_tp) else request.take_profit_limit_price,
+                tp_trigger_price=None
+                if (is_market or has_partial_tp)
+                else request.take_profit_price,
+                tp_order_price=None
+                if (is_market or has_partial_tp)
+                else request.take_profit_limit_price,
                 sl_trigger_price=None if is_market else request.stop_loss_price,
                 sl_order_price=None if is_market else request.stop_loss_limit_price,
             )

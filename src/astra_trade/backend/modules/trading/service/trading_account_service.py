@@ -246,9 +246,7 @@ class TradingAccountService:
             if hourly_limit == 2000 and len(resampled) < target:
                 native = [dict(item) for item in await self._market.klines(symbol, "1d", target)]
                 if native:
-                    earliest_resampled = (
-                        int(resampled[0]["open_time_ms"]) if resampled else None
-                    )
+                    earliest_resampled = int(resampled[0]["open_time_ms"]) if resampled else None
                     older = (
                         [
                             bar

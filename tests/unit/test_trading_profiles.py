@@ -92,7 +92,9 @@ async def test_profile_repo_seeds_edits_and_resets_builtin(tmp_path: Path) -> No
     assert reset["risk_params"]["trailing_stop_atr"] == "1.0"
 
     # 自定义方案创建与删除
-    custom = await repo.create_profile({"name": "我的激进日内", "setup_params": {"scan_profile": "intraday", "min_rr": 1.3}})
+    custom = await repo.create_profile(
+        {"name": "我的激进日内", "setup_params": {"scan_profile": "intraday", "min_rr": 1.3}}
+    )
     assert custom["is_builtin"] is False
     assert custom["setup_params"]["trigger_timeframe"] == "15m"
     assert await repo.delete_profile(custom["profile_id"]) is True
@@ -218,4 +220,3 @@ async def test_chat_trading_profile_tools_respect_permissions(tmp_path: Path) ->
     assert res["action_card"]["preview"]["profile_id"] == "builtin_intraday"
     assert "enable_trading" in res["action_card"]["preview"]["kept_safety_fields"]
     await engine.dispose()
-

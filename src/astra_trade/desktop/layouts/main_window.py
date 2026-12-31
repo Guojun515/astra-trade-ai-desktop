@@ -648,7 +648,9 @@ def create_main_window(context: DesktopContext | None = None) -> Any:
                 side = str(pos.get("position_side") or "")
                 if sym and side in {"long", "short"}:
                     try:
-                        client.close_position(sym, side, reason="emergency_close_all", account_id=account_id)
+                        client.close_position(
+                            sym, side, reason="emergency_close_all", account_id=account_id
+                        )
                         closed += 1
                     except Exception:
                         pass

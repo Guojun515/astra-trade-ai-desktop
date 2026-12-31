@@ -245,7 +245,9 @@ class CryptoDerivativeProvider:
                     )
                     ts_arr, val_arr = oi_hist
                     cur_idx = np.searchsorted(ts_arr, base_close_ms, side="right") - 1
-                    prev_idx = np.searchsorted(ts_arr, base_close_ms - lookback_ms, side="right") - 1
+                    prev_idx = (
+                        np.searchsorted(ts_arr, base_close_ms - lookback_ms, side="right") - 1
+                    )
                     arr = np.full(n, np.nan, dtype=np.float64)
                     valid = (cur_idx >= 0) & (prev_idx >= 0)
                     prev_v = np.where(valid, val_arr[np.maximum(prev_idx, 0)], np.nan)

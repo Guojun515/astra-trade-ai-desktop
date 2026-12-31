@@ -425,9 +425,8 @@ class StopLossMonitor:
         for protection in list(self._protections.values()):
             retry_info = self._retry_state.get(protection.protection_id)
             retry_due = retry_info is not None and now_ms >= retry_info[1]
-            is_retryable_unknown = (
-                protection.status is ProtectionStatus.UNKNOWN
-                and ("平仓" in protection.note or retry_info is not None)
+            is_retryable_unknown = protection.status is ProtectionStatus.UNKNOWN and (
+                "平仓" in protection.note or retry_info is not None
             )
             if (
                 protection.status not in {ProtectionStatus.ACTIVE, ProtectionStatus.PENDING}

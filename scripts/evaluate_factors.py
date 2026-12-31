@@ -45,9 +45,7 @@ HORIZON_MINUTES: dict[str, int] = {
 }
 
 # 兼容旧引用
-HORIZON_HOURS: dict[str, int] = {
-    k: max(1, v // 60) for k, v in HORIZON_MINUTES.items() if v >= 60
-}
+HORIZON_HOURS: dict[str, int] = {k: max(1, v // 60) for k, v in HORIZON_MINUTES.items() if v >= 60}
 
 
 def _rank_array(values: NDArray[np.float64]) -> NDArray[np.float64]:
@@ -132,9 +130,7 @@ def compute_factor_ic_stats(
     top_y = y[x >= q80]
     bot_y = y[x <= q20]
     spread = (
-        float(np.mean(top_y) - np.mean(bot_y))
-        if top_y.shape[0] > 0 and bot_y.shape[0] > 0
-        else 0.0
+        float(np.mean(top_y) - np.mean(bot_y)) if top_y.shape[0] > 0 and bot_y.shape[0] > 0 else 0.0
     )
 
     return {

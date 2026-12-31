@@ -382,7 +382,9 @@ async def test_intel_llm_tagger_and_narrative_persist_model_call_audit(
     )
     text, fp, called = await narrative_gen.generate_if_dirty(
         symbol="BTC-USDT",
-        top_events=[{"item_id": "item_audit_1", "importance": 4, "sentiment": "0.65", "title": "ETF"}],
+        top_events=[
+            {"item_id": "item_audit_1", "importance": 4, "sentiment": "0.65", "title": "ETF"}
+        ],
         derivatives={"funding_rate": "0.0001"},
         fng_value="65",
     )
@@ -391,7 +393,9 @@ async def test_intel_llm_tagger_and_narrative_persist_model_call_audit(
     nar_client.should_fail = True
     _, _, called_err = await narrative_gen.generate_if_dirty(
         symbol="ETH-USDT",
-        top_events=[{"item_id": "item_audit_1", "importance": 4, "sentiment": "0.65", "title": "ETF"}],
+        top_events=[
+            {"item_id": "item_audit_1", "importance": 4, "sentiment": "0.65", "title": "ETF"}
+        ],
         derivatives={"funding_rate": "0.0002"},
         fng_value="60",
     )

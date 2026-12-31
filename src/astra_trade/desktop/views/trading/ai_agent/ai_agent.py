@@ -763,15 +763,9 @@ class AiAgentPage(BasePage):
         self.scheduled_task_view.run_requested.connect(self._run_report_task_now)
         self.scheduled_task_view.edit_requested.connect(self._edit_report_task)
         self.scheduled_task_view.delete_requested.connect(self._delete_report_task)
-        self.scheduled_task_view.toggle_enabled_requested.connect(
-            self._toggle_report_task_enabled
-        )
-        self.scheduled_task_view.proposal_decision_requested.connect(
-            self._decide_report_proposal
-        )
-        self.scheduled_task_view.proposal_rollback_requested.connect(
-            self._rollback_report_proposal
-        )
+        self.scheduled_task_view.toggle_enabled_requested.connect(self._toggle_report_task_enabled)
+        self.scheduled_task_view.proposal_decision_requested.connect(self._decide_report_proposal)
+        self.scheduled_task_view.proposal_rollback_requested.connect(self._rollback_report_proposal)
         self.workspace_stack.addWidget(self.scheduled_task_view)
         self.workspace_stack.addWidget(self.automation_view)
         self.chat_view = ChatView(self.workspace_card)
@@ -1052,9 +1046,7 @@ class AiAgentPage(BasePage):
         try:
             created = self.context.client.create_report_task(dlg.payload())
         except Exception as exc:
-            show_toast(
-                self, f"创建定时任务失败：{exc}", self.context.theme.tokens, level="error"
-            )
+            show_toast(self, f"创建定时任务失败：{exc}", self.context.theme.tokens, level="error")
             return
         show_toast(self, "定时任务已创建", self.context.theme.tokens, level="success")
         self._auto_section_expanded = True
@@ -1078,9 +1070,7 @@ class AiAgentPage(BasePage):
         try:
             self.context.client.update_report_task(task_id, dlg.payload())
         except Exception as exc:
-            show_toast(
-                self, f"更新定时任务失败：{exc}", self.context.theme.tokens, level="error"
-            )
+            show_toast(self, f"更新定时任务失败：{exc}", self.context.theme.tokens, level="error")
             return
         show_toast(self, "定时任务已更新", self.context.theme.tokens, level="success")
         self._refresh_report_tasks(select_task_id=task_id)
@@ -1112,9 +1102,7 @@ class AiAgentPage(BasePage):
         try:
             self.context.client.delete_report_task(task_id)
         except Exception as exc:
-            show_toast(
-                self, f"删除定时任务失败：{exc}", self.context.theme.tokens, level="error"
-            )
+            show_toast(self, f"删除定时任务失败：{exc}", self.context.theme.tokens, level="error")
             return
         show_toast(self, "定时任务已删除", self.context.theme.tokens, level="success")
         self._active_task_id = ""
@@ -1184,9 +1172,7 @@ class AiAgentPage(BasePage):
                 target_account_id=self.context.account_id or None,
             )
         except Exception as exc:
-            show_toast(
-                self, f"{label}提案失败：{exc}", self.context.theme.tokens, level="error"
-            )
+            show_toast(self, f"{label}提案失败：{exc}", self.context.theme.tokens, level="error")
             return
         show_toast(self, f"提案已{label}", self.context.theme.tokens, level="success")
         self._select_report_task(self._active_task_id, select_run_id=run_id)
@@ -1207,9 +1193,7 @@ class AiAgentPage(BasePage):
         try:
             self.context.client.rollback_report_proposal(run_id, proposal_id)
         except Exception as exc:
-            show_toast(
-                self, f"回滚提案失败：{exc}", self.context.theme.tokens, level="error"
-            )
+            show_toast(self, f"回滚提案失败：{exc}", self.context.theme.tokens, level="error")
             return
         show_toast(self, "提案已回滚", self.context.theme.tokens, level="success")
         self._select_report_task(self._active_task_id, select_run_id=run_id)
@@ -2592,7 +2576,9 @@ class AiAgentPage(BasePage):
 
         if exec_status in {"rejected", "failed"}:
             badge_text = "已拒绝" if exec_status == "rejected" else "执行失败"
-            badge = StatusBadge(badge_text, "warning" if exec_status == "rejected" else "danger", card)
+            badge = StatusBadge(
+                badge_text, "warning" if exec_status == "rejected" else "danger", card
+            )
             if exec_error:
                 badge.setToolTip(exec_error)
             s_row.addWidget(badge)

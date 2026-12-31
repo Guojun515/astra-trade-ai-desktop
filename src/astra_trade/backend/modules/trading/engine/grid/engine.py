@@ -341,9 +341,7 @@ class GridStrategyEngine:
             )
         exit_cause = classify_exit_cause(reason, protection=protection)
         exit_prices = [
-            Decimal(str(order.avg_price))
-            for order in orders
-            if getattr(order, "avg_price", None)
+            Decimal(str(order.avg_price)) for order in orders if getattr(order, "avg_price", None)
         ]
         exit_price = exit_prices[-1] if exit_prices else None
         if exit_price is None:

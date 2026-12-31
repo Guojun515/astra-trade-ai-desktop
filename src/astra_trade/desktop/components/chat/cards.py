@@ -395,12 +395,8 @@ def extract_market_report_data(
     resist = _find_value(r"阻力[位]?[：:\s]*(\$?\d[\d,]*(?:\.\d+)?)")
     # 只有真正解析到至少两个市场数值（且包含价格/支撑阻力/资金费率之一）才转研判卡；
     # 否则类似“账户/风控配置快照”提到 ATR、止损等词也会被误包装成全是 “—” 的报告卡。
-    has_market_value = any(
-        value != "—" for value in (price, funding, support, resist)
-    )
-    concrete_value_hits = sum(
-        value != "—" for value in (price, chg, atr, funding, support, resist)
-    )
+    has_market_value = any(value != "—" for value in (price, funding, support, resist))
+    concrete_value_hits = sum(value != "—" for value in (price, chg, atr, funding, support, resist))
     if concrete_value_hits < 2 or not has_market_value:
         return None
     sr_text = f"{support} / {resist}" if (support != "—" or resist != "—") else "—"

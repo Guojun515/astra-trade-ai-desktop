@@ -223,9 +223,7 @@ async def test_dynamic_ai_task_binding_roundtrip(
     providers = _provider_repository(session_factory)
     models = AIModelRepository(session_factory)
     bindings = AITaskBindingRepository(session_factory)
-    provider = await providers.save(
-        name="Gemini", provider_type="openai_compatible", base_url="u"
-    )
+    provider = await providers.save(name="Gemini", provider_type="openai_compatible", base_url="u")
     model = await models.save(
         provider_id=provider.provider_id, model_name="gemini-helium", is_default=True
     )

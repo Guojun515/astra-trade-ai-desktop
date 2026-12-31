@@ -255,9 +255,7 @@ def build_excursion_fields(
     ):
         is_long = protection.position_side == "long"
         fav = (
-            exit_price - protection.entry_price
-            if is_long
-            else protection.entry_price - exit_price
+            exit_price - protection.entry_price if is_long else protection.entry_price - exit_price
         )
         adv = max(Decimal("0"), -fav)
         atr = protection.atr

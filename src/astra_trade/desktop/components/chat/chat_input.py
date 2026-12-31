@@ -601,9 +601,13 @@ class ChatInput(QFrame):
             for v in (raw_efforts if isinstance(raw_efforts, (list, tuple)) else ())
             if str(v).strip().lower() in _REASONING_EFFORT_LABELS
         ]
-        default_effort = str(
-            model.get("default_reasoning_effort") or extra.get("default_reasoning_effort") or ""
-        ).strip().lower()
+        default_effort = (
+            str(
+                model.get("default_reasoning_effort") or extra.get("default_reasoning_effort") or ""
+            )
+            .strip()
+            .lower()
+        )
 
         self.effort_combo.blockSignals(True)
         try:
@@ -619,9 +623,7 @@ class ChatInput(QFrame):
             )
             self.effort_combo.addItem(f"思考: {default_label}", "")
             for code in efforts:
-                self.effort_combo.addItem(
-                    f"思考: {_REASONING_EFFORT_LABELS.get(code, code)}", code
-                )
+                self.effort_combo.addItem(f"思考: {_REASONING_EFFORT_LABELS.get(code, code)}", code)
             idx = self.effort_combo.findData(prev)
             self.effort_combo.setCurrentIndex(idx if idx >= 0 else 0)
             self.effort_combo.show()

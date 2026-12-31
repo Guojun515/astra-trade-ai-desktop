@@ -613,11 +613,7 @@ class DirectStrategyEngine:
         不会取消已有仓位的强制止损；撤单瞬间若发生成交，则立即挂载止损保护并转 ``RUNNING``。
         """
         was_pending = strategy.status is StrategyStatus.PENDING_ENTRY
-        if (
-            was_pending
-            and strategy.direct is not None
-            and strategy.direct.pending_order_id
-        ):
+        if was_pending and strategy.direct is not None and strategy.direct.pending_order_id:
             cfg = strategy.direct
             pending_order_id = cfg.pending_order_id
             assert pending_order_id is not None

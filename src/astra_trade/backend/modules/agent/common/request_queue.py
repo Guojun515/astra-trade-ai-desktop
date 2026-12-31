@@ -107,7 +107,9 @@ class AnalysisRequestQueue:
             if len(req.symbols) == 1 and req.payload.get("signal_id"):
                 sym = str(req.symbols[0]).strip().upper()
                 if sym:
-                    return {sym: {k: v for k, v in req.payload.items() if k != "candidates_by_symbol"}}
+                    return {
+                        sym: {k: v for k, v in req.payload.items() if k != "candidates_by_symbol"}
+                    }
             return {}
 
         merged = False

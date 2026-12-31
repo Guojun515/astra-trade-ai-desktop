@@ -179,7 +179,9 @@ async def test_market_repo_list_closed_before_honors_min_keep() -> None:
     ]
     await repo.upsert_many(bars)
 
-    candidates = await repo.list_closed_before(1_700_000_000_000 + 20 * 900_000, min_keep_per_series=6)
+    candidates = await repo.list_closed_before(
+        1_700_000_000_000 + 20 * 900_000, min_keep_per_series=6
+    )
     assert len(candidates) == 4
     await engine.dispose()
 
@@ -204,7 +206,10 @@ def test_vectorized_backtest_and_factor_significance() -> None:
             }
         )
     profile = resolve_scan_profile("intraday")
-    bars = {tf: BarFrame.from_klines(klines, symbol="ETH-USDT", timeframe=tf) for tf in profile.timeframes}
+    bars = {
+        tf: BarFrame.from_klines(klines, symbol="ETH-USDT", timeframe=tf)
+        for tf in profile.timeframes
+    }
     bundle = DataBundle(symbol="ETH-USDT", as_of_ms=int(klines[-1]["open_time_ms"]), bars=bars)
 
     report = run_backtest(bundle, profile, warmup_bars=60)

@@ -282,10 +282,7 @@ def _resolve_report_prompt(
 
 def build_default_llm_summarizer(
     runtime: Any,
-) -> (
-    Callable[..., Awaitable[tuple[str, list[dict[str, Any]], str, int]]]
-    | None
-):
+) -> Callable[..., Awaitable[tuple[str, list[dict[str, Any]], str, int]]] | None:
     """基于运行时配置的默认模型构造报告解读器；无可用模型或异常时安全回退事实摘要。"""
     if runtime is None:
         return None
@@ -338,7 +335,9 @@ def build_default_llm_summarizer(
             else:
                 selected_model = next((m for m in usable if m.is_default), usable[0])
             raw_provider = prov_map[selected_model.provider_id]
-            report_timeout = max(120.0, float(getattr(raw_provider, "timeout_seconds", 30.0) or 30.0))
+            report_timeout = max(
+                120.0, float(getattr(raw_provider, "timeout_seconds", 30.0) or 30.0)
+            )
             provider_for_report: Any = (
                 dataclasses.replace(raw_provider, timeout_seconds=report_timeout)
                 if dataclasses.is_dataclass(raw_provider) and not isinstance(raw_provider, type)

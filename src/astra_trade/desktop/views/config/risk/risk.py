@@ -652,7 +652,9 @@ class RiskPage(BasePage):
         if active_cycle:
             self._active_cycle = active_cycle
             labels = {"intraday": "日内", "swing": "波段", "position": "中长线", "custom": "自定义"}
-            self.cycle_badge.set_status(f"跟随周期：{labels.get(active_cycle, active_cycle)}", "info")
+            self.cycle_badge.set_status(
+                f"跟随周期：{labels.get(active_cycle, active_cycle)}", "info"
+            )
         fetched_at_ms = int(data.get("fetched_at_ms") or 0)
         raw_equity = data.get("equity")
         if isinstance(raw_equity, (int, float)) and raw_equity > 0:

@@ -195,6 +195,7 @@ def _parse_cron_to_ui(cron_expr: str) -> tuple[str, int, int, str]:
         return "monthly", h, m, "1"
     return "custom", h, m, "1"
 
+
 _STATUS_LABELS: dict[str, str] = {
     "succeeded": "已完成",
     "running": "执行中",
@@ -259,7 +260,9 @@ class InsertVariableDialog(QDialog):
         self.search_edit.textChanged.connect(self._rebuild_list)
         root.addWidget(self.search_edit)
 
-        hint = QLabel("勾选一个或多个参数后点击「插入」，或直接双击任意参数立即插入到光标处。", self)
+        hint = QLabel(
+            "勾选一个或多个参数后点击「插入」，或直接双击任意参数立即插入到光标处。", self
+        )
         hint.setObjectName("FieldHint")
         hint.setWordWrap(True)
         root.addWidget(hint)
@@ -799,7 +802,9 @@ class ScheduledTaskView(QWidget):
         d_layout.setSpacing(10)
 
         meta_row = QHBoxLayout()
-        self.run_meta_label = QLabel("暂无执行记录，点击右上角「立即执行」生成首份报告。", detail_body)
+        self.run_meta_label = QLabel(
+            "暂无执行记录，点击右上角「立即执行」生成首份报告。", detail_body
+        )
         self.run_meta_label.setObjectName("FieldHint")
         self.snapshot_toggle_btn = QPushButton("查看事实快照", detail_body)
         self.snapshot_toggle_btn.setObjectName("LinkButton")
@@ -871,9 +876,7 @@ class ScheduledTaskView(QWidget):
                 None,
             )
             if matched is not None:
-                m_lbl = str(
-                    matched.get("label") or matched.get("model_name") or bound_mid
-                ).strip()
+                m_lbl = str(matched.get("label") or matched.get("model_name") or bound_mid).strip()
             else:
                 m_lbl = bound_mid
             self.model_badge.setText(m_lbl)
@@ -1008,15 +1011,11 @@ class ScheduledTaskView(QWidget):
             reject_btn = QPushButton("拒绝", card)
             reject_btn.setObjectName("Ghost")
             reject_btn.setFixedHeight(28)
-            reject_btn.clicked.connect(
-                self._make_decision_cb(run_id, prop_id, "reject")
-            )
+            reject_btn.clicked.connect(self._make_decision_cb(run_id, prop_id, "reject"))
             apply_btn = QPushButton("确认应用", card)
             apply_btn.setObjectName("Primary")
             apply_btn.setFixedHeight(28)
-            apply_btn.clicked.connect(
-                self._make_decision_cb(run_id, prop_id, "apply")
-            )
+            apply_btn.clicked.connect(self._make_decision_cb(run_id, prop_id, "apply"))
             btn_row.addWidget(reject_btn)
             btn_row.addWidget(apply_btn)
         elif status == "applied" and prop.get("change_log_id") is not None:
@@ -1032,9 +1031,7 @@ class ScheduledTaskView(QWidget):
         c_layout.addLayout(btn_row)
         self._proposals_layout.addWidget(card)
 
-    def _make_decision_cb(
-        self, run_id: str, prop_id: str, action: str
-    ) -> Callable[..., None]:
+    def _make_decision_cb(self, run_id: str, prop_id: str, action: str) -> Callable[..., None]:
         def _cb(_checked: bool = False) -> None:
             self.proposal_decision_requested.emit(run_id, prop_id, action)
 

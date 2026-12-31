@@ -172,7 +172,11 @@ def test_agent_config_four_tabs_and_sentiment_tab() -> None:
 
     config_group = dict(Sidebar.GROUPS)["配置"]
     assert "sentiment_config" in config_group
-    assert config_group.index("agent_config") < config_group.index("sentiment_config") < config_group.index("signal_config")
+    assert (
+        config_group.index("agent_config")
+        < config_group.index("sentiment_config")
+        < config_group.index("signal_config")
+    )
 
     page = SentimentConfigPage(context)
     assert page.account_scoped is False
@@ -313,7 +317,12 @@ def test_agent_config_task_binding_only_lists_enabled_models() -> None:
     page._models = [
         {"model_id": "m_enabled", "label": "启用模型", "enabled": True, "provider_enabled": True},
         {"model_id": "m_disabled", "label": "停用模型", "enabled": False, "provider_enabled": True},
-        {"model_id": "m_prov_off", "label": "供应商停用模型", "enabled": True, "provider_enabled": False},
+        {
+            "model_id": "m_prov_off",
+            "label": "供应商停用模型",
+            "enabled": True,
+            "provider_enabled": False,
+        },
     ]
 
     page._render_tasks()

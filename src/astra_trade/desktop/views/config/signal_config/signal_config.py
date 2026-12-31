@@ -548,7 +548,9 @@ class SignalConfigPage(BasePage):
         card = self._gate_cards.get(gate_code)
         if card is not None and isinstance(updated, dict):
             card.apply_item(updated)
-        show_toast(self, f"已恢复闸门 {gate_code} 默认值", self.context.theme.tokens, level="success")
+        show_toast(
+            self, f"已恢复闸门 {gate_code} 默认值", self.context.theme.tokens, level="success"
+        )
 
     def _apply_recommended_gates(self) -> None:
         recommended = set(DEFAULT_ENABLED_GATE_CODES)
@@ -576,7 +578,9 @@ class SignalConfigPage(BasePage):
             profiles = {"items": [], "matched_profile_id": None}
         try:
             gates_resp = client.gates(exchange_id=ex_id, account_id=acc_id)
-            gates_items = list(gates_resp.get("items") or []) if isinstance(gates_resp, dict) else []
+            gates_items = (
+                list(gates_resp.get("items") or []) if isinstance(gates_resp, dict) else []
+            )
         except Exception:
             gates_items = []
         return {"config": cfg, "profiles": profiles, "gates": gates_items}

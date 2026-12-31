@@ -140,7 +140,9 @@ class BackendBootstrap:
             self.agent_runtime.run_bar_scheduler_loop,
         )
         bar_sched = getattr(self.agent_runtime, "bar_scheduler", None)
-        if bar_sched is not None and hasattr(self.worker_runtime.market_hub, "add_bar_closed_listener"):
+        if bar_sched is not None and hasattr(
+            self.worker_runtime.market_hub, "add_bar_closed_listener"
+        ):
             self.worker_runtime.market_hub.add_bar_closed_listener(bar_sched.notify_bar_closed)
         if settings.intel_enabled:
             self.jobs.register_runner(
@@ -155,6 +157,7 @@ class BackendBootstrap:
                 INTEL_RETENTION_JOB_NAME,
                 self.intel_runtime.run_retention_loop,
             )
+
         def _get_report_service() -> Any:
             from astra_trade.backend.modules.agent.chat.service import (
                 ReportService,

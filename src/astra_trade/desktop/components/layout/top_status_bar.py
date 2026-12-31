@@ -123,7 +123,9 @@ class TopStatusBar(QFrame):
         self.emergency_close_button = QPushButton("一键全平", self)
         self.emergency_close_button.setObjectName("Ghost")
         self.emergency_close_button.setMinimumHeight(32)
-        self.emergency_close_button.setToolTip("撤销全部未成交挂单并市价平掉当前账户全部持仓（需二次确认）")
+        self.emergency_close_button.setToolTip(
+            "撤销全部未成交挂单并市价平掉当前账户全部持仓（需二次确认）"
+        )
         self.emergency_close_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.emergency_close_button.clicked.connect(self.emergency_close_clicked.emit)
         layout.addWidget(self.emergency_close_button)

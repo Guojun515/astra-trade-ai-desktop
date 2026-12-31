@@ -22,7 +22,11 @@ def test_sidebar_includes_signal_config_in_config_group() -> None:
 
     config_group = dict(Sidebar.GROUPS)["配置"]
     assert "signal_config" in config_group
-    assert config_group.index("agent_config") < config_group.index("signal_config") < config_group.index("risk")
+    assert (
+        config_group.index("agent_config")
+        < config_group.index("signal_config")
+        < config_group.index("risk")
+    )
     assert "signal_config" in Sidebar.ICONS
 
 

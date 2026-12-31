@@ -60,9 +60,7 @@ class TradingProfileRepository:
         now_ms = utc_now_ms()
         inserted = 0
         async with self._session_factory() as session:
-            existing_ids = set(
-                await session.scalars(select(TradingProfileRow.profile_id))
-            )
+            existing_ids = set(await session.scalars(select(TradingProfileRow.profile_id)))
             for item in DEFAULT_TRADING_PROFILES:
                 pid = str(item["profile_id"])
                 if pid in existing_ids:

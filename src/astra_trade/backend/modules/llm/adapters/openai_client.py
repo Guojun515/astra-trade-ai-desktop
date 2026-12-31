@@ -156,10 +156,12 @@ class OpenAIClient:
                     if isinstance(choices[0], dict)
                     else ""
                 )
-                has_reasoning = bool(
-                    isinstance(message, dict) and message.get("reasoning_content")
+                has_reasoning = bool(isinstance(message, dict) and message.get("reasoning_content"))
+                hint = (
+                    "，推理内容占用了输出预算"
+                    if finish_reason == "length" and has_reasoning
+                    else ""
                 )
-                hint = "，推理内容占用了输出预算" if finish_reason == "length" and has_reasoning else ""
                 raise LlmInvalidResponse(
                     f"LLM 响应缺少 content（finish_reason={finish_reason or '未知'}，"
                     f"completion_tokens={completion_tokens}{hint}）",

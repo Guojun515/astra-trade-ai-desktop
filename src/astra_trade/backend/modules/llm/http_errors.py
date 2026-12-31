@@ -24,7 +24,12 @@ def describe_http_error(status: int, body: str) -> str:
     """
     detail = _error_detail(body)
     probe = f"{detail} {body[:200]}".lower()
-    if status == 429 or "rate limit" in probe or "exceeded the rate" in probe or "too many requests" in probe:
+    if (
+        status == 429
+        or "rate limit" in probe
+        or "exceeded the rate" in probe
+        or "too many requests" in probe
+    ):
         hint = "请求过于频繁，请稍后重试"
     elif (
         status in (401, 403)
@@ -81,7 +86,9 @@ def _pick_detail(data: Any) -> str:
     if isinstance(error, dict):
         err_param_raw = error.get("param")
         err_param = (
-            err_param_raw.strip() if isinstance(err_param_raw, str) and err_param_raw.strip() else ""
+            err_param_raw.strip()
+            if isinstance(err_param_raw, str) and err_param_raw.strip()
+            else ""
         ) or top_param
         for key in ("message", "detail", "reason", "type"):
             value = error.get(key)
