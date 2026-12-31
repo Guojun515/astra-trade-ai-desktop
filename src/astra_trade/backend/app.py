@@ -36,14 +36,14 @@ from astra_trade.backend.modules.agent.api import (
     tools_router,
 )
 from astra_trade.backend.modules.exchange.api import (
-    build_accounts_router,
-    build_exchanges_router,
-    build_leverage_router,
+    accounts_router,
+    exchanges_router,
+    leverage_router,
 )
 from astra_trade.backend.modules.intel.api import (
-    build_news_router,
-    build_sentiment_router,
-    build_sources_router,
+    news_router,
+    sentiment_router,
+    sources_router,
 )
 from astra_trade.backend.modules.llm.api import (
     config_router,
@@ -245,6 +245,10 @@ def create_app(
     app.state.worker_cleanup = worker_cleanup
     app.state.set_kline_session_mode = set_kline_session_mode
     app.state.reset_agent_scanner_cache = reset_agent_scanner_cache
+    app.state.test_exchange = test_exchange
+    app.state.list_leverage = list_leverage
+    app.state.save_leverage = save_leverage
+    app.state.sync_leverage = sync_leverage
     app.state.auth_provider = auth_provider or TokenAuthProvider(token)
 
     register_exception_handlers(app)
@@ -267,6 +271,12 @@ def create_app(
     app.include_router(tasks_router)
     app.include_router(config_router)
     app.include_router(logs_router)
+    app.include_router(exchanges_router)
+    app.include_router(accounts_router)
+    app.include_router(leverage_router)
+    app.include_router(sources_router)
+    app.include_router(news_router)
+    app.include_router(sentiment_router)
 
     # 其余尚未迁移的模块路由暂沿用旧工厂挂载，后续分批迁为静态 APIRouter + Depends()。
     for builder in (
@@ -277,13 +287,7 @@ def create_app(
         build_market_ws_router,
         build_auto_gateway_router,
         build_chat_router,
-        build_exchanges_router,
-        build_accounts_router,
-        build_leverage_router,
         build_prompts_router,
-        build_sources_router,
-        build_news_router,
-        build_sentiment_router,
     ):
         app.include_router(builder(ctx, app))
 
