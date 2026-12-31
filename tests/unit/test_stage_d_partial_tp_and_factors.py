@@ -9,6 +9,7 @@ from typing import Any
 
 import httpx
 import numpy as np
+import pytest
 from fastapi import FastAPI
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -185,6 +186,10 @@ async def test_stop_loss_monitor_single_lot_t1_moves_to_breakeven_without_partia
     assert updated.take_profit_price == Decimal("110")
 
 
+@pytest.mark.skipif(
+    importlib.util.find_spec("pyarrow") is None,
+    reason="未安装 pyarrow（uv sync --extra research）",
+)
 def test_factor_ic_evaluation_detects_predictive_factor() -> None:
     """验证因子 IC / RankIC / 5 分位收益差能准确识别正相关因子。"""
     mod = _load_evaluate_factors()
