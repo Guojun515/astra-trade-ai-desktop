@@ -108,8 +108,8 @@ def create_main_window(context: DesktopContext | None = None) -> Any:
     page_specs = [
         ("dashboard", "仪表盘", DashboardPage),
         ("market", "行情中心", MarketPage),
-        ("signals", "机会信号", SignalsPage),
         ("ai_agent", "AI Agent", AiAgentPage),
+        ("signals", "机会信号", SignalsPage),
         ("strategy", "策略管理", StrategyPage),
         ("trading", "交易管理", TradingPage),
         ("trade_logs", "交易与风控日志", TradeLogsPage),
