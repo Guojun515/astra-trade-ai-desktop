@@ -106,11 +106,7 @@ def build_risk_router(ctx: GatewayContext, app: FastAPI) -> APIRouter:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     def _profile_sf() -> Any:
-        from astra_trade.backend.infra.db import get_sessionmaker
-
-        rt = ctx.worker_runtime
-        sf = getattr(rt, "_session_factory", None) if rt is not None else None
-        return sf if sf is not None else get_sessionmaker()
+        return _service.resolve_profile_session_factory(ctx.worker_runtime)
 
     async def _current_setup_and_risk(
         account_id: int | None,

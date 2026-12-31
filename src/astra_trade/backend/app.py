@@ -46,11 +46,11 @@ from astra_trade.backend.modules.intel.api import (
     build_sources_router,
 )
 from astra_trade.backend.modules.llm.api import (
-    build_config_router,
-    build_logs_router,
-    build_models_router,
-    build_providers_router,
-    build_tasks_router,
+    config_router,
+    logs_router,
+    models_router,
+    providers_router,
+    tasks_router,
 )
 from astra_trade.backend.modules.market import service as _market_service
 from astra_trade.backend.modules.market.api import (
@@ -60,11 +60,11 @@ from astra_trade.backend.modules.market.api import (
     build_tickers_router,
 )
 from astra_trade.backend.modules.system.api import (
-    build_settings_router,
     build_status_ws_router,
-    build_system_router,
     health_router,
     lifecycle_router,
+    settings_router,
+    system_router,
 )
 from astra_trade.backend.modules.trading import service as _trading_service
 from astra_trade.backend.modules.trading.api import (
@@ -239,6 +239,12 @@ def create_app(
     app.state.hub = hub
     app.state.market_relay = market_relay
     app.state.prompt_provider = prompt_provider
+    app.state.agent_token_summary = _agent_token_summary
+    app.state.agent_model_calls = _agent_model_calls
+    app.state.market_history_pruner = _prune_market_history
+    app.state.worker_cleanup = worker_cleanup
+    app.state.set_kline_session_mode = set_kline_session_mode
+    app.state.reset_agent_scanner_cache = reset_agent_scanner_cache
     app.state.auth_provider = auth_provider or TokenAuthProvider(token)
 
     register_exception_handlers(app)
@@ -247,8 +253,8 @@ def create_app(
     # 标准化静态路由（基于 app.state + Depends()）
     app.include_router(health_router)
     app.include_router(lifecycle_router)
-    app.include_router(build_system_router(ctx, app))
-    app.include_router(build_settings_router(ctx, app))
+    app.include_router(system_router)
+    app.include_router(settings_router)
     app.include_router(build_status_ws_router(ctx, app))
     app.include_router(dashboard_router)
     app.include_router(orders_router)
@@ -256,6 +262,11 @@ def create_app(
     app.include_router(gates_router)
     app.include_router(reports_router)
     app.include_router(tools_router)
+    app.include_router(providers_router)
+    app.include_router(models_router)
+    app.include_router(tasks_router)
+    app.include_router(config_router)
+    app.include_router(logs_router)
 
     # 其余尚未迁移的模块路由暂沿用旧工厂挂载，后续分批迁为静态 APIRouter + Depends()。
     for builder in (
@@ -269,11 +280,6 @@ def create_app(
         build_exchanges_router,
         build_accounts_router,
         build_leverage_router,
-        build_providers_router,
-        build_models_router,
-        build_logs_router,
-        build_tasks_router,
-        build_config_router,
         build_prompts_router,
         build_sources_router,
         build_news_router,

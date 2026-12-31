@@ -49,6 +49,9 @@ if TYPE_CHECKING:
         save_last_cleanup_ms as save_last_cleanup_ms,
     )
     from astra_trade.backend.modules.system.service.system_service import (
+        shrink_db_memory as shrink_db_memory,
+    )
+    from astra_trade.backend.modules.system.service.system_service import (
         system_config_repository as system_config_repository,
     )
     from astra_trade.backend.modules.system.service.system_service import (
@@ -77,6 +80,7 @@ _EXPORT_MODULES: dict[str, str] = {
     "released_bytes": "astra_trade.backend.modules.system.service.system_service",
     "rollback_config_change": ("astra_trade.backend.modules.system.service.config_change_service"),
     "save_last_cleanup_ms": "astra_trade.backend.modules.system.service.system_service",
+    "shrink_db_memory": "astra_trade.backend.modules.system.service.system_service",
     "system_config_repository": "astra_trade.backend.modules.system.service.system_service",
     "update_ui_settings": "astra_trade.backend.modules.system.service.system_service",
     "validate_and_classify_setting": (
@@ -107,6 +111,7 @@ __all__ = [
     "released_bytes",
     "rollback_config_change",
     "save_last_cleanup_ms",
+    "shrink_db_memory",
     "system_config_repository",
     "update_ui_settings",
     "validate_and_classify_setting",

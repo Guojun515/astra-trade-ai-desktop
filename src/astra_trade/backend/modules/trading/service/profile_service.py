@@ -5,12 +5,18 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from astra_trade.backend.infra.db import SessionFactory
+from astra_trade.backend.infra.db import SessionFactory, get_sessionmaker
 from astra_trade.backend.modules.trading.common import (
     FORBIDDEN_SAFETY_KEYS,
     matches_profile,
 )
 from astra_trade.backend.modules.trading.repository import TradingProfileRepository
+
+
+def resolve_profile_session_factory(worker_runtime: Any | None = None) -> SessionFactory:
+    """优先复用交易运行时的会话工厂，否则回退至进程级默认工厂。"""
+    sf = getattr(worker_runtime, "_session_factory", None) if worker_runtime is not None else None
+    return sf if sf is not None else get_sessionmaker()
 
 
 async def list_trading_profiles(session_factory: SessionFactory) -> list[dict[str, Any]]:
@@ -57,5 +63,6 @@ __all__ = [
     "list_trading_profiles",
     "matches_profile",
     "reset_trading_profile",
+    "resolve_profile_session_factory",
     "update_trading_profile",
 ]

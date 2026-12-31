@@ -310,36 +310,34 @@ def test_ai_task_and_default_model_apis_reload_intel_llm(
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
-    from astra_trade.backend.infra.context import GatewayContext
-    from astra_trade.backend.infra.events import EventHub
+    from astra_trade.backend.infra.http import register_exception_handlers, require_auth
     from astra_trade.backend.modules.llm.api import models as models_api
     from astra_trade.backend.modules.llm.api import tasks as tasks_api
-    from astra_trade.common.config.settings import Settings
 
     agent_reload = AsyncMock()
     intel_reload_llm = AsyncMock()
     intel_full_reload = AsyncMock()
-    ctx = GatewayContext(
-        settings=Settings(logs_dir=tmp_path),
-        manager=None,
-        token="test-token",
-        agent_runtime=SimpleNamespace(reload=agent_reload),
-        intel_runtime=SimpleNamespace(
-            reload_llm=intel_reload_llm,
-            reload=intel_full_reload,
-        ),
-        hub=EventHub(),
-    )
     app = FastAPI()
-    app.include_router(tasks_api.build_tasks_router(ctx, app))
-    app.include_router(models_api.build_models_router(ctx, app))
-    app.dependency_overrides[ctx.require_token] = lambda: None
+    register_exception_handlers(app)
+    app.state.agent_runtime = SimpleNamespace(reload=agent_reload)
+    app.state.intel_runtime = SimpleNamespace(
+        reload_llm=intel_reload_llm,
+        reload=intel_full_reload,
+    )
+    app.include_router(tasks_api.router)
+    app.include_router(models_api.router)
+    app.dependency_overrides[require_auth] = lambda: None
 
     async def _bind(task: str, body: dict) -> dict:
         return {"task": task, "model_id": body.get("model_id")}
 
     async def _set_default(model_id: str) -> dict:
-        return {"model_id": model_id, "is_default": True}
+        return {
+            "model_id": model_id,
+            "provider_id": "prov_1",
+            "model_name": "demo-model",
+            "is_default": True,
+        }
 
     monkeypatch.setattr(tasks_api._service, "bind_ai_task", _bind)
     monkeypatch.setattr(models_api._service, "set_default_ai_model", _set_default)
@@ -400,21 +398,13 @@ def test_bind_ai_task_api_returns_400_for_disabled_model_without_reloading(
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
-    from astra_trade.backend.infra.context import GatewayContext
-    from astra_trade.backend.infra.events import EventHub
+    from astra_trade.backend.infra.http import register_exception_handlers, require_auth
     from astra_trade.backend.modules.llm.api import tasks as tasks_api
-    from astra_trade.common.config.settings import Settings
 
-    ctx = GatewayContext(
-        settings=Settings(logs_dir=tmp_path),
-        manager=None,
-        token="test-token",
-        agent_runtime=None,
-        hub=EventHub(),
-    )
     app = FastAPI()
-    app.include_router(tasks_api.build_tasks_router(ctx, app))
-    app.dependency_overrides[ctx.require_token] = lambda: None
+    register_exception_handlers(app)
+    app.include_router(tasks_api.router)
+    app.dependency_overrides[require_auth] = lambda: None
 
     async def _reject(_task: str, _body: dict) -> dict:
         raise ValueError("模型未启用，不能绑定任务: disabled-model")

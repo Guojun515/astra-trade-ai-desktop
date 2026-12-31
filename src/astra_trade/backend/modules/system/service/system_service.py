@@ -130,6 +130,13 @@ async def save_last_cleanup_ms(now_ms: int) -> None:
     await _save_last_cleanup_ms(now_ms)
 
 
+async def shrink_db_memory() -> None:
+    """归还 SQLite 页缓存并截断 WAL（供系统清理服务调用，避免 API 层直连 infra.db）。"""
+    from astra_trade.backend.infra.db import shrink_memory
+
+    await shrink_memory()
+
+
 async def get_ui_settings() -> dict[str, Any]:
     """读取 UI 设置（持久化在 ``sys_config``）。"""
     repository = _system_config_repository()
