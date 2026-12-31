@@ -116,18 +116,25 @@ def main(argv: Sequence[str] | None = None) -> int:
         for sym in symbols:
             for tf in tfs:
                 period, step_ms = _TF_MAP[tf]
-                fetch_start = start_ms
+                ranges_to_fetch: list[tuple[int, int]] = [(start_ms, end_ms)]
                 if args.resume:
                     existing = read_klines_parquet(out_dir, sym, period)
                     if existing:
-                        fetch_start = max(fetch_start, int(existing[-1]["open_time_ms"]) + step_ms)
-                bars = (
-                    fetch_htx_paginated_klines(
-                        client, sym, tf, start_ms=fetch_start, end_ms=end_ms
-                    )
-                    if fetch_start < end_ms
-                    else []
-                )
+                        first_ts = int(existing[0]["open_time_ms"])
+                        last_ts = int(existing[-1]["open_time_ms"])
+                        ranges_to_fetch = []
+                        if start_ms < first_ts:
+                            ranges_to_fetch.append((start_ms, first_ts - step_ms))
+                        if last_ts + step_ms < end_ms:
+                            ranges_to_fetch.append((last_ts + step_ms, end_ms))
+                bars: list[dict[str, Any]] = []
+                for r_start, r_end in ranges_to_fetch:
+                    if r_start < r_end:
+                        bars.extend(
+                            fetch_htx_paginated_klines(
+                                client, sym, tf, start_ms=r_start, end_ms=r_end
+                            )
+                        )
                 write_info = write_klines_parquet(out_dir, bars) if bars else {"rows_written": 0}
                 all_rows = read_klines_parquet(
                     out_dir, sym, period, start_ms=start_ms, end_ms=end_ms

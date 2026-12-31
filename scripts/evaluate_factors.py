@@ -179,12 +179,41 @@ def detect_collinear_pairs(
     return pairs
 
 
+_NON_STATIONARY_SUFFIXES: tuple[str, ...] = (
+    ".close",
+    ".open",
+    ".high",
+    ".low",
+    ".ema20",
+    ".ema50",
+    ".ema200",
+    ".sma20",
+    ".sma50",
+    ".sma200",
+    ".vwap20",
+    ".bb_upper",
+    ".bb_middle",
+    ".bb_lower",
+    ".last_swing_high",
+    ".last_swing_low",
+    ".obv",
+    ".atr14",
+)
+
+
+def is_stationary_feature(feature_key: str) -> bool:
+    """判定特征键是否为相对平稳/归一化因子（剔除原始价格绝对值、均线绝对值与累计量）。"""
+    lower = feature_key.lower()
+    return not any(lower.endswith(sfx) for sfx in _NON_STATIONARY_SUFFIXES)
+
+
 def evaluate_factors_on_bundle(
     bundle: DataBundle,
     profile: ScanProfile,
     *,
     registry: FeatureRegistry | None = None,
     horizons: Sequence[str] = ("5m", "15m", "30m", "1h", "4h", "24h", "72h"),
+    stationary_only: bool = False,
 ) -> list[dict[str, Any]]:
     """对 ``DataBundle`` 上全部已注册因子计算分钟级/多窗口 IC 与显著性报告。"""
     base = bundle.frame(profile.trigger_tf)
@@ -193,6 +222,8 @@ def evaluate_factors_on_bundle(
     reg = registry or build_default_feature_registry(load_optional=True)
     versions = reg.provider_versions()
     series_map = reg.compute_series(bundle, base_timeframe=profile.trigger_tf)
+    if stationary_only:
+        series_map = {k: v for k, v in series_map.items() if is_stationary_feature(k)}
     step_ms = timeframe_ms(profile.trigger_tf) or 3_600_000
 
     reports: list[dict[str, Any]] = []
@@ -421,6 +452,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--top", type=int, default=20)
     parser.add_argument("--horizons", default="", help="逗号分隔前瞻窗口，如 15m,1h,4h,24h")
     parser.add_argument(
+        "--stationary-only",
+        action="store_true",
+        help="过滤掉原始价格/均线绝对值等非平稳伪相关特征",
+    )
+    parser.add_argument(
         "--write-db",
         "--persist",
         dest="persist",
@@ -444,7 +480,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     else:
         horizons = list(dict.fromkeys(("5m", "15m", "30m", *profile.horizons)))
     reg = build_default_feature_registry(load_optional=True)
-    reports = evaluate_factors_on_bundle(bundle, profile, registry=reg, horizons=horizons)
+    reports = evaluate_factors_on_bundle(
+        bundle,
+        profile,
+        registry=reg,
+        horizons=horizons,
+        stationary_only=args.stationary_only,
+    )
     if args.persist and db_path.exists():
         _persist_reports(db_path, reports)
     top_items = reports[: args.top]
