@@ -96,6 +96,9 @@ if TYPE_CHECKING:
         set_kline_session_mode as set_kline_session_mode,
     )
     from astra_trade.backend.modules.market.service.market_service import (
+        archive_closed_klines as archive_closed_klines,
+    )
+    from astra_trade.backend.modules.market.service.market_service import (
         build_derivative_collector as build_derivative_collector,
     )
     from astra_trade.backend.modules.market.service.market_service import (
@@ -150,6 +153,7 @@ _EXPORT_MODULES: dict[str, str] = {
     "market_derivatives": "astra_trade.backend.modules.market.service.market_query_service",
     "market_tickers": "astra_trade.backend.modules.market.service.market_query_service",
     "normalize_timeframe": "astra_trade.backend.modules.market.engine.features",
+    "archive_closed_klines": "astra_trade.backend.modules.market.service.market_service",
     "prune_closed_klines": "astra_trade.backend.modules.market.service.market_service",
     "resolve_candidate_conflicts": "astra_trade.backend.modules.market.engine.setups",
     "resolve_scan_profile": "astra_trade.backend.modules.market.engine.features",
@@ -188,6 +192,7 @@ __all__ = [
     "Scorer",
     "SetupCandidate",
     "SetupContext",
+    "archive_closed_klines",
     "build_default_detectors",
     "build_default_feature_registry",
     "build_derivative_collector",

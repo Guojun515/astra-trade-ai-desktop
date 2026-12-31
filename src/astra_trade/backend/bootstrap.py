@@ -114,6 +114,7 @@ class BackendBootstrap:
         self.jobs = JobManager()
         self.system_cleanup_job = SystemCleanupJob(
             worker_cleanup=self._cleanup_worker_caches,
+            market_history_archiver=self._archive_market_history,
             market_history_pruner=self._prune_market_history,
             save_last_cleanup=save_last_cleanup_ms,
         )
@@ -188,6 +189,12 @@ class BackendBootstrap:
         from astra_trade.backend.modules.market import service as market_service
 
         return await market_service.cleanup_market_state(self.worker_runtime, deep=deep)
+
+    async def _archive_market_history(self, cutoff_ms: int) -> tuple[bool, int, str]:
+        """裁剪前将历史已收盘 K 线归档并校验至 Parquet 研究冷湖。"""
+        from astra_trade.backend.modules.market import service as market_service
+
+        return await market_service.archive_closed_klines(cutoff_ms)
 
     async def _prune_market_history(self, cutoff_ms: int) -> int:
         """裁剪截止时间之前的已收盘 K 线（供系统清理 job 调用）。"""

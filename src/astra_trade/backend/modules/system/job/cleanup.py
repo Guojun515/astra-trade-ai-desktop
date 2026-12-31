@@ -29,6 +29,8 @@ class SystemCleanupResult:
     cleaned_at_ms: int
     keep_days: int
     deleted_market_klines: int = 0
+    archived_before_prune: bool = False
+    archive_error: str = ""
     worker_cleanup: dict[str, Any] | None = None
     worker_cleanup_error: str = ""
 
@@ -42,25 +44,17 @@ class SystemCleanupJob:
         interval_seconds: float = DEFAULT_CLEANUP_INTERVAL_SECONDS,
         keep_days: int = DEFAULT_MARKET_HISTORY_KEEP_DAYS,
         worker_cleanup: Callable[[bool], Awaitable[dict[str, Any]]] | None = None,
+        market_history_archiver: Callable[[int], Awaitable[tuple[bool, int, str] | bool]]
+        | None = None,
         market_history_pruner: Callable[[int], Awaitable[int]] | None = None,
         memory_shrinker: Callable[[], Awaitable[None]] | None = None,
         save_last_cleanup: Callable[[int], Awaitable[None]] | None = None,
     ) -> None:
-        """绑定清理回调与保留策略。
-
-        Args:
-            interval_seconds: 两次清理之间的间隔秒数。
-            keep_days: 已收盘 K 线的保留天数；超出保留期的记录会被裁剪。
-            worker_cleanup: 清理交易运行时行情缓存的回调（参数为 ``deep``），
-                该回调负责完成缓存清理、GC 与 SQLite 页缓存/WAL 回收。
-            market_history_pruner: 按截止时间裁剪 K 线的回调，返回删除行数。
-            memory_shrinker: SQLite 页缓存回收回调；仅在未注入
-                ``worker_cleanup`` 或其失败时用于本地兜底。
-            save_last_cleanup: 记录上次清理时间的回调。
-        """
+        """绑定清理回调与保留策略。"""
         self._interval_seconds = max(0.01, float(interval_seconds))
         self._keep_days = max(KEEP_DAYS_MIN, min(KEEP_DAYS_MAX, int(keep_days)))
         self._worker_cleanup = worker_cleanup
+        self._market_history_archiver = market_history_archiver
         self._market_history_pruner = market_history_pruner
         self._memory_shrinker = memory_shrinker
         self._save_last_cleanup = save_last_cleanup
@@ -87,8 +81,35 @@ class SystemCleanupJob:
         """
         ts = now_ms if now_ms is not None else utc_now_ms()
         deleted = 0
-        if self._market_history_pruner is not None:
-            cutoff_ms = ts - self._keep_days * 86_400_000
+        archived_ok = False
+        archive_error = ""
+        cutoff_ms = ts - self._keep_days * 86_400_000
+        can_prune = True
+        if self._market_history_archiver is not None:
+            try:
+                arch_res = await self._market_history_archiver(cutoff_ms)
+                if isinstance(arch_res, tuple):
+                    archived_ok = bool(arch_res[0])
+                    archive_error = str(arch_res[2]) if len(arch_res) > 2 else ""
+                else:
+                    archived_ok = bool(arch_res)
+                if not archived_ok:
+                    can_prune = False
+                    logger.error(
+                        "system.cleanup_archive_failed_skip_prune",
+                        cutoff_ms=cutoff_ms,
+                        error=archive_error or "archive returned False",
+                    )
+            except Exception as exc:
+                archived_ok = False
+                can_prune = False
+                archive_error = str(exc) or type(exc).__name__
+                logger.error(
+                    "system.cleanup_archive_error_skip_prune",
+                    cutoff_ms=cutoff_ms,
+                    error=archive_error,
+                )
+        if can_prune and self._market_history_pruner is not None:
             deleted = int(await self._market_history_pruner(cutoff_ms))
 
         worker_cleanup_details: dict[str, Any] | None = None
@@ -120,6 +141,8 @@ class SystemCleanupJob:
             cleaned_at_ms=ts,
             keep_days=self._keep_days,
             deleted_market_klines=deleted,
+            archived_before_prune=archived_ok,
+            archive_error=archive_error,
             worker_cleanup=worker_cleanup_details,
             worker_cleanup_error=worker_cleanup_error,
         )

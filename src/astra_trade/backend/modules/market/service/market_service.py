@@ -21,6 +21,42 @@ def _market_repository() -> MarketKlineRepository:
     return MarketKlineRepository.default()
 
 
+async def archive_closed_klines(
+    cutoff_ms: int,
+    *,
+    archive_dir: str | None = None,
+    min_keep_per_series: int = DEFAULT_MIN_KEEP_BARS_PER_SERIES,
+) -> tuple[bool, int, str]:
+    """将待裁剪的已收盘 K 线先归档并回读校验至 Parquet 冷湖。
+
+    Returns:
+        ``(ok, archived_count, error_message)``；仅当 ``ok=True`` 时调用方才允许裁剪热表。
+    """
+    from pathlib import Path
+
+    from astra_trade.backend.modules.market.common import (
+        verify_parquet_archive,
+        write_klines_parquet,
+    )
+    from astra_trade.common.config import get_settings
+
+    repo = _market_repository()
+    rows = await repo.list_closed_before(cutoff_ms, min_keep_per_series=min_keep_per_series)
+    if not rows:
+        return True, 0, ""
+    target = (
+        Path(archive_dir)
+        if archive_dir is not None
+        else Path(get_settings().data_dir) / "research" / "klines"
+    )
+    try:
+        write_klines_parquet(target, rows)
+        ok, err = verify_parquet_archive(target, rows)
+    except Exception as exc:
+        return False, 0, str(exc) or type(exc).__name__
+    return ok, len(rows) if ok else 0, err
+
+
 async def prune_closed_klines(
     cutoff_ms: int,
     *,

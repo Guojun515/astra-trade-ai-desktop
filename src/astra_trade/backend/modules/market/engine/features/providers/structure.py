@@ -308,11 +308,16 @@ def _snapshot_at(
     atr_arr: NDArray[np.float64],
     rsi_arr: NDArray[np.float64],
     idx: int,
+    *,
+    swings: tuple[list[SwingPoint], list[SwingPoint]] | None = None,
 ) -> dict[str, Any]:
     """计算单周期在 ``idx`` 时刻（仅看 ``<= idx``）的完整结构快照。"""
     atr_val = float(atr_arr[idx]) if np.isfinite(atr_arr[idx]) else None
     close_val = float(frame.close[idx])
-    swing_highs, swing_lows = find_confirmed_swings(frame, rsi_arr, up_to_index=idx)
+    if swings is None:
+        swing_highs, swing_lows = find_confirmed_swings(frame, rsi_arr, up_to_index=idx)
+    else:
+        swing_highs, swing_lows = swings
     state = _classify_structure(swing_highs, swing_lows, atr_val)
     supports, resistances = _cluster_zones(
         swing_highs,
@@ -464,9 +469,26 @@ class StructureFeatureProvider:
                 talib.ATR(frame.high, frame.low, frame.close, timeperiod=14), dtype=np.float64
             )
             rsi_arr = np.asarray(talib.RSI(frame.close, timeperiod=14), dtype=np.float64)
+            # 预计算全序列分形摆动点，通过双指针严格按 i - _FRACTAL_N 截断（零未来函数，O(N) 加速）。
+            all_highs, all_lows = find_confirmed_swings(frame, rsi_arr, up_to_index=n - 1)
+            h_ptr = 0
+            l_ptr = 0
+            n_highs = len(all_highs)
+            n_lows = len(all_lows)
             bufs = {k: np.full(n, np.nan, dtype=np.float64) for k in numeric_keys}
             for i in range(n):
-                snap = _snapshot_at(frame, atr_arr, rsi_arr, i)
+                cutoff = i - _FRACTAL_N
+                while h_ptr < n_highs and all_highs[h_ptr].index <= cutoff:
+                    h_ptr += 1
+                while l_ptr < n_lows and all_lows[l_ptr].index <= cutoff:
+                    l_ptr += 1
+                snap = _snapshot_at(
+                    frame,
+                    atr_arr,
+                    rsi_arr,
+                    i,
+                    swings=(all_highs[:h_ptr], all_lows[:l_ptr]),
+                )
                 for k in numeric_keys:
                     val = snap[k]
                     if isinstance(val, bool):

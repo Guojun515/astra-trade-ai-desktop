@@ -132,6 +132,110 @@ class MarketKlineRepository(BaseRepository[MarketKline]):
 
         return await self._read(_op)
 
+    async def list_closed_before(
+        self,
+        before_ms: int,
+        *,
+        min_keep_per_series: int = 0,
+        limit: int = 50_000,
+    ) -> list[dict[str, object]]:
+        """列出即将被裁剪的已收盘 K 线（用于归档并校验至 Parquet 研究冷湖）。"""
+        if before_ms <= 0:
+            return []
+
+        async def _op(session: AsyncSession) -> list[dict[str, object]]:
+            if min_keep_per_series <= 0:
+                rows = (
+                    await session.scalars(
+                        select(MarketKline)
+                        .where(MarketKline.closed.is_(True), MarketKline.open_time_ms < before_ms)
+                        .order_by(MarketKline.open_time_ms.asc())
+                        .limit(limit)
+                    )
+                ).all()
+                return [
+                    {
+                        "exchange": str(r.exchange),
+                        "symbol": str(r.symbol),
+                        "timeframe": str(r.timeframe),
+                        "open_time_ms": int(r.open_time_ms),
+                        "open": str(r.open),
+                        "high": str(r.high),
+                        "low": str(r.low),
+                        "close": str(r.close),
+                        "volume": str(r.volume),
+                        "closed": bool(r.closed),
+                        "source": str(r.source),
+                    }
+                    for r in rows
+                ]
+
+            series_rows = (
+                await session.execute(
+                    select(
+                        MarketKline.exchange,
+                        MarketKline.symbol,
+                        MarketKline.timeframe,
+                    )
+                    .where(MarketKline.closed.is_(True))
+                    .distinct()
+                )
+            ).all()
+            collected: list[dict[str, object]] = []
+            keep_n = int(min_keep_per_series)
+            for ex, sym, tf in series_rows:
+                remaining = limit - len(collected)
+                if remaining <= 0:
+                    break
+                boundary = await session.scalar(
+                    select(MarketKline.open_time_ms)
+                    .where(
+                        MarketKline.exchange == ex,
+                        MarketKline.symbol == sym,
+                        MarketKline.timeframe == tf,
+                        MarketKline.closed.is_(True),
+                    )
+                    .order_by(MarketKline.open_time_ms.desc())
+                    .offset(keep_n - 1)
+                    .limit(1)
+                )
+                if boundary is None:
+                    continue
+                series_cutoff = min(before_ms, int(boundary))
+                rows = (
+                    await session.scalars(
+                        select(MarketKline)
+                        .where(
+                            MarketKline.exchange == ex,
+                            MarketKline.symbol == sym,
+                            MarketKline.timeframe == tf,
+                            MarketKline.closed.is_(True),
+                            MarketKline.open_time_ms < series_cutoff,
+                        )
+                        .order_by(MarketKline.open_time_ms.asc())
+                        .limit(remaining)
+                    )
+                ).all()
+                collected.extend(
+                    {
+                        "exchange": str(r.exchange),
+                        "symbol": str(r.symbol),
+                        "timeframe": str(r.timeframe),
+                        "open_time_ms": int(r.open_time_ms),
+                        "open": str(r.open),
+                        "high": str(r.high),
+                        "low": str(r.low),
+                        "close": str(r.close),
+                        "volume": str(r.volume),
+                        "closed": bool(r.closed),
+                        "source": str(r.source),
+                    }
+                    for r in rows
+                )
+            return collected
+
+        return await self._read(_op)
+
     async def prune_closed(
         self,
         before_ms: int,
