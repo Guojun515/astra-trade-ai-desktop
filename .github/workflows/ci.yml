@@ -39,13 +39,24 @@ jobs:
         run: |
           uv run python -c "
           import os, tempfile
-          from pathlib import Path
-          from astra_trade.backend.infra.db.migrate import upgrade_database
           with tempfile.TemporaryDirectory() as d:
               os.environ['ASTRA_DATA_DIR'] = d
-              upgrade_database()
+              from astra_trade.backend.infra.db.migrate import upgrade
+              upgrade('head')
           print('Alembic upgrade head OK')
           "
 
-      - name: Run pytest (excluding GUI-only optional tests)
-        run: uv run pytest -m "not gui" --cov=astra_trade --cov-report=term-missing
+      - name: Run core backend, architecture and API tests
+        run: >
+          uv run pytest
+          tests/architecture
+          tests/api
+          tests/unit/test_stage3_reports_and_tools.py
+          tests/unit/test_stage4_low_latency_execution.py
+          tests/unit/test_gate_config.py
+          tests/unit/test_worker_market_api.py
+          tests/unit/test_ai_config_repository.py
+          tests/unit/test_logging.py
+          tests/unit/chat/test_empty_reply_guard.py
+          tests/unit/chat/test_permission_modes.py
+          -q

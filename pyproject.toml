@@ -138,6 +138,9 @@ testpaths = ["tests"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 addopts = "-ra --strict-markers"
+markers = [
+  "gui: requires PySide6 / desktop GUI environment",
+]
 
 [tool.coverage.run]
 source = ["astra_trade"]
