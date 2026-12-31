@@ -120,7 +120,8 @@ async def test_shadow_mode_skips_llm_when_flat_and_blocks_open_when_positioned(
     """影子模式下：空仓时常规巡检 0 Token 跳过；有持仓时仅允许管理动作，严禁新开仓。"""
     agent_repo = AgentRepository(session_factory)
     signal_repo = SignalRepository(session_factory)
-    # 默认 setup_config 即为 mode="shadow"。
+    # 0.2.3 起默认 mode="off"，此处显式切至 live 验证空仓跳过与有持仓仅监控。
+    await signal_repo.update_setup_config({"mode": "live"})
 
     class _FakeBackend:
         def __init__(self, positions: list[dict[str, Any]]) -> None:
@@ -186,7 +187,7 @@ async def test_manual_scan_bypasses_bar_close_wait(
 ) -> None:
     """手动触发扫描应立即扫描全部目标币种，不受 K 线收盘边界限制。"""
     signal_repo = SignalRepository(session_factory)
-    await signal_repo.update_setup_config({"mode": "shadow", "scan_profile": "swing"})
+    await signal_repo.update_setup_config({"mode": "live", "scan_profile": "swing"})
 
     scanned: list[str] = []
 

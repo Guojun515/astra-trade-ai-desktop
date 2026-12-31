@@ -119,8 +119,8 @@ class BarCloseScheduler:
         setup_cfg = await self._repo.get_setup_config(
             exchange_id=exchange_id, account_id=account_id
         )
-        mode = str(setup_cfg.get("mode") or "shadow").strip().lower()
-        if mode == "off":
+        mode = str(setup_cfg.get("mode") or "off").strip().lower()
+        if mode != "live":
             return []
 
         profiles = {
@@ -203,8 +203,8 @@ class BarCloseScheduler:
         setup_cfg = await self._repo.get_setup_config(
             exchange_id=exchange_id, account_id=account_id
         )
-        mode = str(setup_cfg.get("mode") or "shadow").strip().lower()
-        if mode == "off":
+        mode = str(setup_cfg.get("mode") or "off").strip().lower()
+        if mode != "live":
             return []
 
         results: list[ScanSymbolResult] = []
@@ -260,7 +260,7 @@ class BarCloseScheduler:
             )
         except Exception:
             return None
-        if str(setup_cfg.get("mode") or "shadow").strip().lower() == "off":
+        if str(setup_cfg.get("mode") or "off").strip().lower() != "live":
             return None
         next_times = [
             next_bar_close_ms(

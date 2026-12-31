@@ -43,11 +43,13 @@ class ChatSchedulerJob:
         *,
         notify: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
         poll_seconds: float = 30.0,
+        report_service_provider: Callable[[], Any] | None = None,
     ) -> None:
         """创建调度器。"""
         self._tasks: dict[str, ScheduledReportTask] = {}
         self._notify = notify
         self._poll_seconds = poll_seconds
+        self._report_service_provider = report_service_provider
 
     def register(self, task: ScheduledReportTask) -> None:
         """注册定时只读/导出任务。"""
@@ -73,6 +75,24 @@ class ChatSchedulerJob:
             outputs.append(event)
             if self._notify is not None:
                 await self._notify(event)
+        if self._report_service_provider is not None:
+            report_svc = self._report_service_provider()
+            run_due = getattr(report_svc, "run_due_tasks", None) if report_svc else None
+            if callable(run_due):
+                try:
+                    runs = await run_due()
+                    for run in runs or ():
+                        event = {
+                            "type": "report_run_ready",
+                            "task_id": run.get("task_id", ""),
+                            "run_id": run.get("run_id", ""),
+                            "status": run.get("status", ""),
+                        }
+                        outputs.append(event)
+                        if self._notify is not None:
+                            await self._notify(event)
+                except Exception:
+                    pass
         return outputs
 
     async def run_loop(self, stop_event: asyncio.Event) -> None:

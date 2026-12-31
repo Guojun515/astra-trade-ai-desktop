@@ -98,15 +98,15 @@ def test_risk_based_position_sizing_and_g12_min_lot_cap() -> None:
 
 
 def test_setup_review_prompt_and_decision_contract() -> None:
-    """setup_candidate 轮次自动加载 scenario.setup_review；带 signal_id 的 open_direct 允许省略 amount/leverage。"""
+    """0.2.3 已下线 scenario.setup_review 旧复核提示词；保留 AgentDecision 契约校验。"""
     composer = PromptComposer()
     review = composer.compose(
         "agent.decision",
         reason="setup_candidate",
         variables={"tool_specs": "[]"},
     )
-    assert "候选信号投决复核" in review.content
-    assert "scenario.setup_review" in {v["key"] for v in review.versions}
+    assert review.content == ""
+    assert "scenario.setup_review" not in {v["key"] for v in review.versions}
 
     dec = AgentDecision.model_validate(
         {

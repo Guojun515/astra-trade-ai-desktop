@@ -232,6 +232,33 @@ async def update_gate(
     return _build_item(spec.code, new_row, shared_values)
 
 
+def register_gate_rollback_handler(runtime: Any) -> None:
+    """为 ``gate.*`` 变更留痕注册一键回滚处理器。"""
+    from astra_trade.backend.modules.system.service import register_rollback_handler
+
+    async def _rollback(config_key: str, old_value: Any) -> None:
+        parts = config_key.split(".")
+        if len(parts) != 4 or not isinstance(old_value, Mapping):
+            raise GateValidationError(f"无法回滚闸门变更: {config_key}")
+        ex_id, acc_id, code = int(parts[1]), int(parts[2]), parts[3]
+        repo = _gate_repo(runtime)
+        await repo.upsert_gate(
+            code,
+            exchange_id=ex_id,
+            account_id=acc_id,
+            enabled=bool(old_value.get("enabled", True)),
+            priority_order=int(
+                old_value.get("priority_order") or get_gate_spec(code).priority_order
+            ),
+            params=old_value.get("params")
+            if isinstance(old_value.get("params"), Mapping)
+            else None,
+        )
+        _reset_scanner_cache(runtime)
+
+    register_rollback_handler("gate.", _rollback)
+
+
 async def reset_gate(
     runtime: Any,
     gate_code: str,

@@ -27,6 +27,12 @@ if TYPE_CHECKING:
     from astra_trade.backend.modules.agent.models.entity.ext import SkillPackage as SkillPackage
     from astra_trade.backend.modules.agent.models.entity.ext import ToolGrant as ToolGrant
     from astra_trade.backend.modules.agent.models.entity.ext import ToolSource as ToolSource
+    from astra_trade.backend.modules.agent.models.entity.report import (
+        ReportRunRow as ReportRunRow,
+    )
+    from astra_trade.backend.modules.agent.models.entity.report import (
+        ReportTaskRow as ReportTaskRow,
+    )
     from astra_trade.backend.modules.agent.models.entity.signal import FactorReport as FactorReport
     from astra_trade.backend.modules.agent.models.entity.signal import (
         GateConfigRow as GateConfigRow,
@@ -58,6 +64,8 @@ _EXPORT_MODULES: dict[str, str] = {
     "ToolGrant": "astra_trade.backend.modules.agent.models.entity.ext",
     "ToolSource": "astra_trade.backend.modules.agent.models.entity.ext",
     "MarketSignal": "astra_trade.backend.modules.agent.models.entity.signal",
+    "ReportRunRow": "astra_trade.backend.modules.agent.models.entity.report",
+    "ReportTaskRow": "astra_trade.backend.modules.agent.models.entity.report",
     "SetupConfigRow": "astra_trade.backend.modules.agent.models.entity.signal",
     "SignalOutcome": "astra_trade.backend.modules.agent.models.entity.signal",
 }
@@ -87,6 +95,8 @@ __all__ = [
     "FactorReport",
     "GateConfigRow",
     "MarketSignal",
+    "ReportRunRow",
+    "ReportTaskRow",
     "SetupConfigRow",
     "SignalOutcome",
     "SkillPackage",

@@ -140,7 +140,7 @@ class AgentService(ContextBuilderMixin, DecisionExecutorMixin, ReverseProbeMixin
 
         setup_mode = await self._setup_engine_mode()
         reason = str((trigger or {}).get("reason") or "scheduled").strip().lower()
-        if setup_mode in {"shadow", "live"}:
+        if setup_mode == "live":
             if reason == "sentiment_event" and self._scanner is not None:
                 raw_syms = (trigger or {}).get("symbols")
                 news_syms = (

@@ -151,7 +151,21 @@ class BackendBootstrap:
                 INTEL_RETENTION_JOB_NAME,
                 self.intel_runtime.run_retention_loop,
             )
-        self.chat_scheduler_job = ChatSchedulerJob(notify=self._publish_agent_event)
+        def _get_report_service() -> Any:
+            from astra_trade.backend.modules.agent.chat.service import (
+                ReportService,
+                build_report_repository,
+            )
+
+            repo = build_report_repository(self.agent_runtime)
+            if repo is None:
+                return None
+            return ReportService(repo, runtime=self.agent_runtime)
+
+        self.chat_scheduler_job = ChatSchedulerJob(
+            notify=self._publish_agent_event,
+            report_service_provider=_get_report_service,
+        )
         self.chat_retention_job = ChatRetentionJob(
             attachments_dir=self.chat_runtime.attachments_dir,
             datasets_dir=self.chat_runtime.datasets_dir,

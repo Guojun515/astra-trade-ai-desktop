@@ -35,6 +35,20 @@ if TYPE_CHECKING:
     from astra_trade.backend.modules.agent.models.dto.gates import (
         GateUpdateRequest as GateUpdateRequest,
     )
+    from astra_trade.backend.modules.agent.models.dto.reports import (
+        ProposalDecisionRequest as ProposalDecisionRequest,
+    )
+    from astra_trade.backend.modules.agent.models.dto.reports import ProposalDTO as ProposalDTO
+    from astra_trade.backend.modules.agent.models.dto.reports import ReportRunDTO as ReportRunDTO
+    from astra_trade.backend.modules.agent.models.dto.reports import (
+        ReportTaskCreateRequest as ReportTaskCreateRequest,
+    )
+    from astra_trade.backend.modules.agent.models.dto.reports import (
+        ReportTaskDTO as ReportTaskDTO,
+    )
+    from astra_trade.backend.modules.agent.models.dto.reports import (
+        ReportTaskUpdateRequest as ReportTaskUpdateRequest,
+    )
 
 _EXPORT_MODULES: dict[str, str] = {
     "ChatAttachmentRecord": "astra_trade.backend.modules.agent.models.dto.chat",
@@ -48,6 +62,12 @@ _EXPORT_MODULES: dict[str, str] = {
     "GateParamMetaDTO": "astra_trade.backend.modules.agent.models.dto.gates",
     "GateSharedGlobalDTO": "astra_trade.backend.modules.agent.models.dto.gates",
     "GateUpdateRequest": "astra_trade.backend.modules.agent.models.dto.gates",
+    "ProposalDTO": "astra_trade.backend.modules.agent.models.dto.reports",
+    "ProposalDecisionRequest": "astra_trade.backend.modules.agent.models.dto.reports",
+    "ReportRunDTO": "astra_trade.backend.modules.agent.models.dto.reports",
+    "ReportTaskCreateRequest": "astra_trade.backend.modules.agent.models.dto.reports",
+    "ReportTaskDTO": "astra_trade.backend.modules.agent.models.dto.reports",
+    "ReportTaskUpdateRequest": "astra_trade.backend.modules.agent.models.dto.reports",
 }
 
 
@@ -71,4 +91,10 @@ __all__ = [
     "GateParamMetaDTO",
     "GateSharedGlobalDTO",
     "GateUpdateRequest",
+    "ProposalDTO",
+    "ProposalDecisionRequest",
+    "ReportRunDTO",
+    "ReportTaskCreateRequest",
+    "ReportTaskDTO",
+    "ReportTaskUpdateRequest",
 ]

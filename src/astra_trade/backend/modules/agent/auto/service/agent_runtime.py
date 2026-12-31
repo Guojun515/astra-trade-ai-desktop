@@ -550,8 +550,8 @@ class AgentRuntime:
         setup_cfg = await self.signal_repository.get_setup_config(
             exchange_id=exchange_id, account_id=account_id
         )
-        mode = str(setup_cfg.get("mode") or "shadow").strip().lower()
-        if mode == "off":
+        mode = str(setup_cfg.get("mode") or "off").strip().lower()
+        if mode != "live":
             return {
                 "ok": False,
                 "mode": "off",
@@ -559,7 +559,7 @@ class AgentRuntime:
                 "signals_created": 0,
                 "candidates": 0,
                 "items": [],
-                "message": "机会引擎当前为关闭模式（off），请先在「Agent 配置」中切换为 shadow 或 live",
+                "message": "机会引擎当前为关闭模式（off），请先在「信号配置」中切换为 live",
             }
         results = await self.bar_scheduler.run_manual_scan(symbols=symbols)
         items = [
@@ -583,8 +583,9 @@ class AgentRuntime:
         }
 
     async def run_agent_loop(self, stop_event: asyncio.Event) -> None:
-        """受管 ``agent.loop`` job：按固定节拍执行自动研判。"""
-        await self._loop(job_stop=stop_event)
+        """受管 ``agent.loop`` job：0.2.3 已撤出周期 LLM 交易巡检，仅保持空闲托管。"""
+        logger.info("agent.loop_idle_mode_quant_direct")
+        await stop_event.wait()
 
     async def run_bar_scheduler_loop(self, stop_event: asyncio.Event) -> None:
         """受管 ``agent.bar_scheduler`` job：按 K 线收盘周期扫描机会。"""

@@ -261,7 +261,7 @@ async def test_agent_http_signal_and_setup_config_endpoints(
 
         r_cfg = await client.get("/api/agent/setup-config", headers=headers)
         assert r_cfg.status_code == 200
-        assert r_cfg.json()["mode"] == "shadow"
+        assert r_cfg.json()["mode"] == "off"
 
         r_upd = await client.put(
             "/api/agent/setup-config",

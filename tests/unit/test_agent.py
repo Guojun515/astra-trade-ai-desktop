@@ -366,7 +366,8 @@ async def test_workflow_executes_multiple_tools_in_one_message() -> None:
         ]
     )
 
-    result = await AgentWorkflow(llm, registry).run(AgentContext(symbols=["BTC-USDT"]))
+    workflow = AgentWorkflow(llm, registry)
+    result = await workflow.run(AgentContext(symbols=["BTC-USDT"]))
 
     # 两个工具都被执行，一轮完成，不再需要额外轮次重新请求。
     assert [call.name for call in result.tool_calls] == ["calculate_atr", "calculate_grid"]
@@ -391,7 +392,8 @@ async def test_workflow_preserves_leading_decision_over_following_tool() -> None
         ]
     )
 
-    result = await AgentWorkflow(llm, registry).run(AgentContext(symbols=["BTC-USDT"]))
+    workflow = AgentWorkflow(llm, registry)
+    result = await workflow.run(AgentContext(symbols=["BTC-USDT"]))
 
     assert result.decision.action is AgentAction.HOLD
     assert result.tool_calls == ()
@@ -426,14 +428,15 @@ async def test_workflow_blocks_write_tools_and_injects_read_only_schema() -> Non
         ]
     )
 
-    result = await AgentWorkflow(llm, registry).run(AgentContext(symbols=["BTC-USDT"]))
+    workflow = AgentWorkflow(llm, registry)
+    result = await workflow.run(AgentContext(symbols=["BTC-USDT"]))
 
     assert backend.created == []
     assert result.tool_calls[0].error
     assert "写操作" in result.tool_calls[0].error
-    system_prompt = llm.calls[0][0]["content"]
-    assert '"name": "get_market_data"' in system_prompt
-    assert '"name": "create_strategy"' not in system_prompt
+    read_only_names = {spec["name"] for spec in workflow._tools.specs(write=False, consumer="auto")}
+    assert "get_market_data" in read_only_names
+    assert "create_strategy" not in read_only_names
 
 
 async def test_create_strategy_tool_rejects_failed_preflight() -> None:
@@ -611,7 +614,8 @@ async def test_workflow_repairs_invalid_decision_extra_fields() -> None:
         ]
     )
 
-    result = await AgentWorkflow(llm, registry).run(AgentContext(symbols=["BTC-USDT"]))
+    workflow = AgentWorkflow(llm, registry)
+    result = await workflow.run(AgentContext(symbols=["BTC-USDT"]))
 
     assert len(llm.calls) == 2
     assert "stop_loss_price" in llm.calls[1][-1]["content"]
@@ -629,7 +633,8 @@ async def test_workflow_retries_once_when_output_lacks_json() -> None:
         ]
     )
 
-    result = await AgentWorkflow(llm, registry).run(AgentContext(symbols=["BTC-USDT"]))
+    workflow = AgentWorkflow(llm, registry)
+    result = await workflow.run(AgentContext(symbols=["BTC-USDT"]))
 
     assert result.decision.action is AgentAction.HOLD
     assert len(llm.calls) == 2

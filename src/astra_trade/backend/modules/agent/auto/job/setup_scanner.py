@@ -309,11 +309,11 @@ class SetupScanner:
         setup_cfg = await self._repo.get_setup_config(
             exchange_id=exchange_id, account_id=account_id
         )
-        mode = str(setup_cfg.get("mode") or "shadow").strip().lower()
+        mode = str(setup_cfg.get("mode") or "off").strip().lower()
         profile = resolve_symbol_profile(sym, setup_cfg)
-        if mode == "off":
+        if mode != "live":
             return ScanSymbolResult(
-                symbol=sym, profile=profile, regime=MarketRegime.TRANSITION, mode=mode
+                symbol=sym, profile=profile, regime=MarketRegime.TRANSITION, mode="off"
             )
 
         bars: dict[str, BarFrame] = {}
@@ -436,8 +436,7 @@ class SetupScanner:
         emitted_gate: GateResult | None = None
         if winner_pair is not None:
             w_cand, w_gate = winner_pair
-            win_status = "candidate" if mode == "live" else "shadow_logged"
-            if await _save(w_cand, w_gate, win_status):
+            if await _save(w_cand, w_gate, "candidate"):
                 emitted_winner = w_cand
                 emitted_gate = w_gate
 

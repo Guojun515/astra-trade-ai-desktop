@@ -104,7 +104,7 @@ class SetupConfigRow(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     exchange_id: Mapped[int] = mapped_column(Integer, default=0, index=True)
     account_id: Mapped[int] = mapped_column(Integer, default=0, index=True)
-    mode: Mapped[str] = mapped_column(String(16), default="shadow")  # off / shadow / live
+    mode: Mapped[str] = mapped_column(String(16), default="off")  # off / live
     scan_profile: Mapped[str] = mapped_column(String(16), default="swing")
     trend_timeframe: Mapped[str] = mapped_column(String(16), default="1d")
     structure_timeframe: Mapped[str] = mapped_column(String(16), default="4h")

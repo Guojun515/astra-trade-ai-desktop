@@ -14,7 +14,8 @@ if TYPE_CHECKING:
     from astra_trade.backend.modules.agent.api.prompts import (
         build_prompts_router as build_prompts_router,
     )
-    from astra_trade.backend.modules.agent.api.tools import build_tools_router as build_tools_router
+    from astra_trade.backend.modules.agent.api.reports import router as reports_router
+    from astra_trade.backend.modules.agent.api.tools import router as tools_router
 
 _EXPORT_MODULES: dict[str, tuple[str, str]] = {
     "build_auto_gateway_router": (
@@ -27,7 +28,8 @@ _EXPORT_MODULES: dict[str, tuple[str, str]] = {
         "astra_trade.backend.modules.agent.api.prompts",
         "build_prompts_router",
     ),
-    "build_tools_router": ("astra_trade.backend.modules.agent.api.tools", "build_tools_router"),
+    "reports_router": ("astra_trade.backend.modules.agent.api.reports", "router"),
+    "tools_router": ("astra_trade.backend.modules.agent.api.tools", "router"),
 }
 
 
@@ -44,6 +46,7 @@ __all__ = [
     "build_auto_gateway_router",
     "build_chat_router",
     "build_prompts_router",
-    "build_tools_router",
     "gates_router",
+    "reports_router",
+    "tools_router",
 ]
