@@ -122,6 +122,12 @@ module = [
   "astra_trade.desktop.views.*",
   "astra_trade.desktop.components.*",
   "astra_trade.desktop.layouts.*",
+  "astra_trade.desktop.utils.wheel_guard",
+  "astra_trade.desktop.styles.app_icon",
+  "astra_trade.desktop.api.status_ws",
+  "astra_trade.desktop.api.market_ws",
+  "astra_trade.desktop.api.chat_ws",
+  "astra_trade.desktop.api.api_task",
   "astra_trade.desktop.main",
 ]
 ignore_errors = true

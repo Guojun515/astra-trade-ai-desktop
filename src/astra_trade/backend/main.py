@@ -60,7 +60,10 @@ def _is_pid_running_windows(pid: int) -> bool:
     process_query_limited_information = 0x1000
     still_active = 259
 
-    kernel32 = ctypes.windll.kernel32
+    windll = getattr(ctypes, "windll", None)
+    if windll is None:
+        return False
+    kernel32 = windll.kernel32
     handle = kernel32.OpenProcess(process_query_limited_information, False, pid)
     if not handle:
         return False
