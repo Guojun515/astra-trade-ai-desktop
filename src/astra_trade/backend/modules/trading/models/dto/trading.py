@@ -123,15 +123,55 @@ class OrderDTO(BaseModel):
     updated_at_ms: int = 0
 
 
+class PnlSummaryDTO(BaseModel):
+    """盈亏汇总指标。"""
+
+    model_config = ConfigDict(extra="ignore")
+
+    realized_pnl: str = "0"
+    fees: str = "0"
+    fill_count: int = 0
+    win_count: int = 0
+    loss_count: int = 0
+    win_rate: str | float | None = None
+
+
+class PnlSymbolBucketDTO(BaseModel):
+    """按交易对聚合的盈亏条目。"""
+
+    model_config = ConfigDict(extra="ignore")
+
+    symbol: str = ""
+    realized_pnl: str = "0"
+    fees: str = "0"
+    fill_count: int = 0
+    win_count: int = 0
+    loss_count: int = 0
+
+
+class PnlDailyBucketDTO(BaseModel):
+    """按日期聚合的盈亏条目（含当日交易对拆解）。"""
+
+    model_config = ConfigDict(extra="ignore")
+
+    date: str = ""
+    realized_pnl: str = "0"
+    fees: str = "0"
+    fill_count: int = 0
+    win_count: int = 0
+    loss_count: int = 0
+    symbols: list[PnlSymbolBucketDTO] = Field(default_factory=list)
+
+
 class PnlAnalysisResponse(BaseModel):
     """盈亏分析响应。"""
 
     model_config = ConfigDict(extra="ignore")
 
     days: int = 30
-    summary: dict[str, Any] = Field(default_factory=dict)
-    symbols: list[dict[str, Any]] = Field(default_factory=list)
-    daily: list[dict[str, Any]] = Field(default_factory=list)
+    summary: PnlSummaryDTO = Field(default_factory=PnlSummaryDTO)
+    symbols: list[PnlSymbolBucketDTO] = Field(default_factory=list)
+    daily: list[PnlDailyBucketDTO] = Field(default_factory=list)
 
 
 class TradeEventDTO(BaseModel):

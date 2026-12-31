@@ -255,6 +255,7 @@ EVENT_DESCRIPTIONS: dict[str, str] = {
     "system.cleanup_worker_failed": "后台定期数据清理任务执行失败",
     "system.config_change_record_failed": "记录系统配置变更审计日志失败",
     # 核心交易引擎
+    "tools.external_sources_list_failed": "读取外部 MCP/HTTP 工具源清单失败",
     "trading.account_refresh_after_order_failed": "下单后刷新账户余额与快照失败",
     "trading.account_refresh_failed": "定期刷新交易账户信息失败",
     "trading.order_observer_failed": "通知订单状态观察者失败",

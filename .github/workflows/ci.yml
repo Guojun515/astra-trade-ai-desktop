@@ -78,4 +78,7 @@ jobs:
           tests/unit/test_market_stream.py
           tests/unit/test_market_repository.py
           tests/unit/test_feature_engine.py
+          tests/unit/test_tool_center_contract.py
+          tests/unit/chat/test_analytics_tools.py
+          tests/unit/test_risk_manager.py
           -q

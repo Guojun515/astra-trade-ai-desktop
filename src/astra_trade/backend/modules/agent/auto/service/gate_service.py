@@ -14,6 +14,7 @@ from typing import Any, cast
 
 import structlog
 
+from astra_trade.backend.infra.http import BadRequestError, NotFoundError
 from astra_trade.backend.modules.agent.auto.service.agent_api_service import _current_scope
 from astra_trade.backend.modules.agent.models.dto import (
     GateItemDTO,
@@ -38,11 +39,11 @@ _SHARED_GLOBAL_LABELS: dict[str, str] = {
 }
 
 
-class GateNotFoundError(LookupError):
+class GateNotFoundError(NotFoundError, LookupError):
     """未知闸门规则码。"""
 
 
-class GateValidationError(ValueError):
+class GateValidationError(BadRequestError, ValueError):
     """闸门参数校验失败或尝试修改公共只读参数。"""
 
 

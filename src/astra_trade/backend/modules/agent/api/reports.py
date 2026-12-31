@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from fastapi import APIRouter, Depends, Query, Request
@@ -19,10 +20,7 @@ from astra_trade.backend.modules.agent.api.dependencies import (
 )
 from astra_trade.backend.modules.agent.chat.service import (
     REPORT_PLACEHOLDER_SPECS,
-    ProposalError,
-    ReportNotFoundError,
     ReportService,
-    ReportValidationError,
     decide_proposal,
     rollback_proposal,
 )
@@ -49,8 +47,7 @@ async def list_report_tasks(
     svc: ReportService = Depends(get_report_service),
 ) -> list[ReportTaskDTO]:
     """列出全部定时报告任务。"""
-    rows = await svc.list_tasks()
-    return [ReportTaskDTO.model_validate(row) for row in rows]
+    return [ReportTaskDTO.model_validate(row) for row in await svc.list_tasks()]
 
 
 @router.post("/tasks", response_model=ReportTaskDTO)
@@ -59,11 +56,7 @@ async def create_report_task(
     svc: ReportService = Depends(get_report_service),
 ) -> ReportTaskDTO:
     """创建 Cron 定时报告任务。"""
-    try:
-        row = await svc.create_task(body.model_dump())
-    except ReportValidationError as exc:
-        raise BadRequestError(str(exc)) from exc
-    return ReportTaskDTO.model_validate(row)
+    return ReportTaskDTO.model_validate(await svc.create_task(body.model_dump()))
 
 
 @router.put("/tasks/{task_id}", response_model=ReportTaskDTO)
@@ -73,12 +66,7 @@ async def update_report_task(
     svc: ReportService = Depends(get_report_service),
 ) -> ReportTaskDTO:
     """更新定时报告任务。"""
-    try:
-        row = await svc.update_task(task_id, body.model_dump(exclude_unset=True))
-    except ReportNotFoundError as exc:
-        raise NotFoundError(str(exc)) from exc
-    except ReportValidationError as exc:
-        raise BadRequestError(str(exc)) from exc
+    row = await svc.update_task(task_id, body.model_dump(exclude_unset=True))
     return ReportTaskDTO.model_validate(row)
 
 
@@ -88,8 +76,7 @@ async def delete_report_task(
     svc: ReportService = Depends(get_report_service),
 ) -> OkResponse:
     """删除定时报告任务。"""
-    ok = await svc.delete_task(task_id)
-    if not ok:
+    if not await svc.delete_task(task_id):
         raise NotFoundError(f"报告任务不存在: {task_id}")
     return OkResponse(ok=True, message="报告任务已删除")
 
@@ -100,11 +87,7 @@ async def run_report_task_now(
     svc: ReportService = Depends(get_report_service),
 ) -> ReportRunDTO:
     """手动立即执行一次报告任务（严格 L0/L1 只读与提案生成）。"""
-    try:
-        row = await svc.execute_task(task_id, trigger_source="manual")
-    except ReportNotFoundError as exc:
-        raise NotFoundError(str(exc)) from exc
-    return ReportRunDTO.model_validate(row)
+    return ReportRunDTO.model_validate(await svc.execute_task(task_id, trigger_source="manual"))
 
 
 @router.get("/runs", response_model=list[ReportRunDTO])
@@ -114,8 +97,10 @@ async def list_report_runs(
     svc: ReportService = Depends(get_report_service),
 ) -> list[ReportRunDTO]:
     """查询报告执行历史。"""
-    rows = await svc.list_runs(task_id=task_id, limit=limit)
-    return [ReportRunDTO.model_validate(row) for row in rows]
+    return [
+        ReportRunDTO.model_validate(row)
+        for row in await svc.list_runs(task_id=task_id, limit=limit)
+    ]
 
 
 @router.get("/runs/{run_id}", response_model=ReportRunDTO)
@@ -124,11 +109,7 @@ async def get_report_run(
     svc: ReportService = Depends(get_report_service),
 ) -> ReportRunDTO:
     """读取单条报告执行详情。"""
-    try:
-        row = await svc.get_run(run_id)
-    except ReportNotFoundError as exc:
-        raise NotFoundError(str(exc)) from exc
-    return ReportRunDTO.model_validate(row)
+    return ReportRunDTO.model_validate(await svc.get_run(run_id))
 
 
 @router.get("/runs/{run_id}/export", response_model=None, response_class=PlainTextResponse)
@@ -138,12 +119,7 @@ async def export_report_run(
     svc: ReportService = Depends(get_report_service),
 ) -> PlainTextResponse:
     """导出报告执行结果（Markdown 或 JSON）。"""
-    import json
-
-    try:
-        row = await svc.get_run(run_id)
-    except ReportNotFoundError as exc:
-        raise NotFoundError(str(exc)) from exc
+    row = await svc.get_run(run_id)
     if format == "json":
         payload = json.dumps(row, ensure_ascii=False, indent=2, default=str)
         return PlainTextResponse(
@@ -151,9 +127,8 @@ async def export_report_run(
             media_type="application/json",
             headers={"Content-Disposition": f'attachment; filename="{run_id}.json"'},
         )
-    summary = str(row.get("summary_md") or "")
     return PlainTextResponse(
-        content=summary,
+        content=str(row.get("summary_md") or ""),
         media_type="text/markdown; charset=utf-8",
         headers={"Content-Disposition": f'attachment; filename="{run_id}.md"'},
     )
@@ -180,10 +155,6 @@ async def decide_report_proposal(
             exchange_id=body.exchange_id,
             reason=body.reason,
         )
-    except ReportNotFoundError as exc:
-        raise NotFoundError(str(exc)) from exc
-    except ProposalError as exc:
-        raise BadRequestError(str(exc)) from exc
     except ValueError as exc:
         raise BadRequestError(str(exc)) from exc
     return ReportRunDTO.model_validate(row)
@@ -198,9 +169,7 @@ async def rollback_report_proposal(
     """一键回滚已应用的报告提案。"""
     try:
         row = await rollback_proposal(repo, run_id=run_id, proposal_id=proposal_id)
-    except ReportNotFoundError as exc:
-        raise NotFoundError(str(exc)) from exc
-    except (ProposalError, KeyError, ValueError) as exc:
+    except (KeyError, ValueError) as exc:
         raise BadRequestError(str(exc)) from exc
     return ReportRunDTO.model_validate(row)
 

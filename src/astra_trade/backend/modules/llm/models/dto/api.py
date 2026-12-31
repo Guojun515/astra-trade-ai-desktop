@@ -166,15 +166,53 @@ class AgentRuntimeConfigUpdateRequest(BaseModel):
     trade_mode: str | None = None
 
 
+class TokenTotalDTO(BaseModel):
+    """Token 累计汇总指标。"""
+
+    model_config = ConfigDict(extra="ignore")
+
+    calls: int = 0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    total_tokens: int = 0
+
+
+class TokenModelBucketDTO(BaseModel):
+    """按模型聚合的 Token 用量条目。"""
+
+    model_config = ConfigDict(extra="ignore")
+
+    model_id: str = ""
+    model: str = ""
+    calls: int = 0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    total_tokens: int = 0
+
+
+class TokenBucketDTO(BaseModel):
+    """按日 / 月聚合的 Token 用量条目（含嵌套模型小计）。"""
+
+    model_config = ConfigDict(extra="ignore")
+
+    date: str = ""
+    month: str = ""
+    calls: int = 0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    total_tokens: int = 0
+    models: list[TokenModelBucketDTO] = Field(default_factory=list)
+
+
 class TokenStatsDTO(BaseModel):
     """Token 用量统计响应。"""
 
     model_config = ConfigDict(extra="ignore")
 
-    total: dict[str, Any] = Field(default_factory=dict)
-    models: list[dict[str, Any]] = Field(default_factory=list)
-    daily: list[dict[str, Any]] = Field(default_factory=list)
-    monthly: list[dict[str, Any]] = Field(default_factory=list)
+    total: TokenTotalDTO = Field(default_factory=TokenTotalDTO)
+    models: list[TokenModelBucketDTO] = Field(default_factory=list)
+    daily: list[TokenBucketDTO] = Field(default_factory=list)
+    monthly: list[TokenBucketDTO] = Field(default_factory=list)
 
 
 class ModelCallLogDTO(BaseModel):

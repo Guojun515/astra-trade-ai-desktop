@@ -13,6 +13,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from astra_trade.backend.infra.http import BadRequestError
 from astra_trade.backend.modules.agent.auto.service import update_gate
 from astra_trade.backend.modules.agent.chat.service.permission_service import (
     PermissionMode,
@@ -46,7 +47,7 @@ HARD_FORBIDDEN_FIELDS = frozenset(
 ASK_ONLY_FIELDS = frozenset({"risk_per_trade_pct"})
 
 
-class ProposalError(ValueError):
+class ProposalError(BadRequestError, ValueError):
     """提案校验失败、越权或状态不允许执行。"""
 
 

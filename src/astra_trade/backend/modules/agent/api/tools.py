@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-import contextlib
 from typing import Any
 
+import structlog
 from fastapi import APIRouter, Body, Depends, Query
 
 from astra_trade.backend.infra.http import (
@@ -27,6 +27,8 @@ from astra_trade.backend.modules.agent.models.dto import (
 )
 from astra_trade.backend.modules.agent.tools.service import ExternalToolSourceService
 
+logger = structlog.get_logger(__name__)
+
 router = APIRouter(tags=["tools"], dependencies=[Depends(require_auth)])
 
 
@@ -48,10 +50,12 @@ async def list_tool_sources(
     """工具源清单：汇总内置工具源与数据库中的外部工具源。"""
     items = list(_service.tool_sources(agent_runtime))
     known_ids = {str(s.get("source_id") or "") for s in items}
-    with contextlib.suppress(Exception):
+    try:
         for ext in await ExternalToolSourceService().list_sources():
             if str(ext.get("source_id") or "") not in known_ids:
                 items.append(ext)
+    except Exception as exc:
+        logger.warning("tools.external_sources_list_failed", error=str(exc))
     return [ToolSourceDTO.model_validate(item) for item in items]
 
 

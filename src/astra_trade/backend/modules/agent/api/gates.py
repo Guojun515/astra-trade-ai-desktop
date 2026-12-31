@@ -6,11 +6,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, Query
 
-from astra_trade.backend.infra.http import (
-    BadRequestError,
-    NotFoundError,
-    require_auth,
-)
+from astra_trade.backend.infra.http import require_auth
 from astra_trade.backend.modules.agent.api.dependencies import get_agent_runtime
 from astra_trade.backend.modules.agent.auto import service as _service
 from astra_trade.backend.modules.agent.models.dto import (
@@ -41,21 +37,16 @@ async def update_gate(
     runtime: Any = Depends(get_agent_runtime),
 ) -> GateItemDTO:
     """更新单条闸门的启停、排序或私有参数（硬拒绝夹带公共全局参数）。"""
-    try:
-        return await _service.update_gate(
-            runtime,
-            gate_code,
-            enabled=body.enabled,
-            priority_order=body.priority_order,
-            params=body.params,
-            exchange_id=exchange_id,
-            account_id=account_id,
-            reason=body.reason,
-        )
-    except _service.GateNotFoundError as exc:
-        raise NotFoundError(str(exc)) from exc
-    except _service.GateValidationError as exc:
-        raise BadRequestError(str(exc)) from exc
+    return await _service.update_gate(
+        runtime,
+        gate_code,
+        enabled=body.enabled,
+        priority_order=body.priority_order,
+        params=body.params,
+        exchange_id=exchange_id,
+        account_id=account_id,
+        reason=body.reason,
+    )
 
 
 @router.post("/{gate_code}/reset", response_model=GateItemDTO)
@@ -66,15 +57,12 @@ async def reset_gate(
     runtime: Any = Depends(get_agent_runtime),
 ) -> GateItemDTO:
     """恢复指定闸门为出厂默认值。"""
-    try:
-        return await _service.reset_gate(
-            runtime,
-            gate_code,
-            exchange_id=exchange_id,
-            account_id=account_id,
-        )
-    except _service.GateNotFoundError as exc:
-        raise NotFoundError(str(exc)) from exc
+    return await _service.reset_gate(
+        runtime,
+        gate_code,
+        exchange_id=exchange_id,
+        account_id=account_id,
+    )
 
 
 __all__ = ["get_agent_runtime", "router"]

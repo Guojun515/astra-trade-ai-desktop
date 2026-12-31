@@ -18,6 +18,7 @@ from zoneinfo import ZoneInfo
 import structlog
 from croniter import croniter
 
+from astra_trade.backend.infra.http import BadRequestError, NotFoundError
 from astra_trade.backend.modules.agent.prompts import PromptRegistry
 from astra_trade.backend.modules.agent.repository import GateRepository, ReportRepository
 from astra_trade.common.utils.time import utc_now_ms
@@ -104,11 +105,11 @@ REPORT_PLACEHOLDER_SPECS: tuple[dict[str, str], ...] = (
 )
 
 
-class ReportNotFoundError(LookupError):
+class ReportNotFoundError(NotFoundError, LookupError):
     """报告任务或执行记录不存在。"""
 
 
-class ReportValidationError(ValueError):
+class ReportValidationError(BadRequestError, ValueError):
     """Cron 表达式、时区或模板参数非法。"""
 
 

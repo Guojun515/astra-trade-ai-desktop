@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from typing import Any, cast
 
+from astra_trade.backend.infra.http import NotFoundError
 
-class SignalNotFoundError(LookupError):
+
+class SignalNotFoundError(NotFoundError, LookupError):
     """信号记录不存在。"""
 
 

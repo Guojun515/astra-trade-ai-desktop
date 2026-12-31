@@ -9,7 +9,6 @@ from fastapi import APIRouter, Body, Depends, Query
 from astra_trade.backend.infra.http import (
     AppError,
     BadRequestError,
-    NotFoundError,
     ServiceUnavailableError,
     require_auth,
 )
@@ -131,11 +130,7 @@ async def agent_signal_detail(
     runtime: Any = Depends(get_agent_runtime),
 ) -> MarketSignalDTO:
     """单条信号详情（含 13 项闸门明细与多窗口结果）。"""
-    try:
-        data = await _service.signal_detail(runtime, signal_id)
-    except _service.SignalNotFoundError as exc:
-        raise NotFoundError(str(exc)) from exc
-    return MarketSignalDTO.model_validate(data)
+    return MarketSignalDTO.model_validate(await _service.signal_detail(runtime, signal_id))
 
 
 @router.get("/setup-config", response_model=SetupConfigDTO)
