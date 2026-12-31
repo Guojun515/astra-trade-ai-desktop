@@ -29,7 +29,7 @@ logger = structlog.get_logger(__name__)
 def next_bar_close_ms(
     now_ms: int,
     step_ms: int,
-    delay_ms: int = 20_000,
+    delay_ms: int = 2_000,
     offset_ms: int = 0,
 ) -> int:
     """计算 ``now_ms`` 之后最近的下一个周期闭合触发时刻（含闭合落定延迟与时区偏移）。"""
@@ -86,8 +86,18 @@ class BarCloseScheduler:
         self._on_candidate = on_candidate
         self._on_scan_complete = on_scan_complete
         self._stop_event = asyncio.Event()
+        self._bar_wake_event = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
         self._last_boundary: dict[str, int] = {}
+
+    def notify_bar_closed(self, bar: Mapping[str, Any]) -> None:
+        """接收 ``MarketStreamHub`` 的 K 线闭合事件并立即唤醒扫盘循环。"""
+        sym = str(bar.get("symbol") or "").strip().upper()
+        if not sym:
+            return
+        watched = {str(s).strip().upper() for s in self._symbols_provider() if str(s).strip()}
+        if not watched or sym in watched:
+            self._bar_wake_event.set()
 
     def start(self) -> None:
         """启动后台周期收盘扫描任务。"""
@@ -283,15 +293,30 @@ class BarCloseScheduler:
 
     async def _loop(self) -> None:
         while not self._stop_event.is_set():
+            self._bar_wake_event.clear()
             try:
                 await self.run_due_scan()
             except Exception:
                 logger.exception("scheduler.unexpected_error")
             delay = await self.next_sleep_seconds()
+            stop_wait = asyncio.create_task(self._stop_event.wait())
+            wake_wait = asyncio.create_task(self._bar_wake_event.wait())
             try:
-                await asyncio.wait_for(self._stop_event.wait(), timeout=delay)
-            except TimeoutError:
-                continue
+                done, pending = await asyncio.wait(
+                    {stop_wait, wake_wait},
+                    timeout=delay,
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                for task in pending:
+                    task.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await task
+                if stop_wait in done:
+                    return
+            except asyncio.CancelledError:
+                for task in (stop_wait, wake_wait):
+                    task.cancel()
+                raise
 
 
 __all__ = ["BarCloseScheduler", "due_symbols_at", "next_bar_close_ms"]

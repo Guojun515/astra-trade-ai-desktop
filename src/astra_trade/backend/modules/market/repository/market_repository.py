@@ -35,21 +35,28 @@ class MarketKlineRepository(BaseRepository[MarketKline]):
         now = utc_now_ms()
 
         async def _op(session: AsyncSession) -> None:
-            for bar in bars:
-                statement = sqlite_insert(MarketKline).values(
-                    exchange=str(bar["exchange"]),
-                    symbol=str(bar["symbol"]),
-                    timeframe=str(bar["timeframe"]),
-                    open_time_ms=int(bar["open_time_ms"]),  # type: ignore[call-overload]
-                    open=Decimal(str(bar["open"])),
-                    high=Decimal(str(bar["high"])),
-                    low=Decimal(str(bar["low"])),
-                    close=Decimal(str(bar["close"])),
-                    volume=Decimal(str(bar["volume"])),
-                    closed=bool(bar.get("closed", False)),
-                    updated_at_ms=now,
-                    source=str(bar.get("source", "ws")),
-                )
+            # 按 50 条分批执行多行 ON CONFLICT UPSERT，兼顾 SQLite 绑定变量上限与低写锁争抢。
+            chunk_size = 50
+            for start in range(0, len(bars), chunk_size):
+                chunk = bars[start : start + chunk_size]
+                rows = [
+                    {
+                        "exchange": str(bar["exchange"]),
+                        "symbol": str(bar["symbol"]),
+                        "timeframe": str(bar["timeframe"]),
+                        "open_time_ms": int(bar["open_time_ms"]),  # type: ignore[call-overload]
+                        "open": Decimal(str(bar["open"])),
+                        "high": Decimal(str(bar["high"])),
+                        "low": Decimal(str(bar["low"])),
+                        "close": Decimal(str(bar["close"])),
+                        "volume": Decimal(str(bar["volume"])),
+                        "closed": bool(bar.get("closed", False)),
+                        "updated_at_ms": now,
+                        "source": str(bar.get("source", "ws")),
+                    }
+                    for bar in chunk
+                ]
+                statement = sqlite_insert(MarketKline).values(rows)
                 statement = statement.on_conflict_do_update(
                     index_elements=[
                         MarketKline.exchange,

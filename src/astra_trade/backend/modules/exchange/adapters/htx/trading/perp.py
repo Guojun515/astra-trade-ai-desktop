@@ -197,6 +197,56 @@ class HtxPerpAdapter:
             reduce_only=request.reduce_only,
         )
 
+    async def place_stop_order(
+        self,
+        *,
+        symbol: str,
+        position_side: PositionSide,
+        volume: Decimal,
+        stop_price: Decimal,
+        client_order_id: str,
+        margin_mode: str = "cross",
+    ) -> ExchangeOrder:
+        """在交易所端挂 ``reduce_only`` 原生条件止损保护单（常规停机重启不撤销）。"""
+        close_side = OrderSide.SELL if position_side is PositionSide.LONG else OrderSide.BUY
+        try:
+            result = await self._client.place_order(
+                contract_code=symbol,
+                side=close_side.value,
+                order_type="limit",
+                volume=volume,
+                margin_mode=margin_mode,
+                position_side=position_side.value,
+                price=stop_price,
+                client_order_id=client_order_id,
+                reduce_only=True,
+                sl_trigger_price=stop_price,
+                sl_type="market",
+            )
+        except (HtxValidationError, HtxTradingDisabledError, HtxConfigError) as exc:
+            raise AdapterRejectedError(str(exc)) from exc
+        except HtxRateLimitError as exc:
+            raise AdapterUnavailableError(str(exc)) from exc
+        except HtxApiError as exc:
+            raise AdapterRejectedError(str(exc)) from exc
+        except (HtxTransportError, HtxProtocolError) as exc:
+            raise AdapterUnavailableError(str(exc)) from exc
+        return ExchangeOrder(
+            exchange_order_id=result.order_id,
+            status=OrderStatus.NEW,
+            volume=volume,
+            filled_volume=Decimal("0"),
+            avg_price=Decimal("0"),
+            price=stop_price,
+            raw={"client_order_id": result.client_order_id, "native_stop": True},
+            symbol=symbol,
+            side=close_side,
+            position_side=position_side,
+            order_type=OrderType.LIMIT,
+            client_order_id=client_order_id,
+            reduce_only=True,
+        )
+
     async def cancel_order(
         self,
         *,

@@ -423,6 +423,44 @@ class CancelOutcome:
 
 
 @dataclass(frozen=True, slots=True)
+class ExecutionPolicy:
+    """下单执行策略（0.2.3 支持 Maker 优先降费与超时回退/撤单）。"""
+
+    prefer_post_only: bool = False
+    timeout_seconds: float = 15.0
+    on_timeout: str = "cancel"  # "cancel" | "fallback_ioc"
+
+    def apply(self, request: OrderRequest) -> OrderRequest:
+        """在不改变限价单语义前提下应用 ``post_only`` 策略。"""
+        if not self.prefer_post_only or request.order_type is not OrderType.LIMIT:
+            return request
+        meta = dict(request.metadata)
+        meta["execution_policy"] = {
+            "prefer_post_only": True,
+            "timeout_seconds": self.timeout_seconds,
+            "on_timeout": self.on_timeout,
+        }
+        return OrderRequest(
+            symbol=request.symbol,
+            side=request.side,
+            position_side=request.position_side,
+            order_type=OrderType.POST_ONLY,
+            volume=request.volume,
+            price=request.price,
+            margin_mode=request.margin_mode,
+            time_in_force=TimeInForce.GTC,
+            reduce_only=request.reduce_only,
+            strategy_id=request.strategy_id,
+            idempotency_key=request.idempotency_key,
+            stop_loss_price=request.stop_loss_price,
+            stop_loss_limit_price=request.stop_loss_limit_price,
+            take_profit_price=request.take_profit_price,
+            take_profit_limit_price=request.take_profit_limit_price,
+            metadata=meta,
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class ReconcileReport:
     """启动对账结果。"""
 
@@ -437,6 +475,7 @@ __all__ = [
     "AccountSnapshot",
     "CancelOutcome",
     "ExchangeOrder",
+    "ExecutionPolicy",
     "FillSnapshot",
     "OrderRequest",
     "OrderSide",

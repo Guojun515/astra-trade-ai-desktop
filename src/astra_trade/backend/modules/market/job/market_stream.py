@@ -85,6 +85,10 @@ class MarketStreamHub:
         self._pending_trades: dict[str, list[dict[str, Any]]] = defaultdict(list)
         # 周期滚动时定型的旧 K 线（closed=True），随下一次冲洗发布并落库。
         self._closed_bars: list[dict[str, Any]] = []
+        # K 线闭合事件监听器（供 BarCloseScheduler 即时唤醒扫盘）。
+        self._bar_closed_listeners: list[Callable[[dict[str, Any]], Any]] = []
+        # ticker 更新事件监听器（供 StopLossMonitor 即时唤醒检查）。
+        self._ticker_listeners: list[Callable[[str, dict[str, Any]], Any]] = []
 
         # 下游订阅队列与生命周期任务。
         self._subscribers: set[asyncio.Queue[dict[str, Any]]] = set()
@@ -153,6 +157,26 @@ class MarketStreamHub:
     def unsubscribe(self, queue: asyncio.Queue[dict[str, Any]]) -> None:
         """移除下游订阅队列。"""
         self._subscribers.discard(queue)
+
+    def add_bar_closed_listener(self, callback: Callable[[dict[str, Any]], Any]) -> None:
+        """注册 K 线闭合回调（接收已定型 ``closed=True`` 的 K 线字典）。"""
+        if callback not in self._bar_closed_listeners:
+            self._bar_closed_listeners.append(callback)
+
+    def remove_bar_closed_listener(self, callback: Callable[[dict[str, Any]], Any]) -> None:
+        """移除 K 线闭合回调。"""
+        with suppress(ValueError):
+            self._bar_closed_listeners.remove(callback)
+
+    def add_ticker_listener(self, callback: Callable[[str, dict[str, Any]], Any]) -> None:
+        """注册 ticker 实时更新回调（参数：``symbol, ticker_dict``）。"""
+        if callback not in self._ticker_listeners:
+            self._ticker_listeners.append(callback)
+
+    def remove_ticker_listener(self, callback: Callable[[str, dict[str, Any]], Any]) -> None:
+        """移除 ticker 实时更新回调。"""
+        with suppress(ValueError):
+            self._ticker_listeners.remove(callback)
 
     # ------------------------------------------------------------------
     # 引用计数订阅（由 Worker API 层透传 UI 兴趣）
@@ -521,12 +545,18 @@ class MarketStreamHub:
             ticker = self.tickers.get(symbol)
             if ticker is not None:
                 self._publish({"channel": "ticker", "data": ticker, "ts": ticker["timestamp_ms"]})
+                for listener in list(self._ticker_listeners):
+                    with suppress(Exception):
+                        listener(symbol, ticker)
         self._dirty_tickers.clear()
 
         closed_bars = self._closed_bars
         self._closed_bars = []
         for bar in closed_bars:
             self._publish({"channel": "kline", "data": bar, "ts": bar["open_time_ms"]})
+            for bar_listener in list(self._bar_closed_listeners):
+                with suppress(Exception):
+                    bar_listener(bar)
         for key in self._dirty_klines:
             kline = self.klines.get(key)
             if kline is not None:

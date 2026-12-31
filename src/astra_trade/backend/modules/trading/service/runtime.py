@@ -239,6 +239,8 @@ class TradingWorkerRuntime:
                     error=str(exc),
                 )
                 continue
+            if hasattr(runtime.stop_monitor, "set_ws_price_provider"):
+                runtime.stop_monitor.set_ws_price_provider(self._ws_price_for)
             loaded[runtime.key] = runtime
         if not loaded:
             logger.info(
@@ -276,9 +278,31 @@ class TradingWorkerRuntime:
         runtime.risk.freshness = self.freshness
         self.trading = runtime.trading
         self.stop_monitor = runtime.stop_monitor
+        if hasattr(self.stop_monitor, "set_ws_price_provider"):
+            self.stop_monitor.set_ws_price_provider(self._ws_price_for)
         self.direct = runtime.direct
         self.grid = runtime.grid
         self.strategies = runtime.strategies
+
+    def _ws_price_for(self, symbol: str) -> tuple[Any, int] | None:
+        """从 ``MarketStreamHub`` 内存状态读取最新价与时间戳（供止损监控零 REST 读价）。"""
+        from decimal import Decimal
+
+        ticker = self.market_hub.tickers.get(symbol.strip().upper())
+        if not isinstance(ticker, dict):
+            return None
+        raw_price = ticker.get("last_price")
+        raw_ts = ticker.get("timestamp_ms")
+        if raw_price is None or raw_ts is None:
+            return None
+        try:
+            price = Decimal(str(raw_price))
+            ts_ms = int(raw_ts)
+        except Exception:
+            return None
+        if price <= 0 or ts_ms <= 0:
+            return None
+        return (price, ts_ms)
 
     async def _rest_ticker(self, symbol: str) -> Any:
         """公共 REST ticker 兜底，不依赖行情页面订阅。"""
