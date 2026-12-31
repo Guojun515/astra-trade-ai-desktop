@@ -18,6 +18,12 @@ if TYPE_CHECKING:
     from astra_trade.backend.modules.trading.common.attribution import (
         classify_exit_cause as classify_exit_cause,
     )
+    from astra_trade.backend.modules.trading.common.attribution import (
+        summarize_fills as summarize_fills,
+    )
+    from astra_trade.backend.modules.trading.common.attribution import (
+        summarize_strategy_totals as summarize_strategy_totals,
+    )
     from astra_trade.backend.modules.trading.common.profiles import (
         DEFAULT_TRADING_PROFILES as DEFAULT_TRADING_PROFILES,
     )
@@ -82,6 +88,8 @@ _EXPORT_MODULES: dict[str, str] = {
     "ExcursionTracker": "astra_trade.backend.modules.trading.common.attribution",
     "build_excursion_fields": "astra_trade.backend.modules.trading.common.attribution",
     "classify_exit_cause": "astra_trade.backend.modules.trading.common.attribution",
+    "summarize_fills": "astra_trade.backend.modules.trading.common.attribution",
+    "summarize_strategy_totals": "astra_trade.backend.modules.trading.common.attribution",
     "DEFAULT_TRADING_PROFILES": "astra_trade.backend.modules.trading.common.profiles",
     "FORBIDDEN_SAFETY_KEYS": "astra_trade.backend.modules.trading.common.profiles",
     "default_profile_for_cycle": "astra_trade.backend.modules.trading.common.profiles",
@@ -154,5 +162,7 @@ __all__ = [
     "sanitize_risk_params",
     "sanitize_setup_params",
     "stop_distance_for_config",
+    "summarize_fills",
+    "summarize_strategy_totals",
     "total_occupied_notional",
 ]

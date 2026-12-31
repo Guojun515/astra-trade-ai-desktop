@@ -14,7 +14,7 @@ from langgraph.graph import END, START, StateGraph
 from astra_trade.backend.modules.agent.tools.common import ToolError
 from astra_trade.backend.modules.agent.tools.service import ToolService
 from astra_trade.backend.modules.llm.adapters import ChatLlmClient, ToolCallRequest
-from astra_trade.backend.modules.llm.constants import TASK_CHAT
+from astra_trade.backend.modules.llm.service import TASK_CHAT
 
 EventEmitter = Callable[[dict[str, Any]], Awaitable[None]]
 ModelCallAudit = Callable[[dict[str, Any]], Awaitable[None]]

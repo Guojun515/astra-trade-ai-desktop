@@ -7,10 +7,10 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from astra_trade.backend.modules.system.api.health import (
-        build_health_router as build_health_router,
+        router as health_router,
     )
     from astra_trade.backend.modules.system.api.lifecycle import (
-        build_lifecycle_router as build_lifecycle_router,
+        router as lifecycle_router,
     )
     from astra_trade.backend.modules.system.api.settings import (
         build_settings_router as build_settings_router,
@@ -22,27 +22,37 @@ if TYPE_CHECKING:
         build_status_ws_router as build_status_ws_router,
     )
 
-_EXPORT_MODULES: dict[str, str] = {
-    "build_health_router": "astra_trade.backend.modules.system.api.health",
-    "build_lifecycle_router": "astra_trade.backend.modules.system.api.lifecycle",
-    "build_settings_router": "astra_trade.backend.modules.system.api.settings",
-    "build_system_router": "astra_trade.backend.modules.system.api.system",
-    "build_status_ws_router": "astra_trade.backend.modules.system.api.websocket",
+_EXPORT_MODULES: dict[str, tuple[str, str]] = {
+    "health_router": ("astra_trade.backend.modules.system.api.health", "router"),
+    "lifecycle_router": ("astra_trade.backend.modules.system.api.lifecycle", "router"),
+    "build_settings_router": (
+        "astra_trade.backend.modules.system.api.settings",
+        "build_settings_router",
+    ),
+    "build_system_router": (
+        "astra_trade.backend.modules.system.api.system",
+        "build_system_router",
+    ),
+    "build_status_ws_router": (
+        "astra_trade.backend.modules.system.api.websocket",
+        "build_status_ws_router",
+    ),
 }
 
 
 def __getattr__(name: str) -> Any:
     """按需懒加载门面导出，避免跨包循环导入。"""
-    source = _EXPORT_MODULES.get(name)
-    if source is None:
+    entry = _EXPORT_MODULES.get(name)
+    if entry is None:
         raise AttributeError(name)
-    return getattr(importlib.import_module(source), name)
+    module_name, attr_name = entry
+    return getattr(importlib.import_module(module_name), attr_name)
 
 
 __all__ = [
-    "build_health_router",
-    "build_lifecycle_router",
     "build_settings_router",
     "build_status_ws_router",
     "build_system_router",
+    "health_router",
+    "lifecycle_router",
 ]

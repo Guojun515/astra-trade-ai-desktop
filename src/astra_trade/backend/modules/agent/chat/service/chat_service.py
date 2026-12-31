@@ -1727,7 +1727,7 @@ class ChatRuntime:
                     account_label=account_label,
                 )
 
-            from astra_trade.backend.modules.llm.constants import resolve_reasoning_effort
+            from astra_trade.backend.modules.llm.service import resolve_reasoning_effort
 
             effective_effort = resolve_reasoning_effort(
                 reasoning_effort,

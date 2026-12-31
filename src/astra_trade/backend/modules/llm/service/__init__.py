@@ -17,6 +17,9 @@ if TYPE_CHECKING:
     )
     from astra_trade.backend.modules.llm.constants import TASK_TOOL_CALL as TASK_TOOL_CALL
     from astra_trade.backend.modules.llm.constants import get_ai_task_codes as get_ai_task_codes
+    from astra_trade.backend.modules.llm.constants import (
+        resolve_reasoning_effort as resolve_reasoning_effort,
+    )
     from astra_trade.backend.modules.llm.errors import LlmError as LlmError
     from astra_trade.backend.modules.llm.errors import LlmInvalidResponse as LlmInvalidResponse
     from astra_trade.backend.modules.llm.models.dto import AIModelConfig as AIModelConfig
@@ -107,6 +110,7 @@ _EXPORT_MODULES: dict[str, str] = {
     "ensure_ai_model_exists": "astra_trade.backend.modules.llm.service.config_service",
     "get_agent_config": "astra_trade.backend.modules.llm.service.config_service",
     "get_ai_task_codes": "astra_trade.backend.modules.llm.constants",
+    "resolve_reasoning_effort": "astra_trade.backend.modules.llm.constants",
     "list_ai_models": "astra_trade.backend.modules.llm.service.config_service",
     "list_ai_providers": "astra_trade.backend.modules.llm.service.config_service",
     "list_ai_tasks": "astra_trade.backend.modules.llm.service.config_service",
@@ -155,6 +159,7 @@ __all__ = [
     "list_ai_models",
     "list_ai_providers",
     "list_ai_tasks",
+    "resolve_reasoning_effort",
     "save_ai_model",
     "save_ai_provider",
     "set_default_ai_model",

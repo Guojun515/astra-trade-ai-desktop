@@ -46,8 +46,11 @@ class FakeManager:
         return []
 
 
+_BUILTIN_DOC_PATHS = frozenset({"/docs", "/docs/oauth2-redirect", "/redoc", "/openapi.json"})
+
+
 def _routes() -> list[tuple[str, str]]:
-    """提取应用全部 HTTP 路由与 WebSocket 路径。"""
+    """提取应用全部业务 HTTP 路由与 WebSocket 路径（忽略随环境开关变化的文档路由）。"""
     app = create_app(FakeManager(), TOKEN, start_runtime=False)
     items: list[tuple[str, str]] = []
 
@@ -56,8 +59,9 @@ def _routes() -> list[tuple[str, str]]:
             if hasattr(r, "original_router"):
                 walk(r.original_router.routes)
             elif isinstance(r, APIRoute):
-                items.append((r.path, ",".join(sorted(r.methods))))
-            elif hasattr(r, "path"):
+                if r.path not in _BUILTIN_DOC_PATHS:
+                    items.append((r.path, ",".join(sorted(r.methods))))
+            elif hasattr(r, "path") and r.path not in _BUILTIN_DOC_PATHS:
                 items.append((r.path, "WS"))
 
     walk(app.routes)
@@ -114,6 +118,10 @@ def test_gateway_route_snapshot() -> None:
         ("/api/chat/attachments", "POST"),
         ("/api/chat/commands", "GET"),
         ("/api/chat/exports/{export_id}", "GET"),
+        ("/api/chat/memories", "GET"),
+        ("/api/chat/memories", "POST"),
+        ("/api/chat/memories/{memory_id}", "DELETE"),
+        ("/api/chat/memories/{memory_id}", "PUT"),
         ("/api/chat/runs/{run_id}/cancel", "POST"),
         ("/api/chat/sessions", "GET"),
         ("/api/chat/sessions", "POST"),
@@ -193,9 +201,14 @@ def test_gateway_route_snapshot() -> None:
         ("/api/tool-sources/{source_id}/grants", "PUT"),
         ("/api/tool-sources/{source_id}/test", "POST"),
         ("/api/tools", "GET"),
+        ("/api/trading-profiles", "GET"),
+        ("/api/trading-profiles", "POST"),
+        ("/api/trading-profiles/{profile_id}", "DELETE"),
+        ("/api/trading-profiles/{profile_id}", "PUT"),
+        ("/api/trading-profiles/{profile_id}/apply", "POST"),
+        ("/api/trading-profiles/{profile_id}/reset", "POST"),
         ("/api/ui/settings", "GET"),
         ("/api/ui/settings", "PUT"),
-        ("/openapi.json", "WS"),
         ("/ws/chat", "WS"),
         ("/ws/market", "WS"),
         ("/ws/status", "WS"),

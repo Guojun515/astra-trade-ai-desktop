@@ -11,7 +11,7 @@ import structlog
 
 from astra_trade.backend.infra.ports import SignalStatusUpdater
 from astra_trade.backend.modules.trading.adapters import PriceProvider
-from astra_trade.backend.modules.trading.common.attribution import (
+from astra_trade.backend.modules.trading.common import (
     ExcursionTracker,
     build_excursion_fields,
     classify_exit_cause,

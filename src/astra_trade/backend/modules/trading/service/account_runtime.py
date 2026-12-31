@@ -30,7 +30,7 @@ from astra_trade.backend.modules.exchange.service import (
     leverage_service_for,
 )
 from astra_trade.backend.modules.trading.adapters import TradingAdapter
-from astra_trade.backend.modules.trading.common.attribution import ExcursionTracker
+from astra_trade.backend.modules.trading.common import ExcursionTracker
 from astra_trade.backend.modules.trading.engine import StrategyEngine, TradingEngine
 from astra_trade.backend.modules.trading.engine.direct import DirectStrategyEngine
 from astra_trade.backend.modules.trading.engine.grid import EngineGridPort, GridStrategyEngine

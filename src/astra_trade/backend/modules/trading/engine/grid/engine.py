@@ -15,7 +15,7 @@ import structlog
 
 from astra_trade.backend.infra.ports import MarketData, SignalStatusUpdater
 from astra_trade.backend.modules.exchange.service import LeverageConfigService
-from astra_trade.backend.modules.trading.common.attribution import (
+from astra_trade.backend.modules.trading.common import (
     ExcursionTracker,
     build_excursion_fields,
     classify_exit_cause,

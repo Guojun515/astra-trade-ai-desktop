@@ -1,0 +1,23 @@
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: check-merge-conflict
+      - id: check-yaml
+      - id: check-toml
+      - id: detect-private-key
+
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.11.0
+    hooks:
+      - id: ruff
+        args: [--fix]
+      - id: ruff-format
+
+  - repo: local
+    hooks:
+      - id: forbid-sensitive-files
+        name: Block committing secrets or local databases
+        entry: python -c "import sys; bad=[p for p in sys.argv[1:] if p=='.env' or p.endswith('.env') and not p.endswith('.env.example') or p.endswith('.secret.key') or p.endswith('.db') or p.endswith('.db-wal') or p.endswith('.db-shm') or p.endswith('backend.token') or p.endswith('backend.pid')]; print('Blocked sensitive files:', bad) if bad else None; sys.exit(1 if bad else 0)"
+        language: system
+        pass_filenames: true

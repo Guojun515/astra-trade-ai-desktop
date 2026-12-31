@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches: ["master", "feature-*"]
+  pull_request:
+    branches: ["master", "feature-*"]
+
+jobs:
+  backend-checks:
+    runs-on: ubuntu-latest
+    env:
+      ASTRA_ENVIRONMENT: test
+      ASTRA_INTEL_ENABLED: "false"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv and Python 3.11
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.11"
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --extra ai --extra chat --extra factors
+
+      - name: Ruff lint
+        run: uv run ruff check .
+
+      - name: Ruff format check
+        run: uv run ruff format --check .
+
+      - name: Mypy strict type check
+        run: uv run mypy src
+
+      - name: Alembic migration round-trip check
+        run: |
+          uv run python -c "
+          import os, tempfile
+          from pathlib import Path
+          from astra_trade.backend.infra.db.migrate import upgrade_database
+          with tempfile.TemporaryDirectory() as d:
+              os.environ['ASTRA_DATA_DIR'] = d
+              upgrade_database()
+          print('Alembic upgrade head OK')
+          "
+
+      - name: Run pytest (excluding GUI-only optional tests)
+        run: uv run pytest -m "not gui" --cov=astra_trade --cov-report=term-missing

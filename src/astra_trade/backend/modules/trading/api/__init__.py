@@ -7,37 +7,41 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from astra_trade.backend.modules.trading.api.dashboard import (
-        build_dashboard_router as build_dashboard_router,
+        router as dashboard_router,
     )
     from astra_trade.backend.modules.trading.api.orders import (
-        build_orders_router as build_orders_router,
+        router as orders_router,
     )
     from astra_trade.backend.modules.trading.api.risk import (
         build_risk_router as build_risk_router,
     )
     from astra_trade.backend.modules.trading.api.strategies import (
-        build_strategies_router as build_strategies_router,
+        router as strategies_router,
     )
 
-_EXPORT_MODULES: dict[str, str] = {
-    "build_dashboard_router": "astra_trade.backend.modules.trading.api.dashboard",
-    "build_orders_router": "astra_trade.backend.modules.trading.api.orders",
-    "build_risk_router": "astra_trade.backend.modules.trading.api.risk",
-    "build_strategies_router": "astra_trade.backend.modules.trading.api.strategies",
+_EXPORT_MODULES: dict[str, tuple[str, str]] = {
+    "dashboard_router": ("astra_trade.backend.modules.trading.api.dashboard", "router"),
+    "orders_router": ("astra_trade.backend.modules.trading.api.orders", "router"),
+    "build_risk_router": (
+        "astra_trade.backend.modules.trading.api.risk",
+        "build_risk_router",
+    ),
+    "strategies_router": ("astra_trade.backend.modules.trading.api.strategies", "router"),
 }
 
 
 def __getattr__(name: str) -> Any:
     """按需懒加载门面导出，避免跨包循环导入。"""
-    source = _EXPORT_MODULES.get(name)
-    if source is None:
+    entry = _EXPORT_MODULES.get(name)
+    if entry is None:
         raise AttributeError(name)
-    return getattr(importlib.import_module(source), name)
+    module_name, attr_name = entry
+    return getattr(importlib.import_module(module_name), attr_name)
 
 
 __all__ = [
-    "build_dashboard_router",
-    "build_orders_router",
     "build_risk_router",
-    "build_strategies_router",
+    "dashboard_router",
+    "orders_router",
+    "strategies_router",
 ]

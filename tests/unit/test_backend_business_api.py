@@ -708,8 +708,15 @@ class FakeMarketRepository:
     def __init__(self) -> None:
         self.cutoffs: list[int] = []
 
-    async def prune_closed(self, before_ms: int, *, batch_size: int = 5000) -> int:
+    async def prune_closed(
+        self,
+        before_ms: int,
+        *,
+        batch_size: int = 5000,
+        min_keep_per_series: int = 0,
+    ) -> int:
         """记录截止时间并返回固定删除行数。"""
+        _ = batch_size, min_keep_per_series
         self.cutoffs.append(before_ms)
         return 7
 

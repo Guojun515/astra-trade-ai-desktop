@@ -1,1 +1,8 @@
-"""Module DTO package."""
+"""交易模块 DTO 门面导出。"""
+
+from astra_trade.backend.modules.trading.models.dto.trading import (
+    ClosePositionRequest,
+    StrategyWriteRequest,
+)
+
+__all__ = ["ClosePositionRequest", "StrategyWriteRequest"]
