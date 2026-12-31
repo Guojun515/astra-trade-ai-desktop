@@ -46,9 +46,9 @@ class _MockAgentRuntime:
 @pytest.fixture()
 def backend_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """构建带独立临时 SQLite 的 后台服务 TestClient。"""
-    db_path = tmp_path / "m5_sup.db"
     monkeypatch.setenv("ASTRA_MASTER_KEY", "test-master-key-m5-32bytes-padding!!")
-    monkeypatch.setenv("ASTRA_DATABASE_PATH", str(db_path))
+    monkeypatch.setenv("ASTRA_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("ASTRA_DATABASE_FILENAME", "m5_sup.db")
     get_settings.cache_clear()
     asyncio.run(dispose_engine())
 
