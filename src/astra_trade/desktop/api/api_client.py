@@ -636,7 +636,7 @@ class BackendApiClient:
         return _as_list(self._get_json("/api/agent/signals", **params))
 
     def signal_detail(self, signal_id: str) -> dict[str, Any]:
-        """读取单条信号详情（含 12 项闸门与结果追踪）。"""
+        """读取单条信号详情（含 13 项闸门与结果追踪）。"""
         payload = self._get_json(f"/api/agent/signals/{signal_id}")
         return payload if isinstance(payload, dict) else {}
 

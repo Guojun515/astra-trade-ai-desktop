@@ -46,7 +46,7 @@ class PromptSection:
         template: 正文模板，使用 ``string.Template`` 占位符。
         title: 界面展示名称。
         description: 界面展示说明。
-        when: 声明式生效条件，如 ``always``、``reason:reverse_probe``。
+        when: 声明式生效条件，如 ``always``、``reason:scheduled``。
         locked: 是否锁定不可覆盖（安全边界与输出格式必须锁定）。
         editable_mode: 默认允许的覆盖模式。
         required_vars: 渲染时模板必须包含的白名单变量名集合。

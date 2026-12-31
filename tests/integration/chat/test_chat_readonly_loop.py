@@ -50,8 +50,8 @@ async def test_readonly_graph_filters_write_tools_and_blocks_write_calls(tmp_pat
         write_called = True
         return {"ok": True}
 
-    reg.register(ToolDefinition("get_ticker", "查询行情", _ticker, write=False))
-    reg.register(ToolDefinition("execute_trade", "开仓", _execute_trade, write=True))
+    reg.register(ToolDefinition("get_ticker", "查询行情", _ticker, risk_level="L0"))
+    reg.register(ToolDefinition("execute_trade", "开仓", _execute_trade, risk_level="L2"))
     for t in build_chat_tools(
         ChatToolDeps(exports_dir=tmp_path / "exp", datasets_dir=tmp_path / "ds")
     ).definitions():
@@ -117,7 +117,7 @@ async def test_readonly_graph_forces_summary_when_tool_cap_hit() -> None:
     async def _ticker(_: Mapping[str, Any]) -> dict[str, Any]:
         return {"symbol": "BTC-USDT", "last": "68000"}
 
-    reg.register(ToolDefinition("get_ticker", "查询行情", _ticker, write=False))
+    reg.register(ToolDefinition("get_ticker", "查询行情", _ticker, risk_level="L0"))
     tool_service = ToolService(reg)
 
     client = _FakeChatClient(
@@ -204,7 +204,7 @@ async def test_readonly_graph_reports_max_tokens_truncation_instead_of_tool_cap(
     async def _ping(_: Mapping[str, Any]) -> dict[str, Any]:
         return {"ok": True}
 
-    reg.register(ToolDefinition("ping", "测试工具", _ping, write=False))
+    reg.register(ToolDefinition("ping", "测试工具", _ping, risk_level="L0"))
     tool_service = ToolService(reg)
     client = _FakeChatClient(
         [
@@ -247,7 +247,7 @@ async def test_readonly_graph_zero_limit_is_unlimited() -> None:
     async def _ping(_: Mapping[str, Any]) -> dict[str, Any]:
         return {"ok": True}
 
-    reg.register(ToolDefinition("ping", "测试工具", _ping, write=False))
+    reg.register(ToolDefinition("ping", "测试工具", _ping, risk_level="L0"))
     tool_service = ToolService(reg)
     turns: list[list[ChatStreamEvent]] = [
         [

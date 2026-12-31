@@ -539,7 +539,7 @@ def build_chat_tools(deps: ChatToolDeps) -> ToolRegistry:
         registry.register(
             ToolDefinition(
                 "list_signals",
-                "只读查询机会引擎信号记录（含 shadow_logged、candidate、approved、gate_rejected、vetoed、expired、invalidated、pending_entry、filled、closed、reject_stage/reject_reason 及评估结果 signal_outcome）。",
+                "只读查询机会引擎信号记录（含 candidate、approved、gate_rejected、vetoed、expired、invalidated、pending_entry、filled、closed、reject_stage/reject_reason 及评估结果 signal_outcome）。",
                 list_signals,
                 enabled_for=("chat",),
                 schema={
@@ -548,7 +548,7 @@ def build_chat_tools(deps: ChatToolDeps) -> ToolRegistry:
                         "symbol": {"type": "string", "description": "可选，如 BTC-USDT"},
                         "status": {
                             "type": "string",
-                            "description": "可选，真实状态枚举：shadow_logged / candidate / approved / gate_rejected / vetoed / expired / invalidated / pending_entry / filled / closed / superseded",
+                            "description": "可选，真实状态枚举：candidate / approved / gate_rejected / vetoed / expired / invalidated / pending_entry / filled / closed / superseded",
                         },
                         "setup_type": {"type": "string", "description": "可选，形态类型过滤"},
                         "include_outcomes": {

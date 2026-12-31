@@ -95,7 +95,9 @@ async def test_level1_tavily_budget_exhausted_degrades(intel_repo: IntelReposito
 
     registry = build_intel_tool_registry(_Backend())
     res = await registry.call("search_news", {"query": "BTC ETF"})
-    assert res["status"] == "budget_exhausted"
+    assert res.ok is True
+    assert res.data is not None
+    assert res.data["status"] == "budget_exhausted"
     await client.aclose()
 
 

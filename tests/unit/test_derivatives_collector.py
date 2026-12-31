@@ -91,10 +91,13 @@ async def test_derivative_collector_isolates_errors_and_serves_tool(
             raise NotImplementedError(name)
 
     registry = build_market_tools(_FakeBackend())  # type: ignore[arg-type]
-    tool_names = {item["name"] for item in registry.specs(write=False)}
+    tool_names = {item["name"] for item in registry.specs(max_risk_level="L1")}
     assert "get_derivatives_sentiment" in tool_names
 
-    result = await registry.call("get_derivatives_sentiment", {"symbol": "BTC-USDT"})
+    wrapped = await registry.call("get_derivatives_sentiment", {"symbol": "BTC-USDT"})
+    assert wrapped.ok is True
+    assert wrapped.data is not None
+    result = wrapped.data
     assert result["funding_rate"] == "0.00015"
     assert result["open_interest"] is None
     assert result["elite_account_ls"] == "0.62"

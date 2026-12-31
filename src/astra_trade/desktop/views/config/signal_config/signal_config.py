@@ -620,30 +620,34 @@ class SignalConfigPage(BasePage):
             self._apply_form(cfg)
 
     def _collect_setup_style_params(self) -> dict[str, Any]:
-        """收集当前信号配置表单的风格参数（含自定义三层周期与有效根数）。"""
+        """收集当前信号配置表单的风格参数（闸门统一按 ``gate_code`` 字典组织）。"""
         prof = str(self.profile_combo.currentData() or "swing")
         def_trend, def_struct, def_trig = _PROFILE_TIMEFRAMES.get(prof, ("1d", "4h", "1h"))
         trend_tf = str(self.trend_tf_combo.currentData() or def_trend)
         struct_tf = str(self.struct_tf_combo.currentData() or def_struct)
         trig_tf = str(self.trig_tf_combo.currentData() or def_trig)
-        existing_ov = self._config.get("gate_overrides")
-        merged_ov = dict(existing_ov) if isinstance(existing_ov, dict) else {}
-        merged_ov["min_headroom_r"] = round(float(self.min_headroom_r_spin.value()), 2)
-        merged_ov["risk_per_trade_pct"] = round(float(self.risk_pct_spin.value()) / 100.0, 4)
-        merged_ov["enabled_gates"] = [
-            code for code, cb in self.gate_boxes.items() if cb.isChecked()
-        ]
+        gates: dict[str, dict[str, Any]] = {
+            code: {"enabled": cb.isChecked()} for code, cb in self.gate_boxes.items()
+        }
+        gates.setdefault("G0_SCORE", {})["params"] = {"min_score": int(self.min_score_spin.value())}
+        gates.setdefault("G3_NET_RR", {})["params"] = {"min_rr": f"{self.min_rr_spin.value():.2f}"}
+        gates.setdefault("G6_HEADROOM", {})["params"] = {
+            "min_headroom_r": round(float(self.min_headroom_r_spin.value()), 2)
+        }
+        gates.setdefault("G11_CORR_EXP", {})["params"] = {
+            "max_same_direction": int(self.max_same_dir_spin.value())
+        }
+        gates.setdefault("G12_MIN_LOT_RISK", {})["params"] = {
+            "risk_per_trade_pct": f"{round(float(self.risk_pct_spin.value()) / 100.0, 4)}"
+        }
         return {
             "scan_profile": prof,
             "trend_timeframe": trend_tf,
             "structure_timeframe": struct_tf,
             "trigger_timeframe": trig_tf,
             "signal_valid_bars": int(self.valid_bars_spin.value()),
-            "min_score": int(self.min_score_spin.value()),
-            "min_rr": float(f"{self.min_rr_spin.value():.2f}"),
-            "max_same_direction": int(self.max_same_dir_spin.value()),
             "enabled_setups": [code for code, cb in self.setup_boxes.items() if cb.isChecked()],
-            "gate_overrides": merged_ov,
+            "gates": gates,
         }
 
     def _apply_form(self, cfg: dict[str, Any]) -> None:
@@ -787,14 +791,6 @@ class SignalConfigPage(BasePage):
                 level="error",
             )
             return
-        existing_ov = self._config.get("gate_overrides")
-        merged_ov = dict(existing_ov) if isinstance(existing_ov, dict) else {}
-        merged_ov["min_headroom_r"] = round(float(self.min_headroom_r_spin.value()), 2)
-        merged_ov["risk_per_trade_pct"] = round(float(self.risk_pct_spin.value()) / 100.0, 4)
-        merged_ov["enabled_gates"] = [
-            code for code, cb in self.gate_boxes.items() if cb.isChecked()
-        ]
-
         enabled_setups = [code for code, cb in self.setup_boxes.items() if cb.isChecked()]
         payload: dict[str, Any] = {
             "mode": str(self.mode_combo.currentData() or "off"),
@@ -803,12 +799,8 @@ class SignalConfigPage(BasePage):
             "structure_timeframe": struct_tf,
             "trigger_timeframe": trig_tf,
             "signal_valid_bars": int(self.valid_bars_spin.value()),
-            "min_score": int(self.min_score_spin.value()),
-            "min_rr": f"{self.min_rr_spin.value():.2f}",
             "fee_rate": f"{self.fee_rate_spin.value() / 100.0:.6f}",
-            "max_same_direction": int(self.max_same_dir_spin.value()),
             "enabled_setups": enabled_setups,
-            "gate_overrides": merged_ov,
         }
         self.save_btn.set_loading(True)
         ex_id = int(self.context.exchange_id) or None
@@ -821,6 +813,13 @@ class SignalConfigPage(BasePage):
             saved = client.update_setup_config(payload, exchange_id=ex_id, account_id=acc_id)
             synced_risk = False
             sync_error = ""
+            # 闸门开关与私有参数统一写入独立 gate_config 表（单一真相源）
+            if hasattr(client, "update_gate"):
+                for gcode, gcfg in style_params.get("gates", {}).items():
+                    try:
+                        client.update_gate(gcode, gcfg, exchange_id=ex_id, account_id=acc_id)
+                    except Exception as exc:
+                        sync_error = str(exc)
             if prof_id:
                 try:
                     # 1) 将用户对当前周期的修改写回对应方案，下次切回自动载入

@@ -2,7 +2,7 @@
 
 职责：
 1. 按 ``ScanProfile``（支持单币种覆盖）拉取已收盘多周期 K 线并做周期内缓存；
-2. 运行 ``FeatureRegistry`` + ``classify_regime`` + S1/S2/S3 检测器 + ``RuleScorer`` + 12 项 ``EntryGate``；
+2. 运行 ``FeatureRegistry`` + ``classify_regime`` + S1/S2/S3 检测器 + ``RuleScorer`` + 13 项 ``EntryGate``；
 3. 将全部信号（含被闸门拦截、冲突被替代、影子记录与通过候选）落库 ``market_signal``；
 4. 零 LLM 调用，仅在 ``mode == "live"`` 且通过闸门时返回待复核候选。
 """
@@ -289,7 +289,7 @@ class SetupScanner:
         account_id: int = 0,
         persist: bool = True,
     ) -> ScanSymbolResult:
-        """扫描单个币种：计算特征、检测形态、打分、过 12 项闸门并落库。"""
+        """扫描单个币种：计算特征、检测形态、打分、过 13 项闸门并落库。"""
         sym = symbol.strip().upper()
         ts = now_ms if now_ms is not None else utc_now_ms()
         setup_cfg = await self._repo.get_setup_config(

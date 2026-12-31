@@ -70,7 +70,7 @@ async def test_mcp_adapter_namespace_truncation_and_circuit_breaker() -> None:
     t = tools[0]
     assert t["name"] == "mcp__notion__search"
     assert t["trust"] == "external"
-    assert t["write"] is False
+    assert t["risk_level"] == "L0"
     assert t["enabled_for"] == ["chat"]
     assert t["policy"] == "ask"
 

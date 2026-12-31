@@ -47,14 +47,6 @@ class DecisionExecutorMixin:
         _repository: AgentRepository
 
         def _scope_fields(self) -> dict[str, Any]: ...
-        async def _maybe_reverse_probe(
-            self,
-            decision: AgentDecision,
-            *,
-            closed_side: str,
-            trade_mode: AgentTradeMode,
-            execution_id: str,
-        ) -> None: ...
 
     async def _record_preflight(
         self,
@@ -91,16 +83,6 @@ class DecisionExecutorMixin:
         try:
             signal_repo = getattr(self, "_signal_repository", None)
             if decision.action is AgentAction.HOLD:
-                if candidate_signal_id and signal_repo is not None:
-                    await signal_repo.transition_status(
-                        candidate_signal_id,
-                        new_status="vetoed",
-                        expected_statuses=["candidate"],
-                        reject_code="LLM_VETO",
-                        execution_id=execution_id or None,
-                        decision_id=decision_id or None,
-                        llm_confidence=decision.confidence,
-                    )
                 return False, "", None, "observed"
             if decision.action in {AgentAction.OPEN_DIRECT, AgentAction.CREATE_GRID}:
                 allowed = {str(symbol).strip().upper() for symbol in symbols}

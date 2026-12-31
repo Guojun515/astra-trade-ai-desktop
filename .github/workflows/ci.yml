@@ -81,4 +81,30 @@ jobs:
           tests/unit/test_tool_center_contract.py
           tests/unit/chat/test_analytics_tools.py
           tests/unit/test_risk_manager.py
+          tests/unit/test_derivatives_collector.py
+          tests/unit/test_scanner_and_outcome.py
+          tests/unit/test_htx_auth.py
+          tests/unit/test_htx_models.py
+          tests/unit/test_htx_rate_limit.py
+          tests/unit/test_htx_rest.py
+          tests/unit/test_htx_symbols.py
+          tests/unit/test_market_cache.py
+          tests/unit/test_market_relay.py
+          tests/unit/test_market_ws_lifecycle.py
+          tests/unit/test_order_manager.py
+          tests/unit/test_simulated_adapter.py
+          tests/unit/test_strategy_repository.py
+          tests/unit/test_trading_domain.py
+          tests/unit/test_trading_engine.py
+          tests/unit/test_trading_repository.py
+          tests/unit/test_system_config.py
+          tests/unit/test_system_job.py
+          tests/unit/test_secrets.py
+          tests/unit/test_security.py
+          tests/unit/test_settings.py
+          tests/unit/test_ipc_token.py
+          tests/unit/test_jobs.py
+          tests/unit/test_event_hub.py
+          tests/unit/test_config_change_service.py
+          tests/unit/test_signal_repository.py
           -q

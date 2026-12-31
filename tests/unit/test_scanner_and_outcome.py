@@ -289,7 +289,7 @@ async def test_expire_stale_candidates_and_pending_reload(
     expired_row = await repo.get_signal("sig_expired_cand")
     assert expired_row is not None
     assert expired_row["status"] == "expired"
-    assert expired_row["reject_code"] == "REVIEW_TIMEOUT"
+    assert expired_row["reject_code"] == "SIGNAL_EXPIRED"
 
     pending = await repo.list_pending_candidates(now_ms=t_now)
     assert [item["signal_id"] for item in pending] == ["sig_active_cand"]

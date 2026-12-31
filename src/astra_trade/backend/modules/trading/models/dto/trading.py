@@ -147,6 +147,7 @@ class PnlSymbolBucketDTO(BaseModel):
     fill_count: int = 0
     win_count: int = 0
     loss_count: int = 0
+    win_rate: str | float | None = None
 
 
 class PnlDailyBucketDTO(BaseModel):
@@ -160,6 +161,7 @@ class PnlDailyBucketDTO(BaseModel):
     fill_count: int = 0
     win_count: int = 0
     loss_count: int = 0
+    win_rate: str | float | None = None
     symbols: list[PnlSymbolBucketDTO] = Field(default_factory=list)
 
 

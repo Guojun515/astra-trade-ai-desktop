@@ -214,17 +214,26 @@ class ChatActionsMixin:
             raise ValueError("交易服务未挂载风控配置更新能力")
 
         sig_repo = SignalRepository(self._session_factory)
-        cur_setup = await sig_repo.get_setup_config(exchange_id=exchange_id, account_id=account_id)
         setup_updates = dict(profile["setup_params"])
-        raw_ov = cur_setup.get("gate_overrides")
-        merged_ov = dict(raw_ov) if isinstance(raw_ov, Mapping) else {}
-        prof_ov = setup_updates.get("gate_overrides")
-        if isinstance(prof_ov, Mapping):
-            merged_ov.update(dict(prof_ov))
-        setup_updates["gate_overrides"] = merged_ov
+        raw_gates = setup_updates.pop("gates", None)
         updated_setup = await sig_repo.update_setup_config(
             setup_updates, exchange_id=exchange_id, account_id=account_id
         )
+        if isinstance(raw_gates, Mapping) and raw_gates:
+            from astra_trade.backend.modules.agent.repository import GateRepository
+
+            gate_repo = GateRepository(self._session_factory)
+            await gate_repo.ensure_defaults(exchange_id=exchange_id, account_id=account_id)
+            for gate_code, gcfg in raw_gates.items():
+                if not isinstance(gcfg, Mapping):
+                    continue
+                await gate_repo.upsert_gate(
+                    str(gate_code),
+                    exchange_id=exchange_id,
+                    account_id=account_id,
+                    enabled=bool(gcfg["enabled"]) if "enabled" in gcfg else None,
+                    params=gcfg.get("params") if isinstance(gcfg.get("params"), Mapping) else None,
+                )
 
         risk_updates = {
             k: v for k, v in dict(profile["risk_params"]).items() if k not in FORBIDDEN_SAFETY_KEYS

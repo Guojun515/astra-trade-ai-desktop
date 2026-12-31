@@ -19,13 +19,11 @@ class AgentContext(BaseModel):
     positions: list[dict[str, object]] = Field(default_factory=list)
     strategies: list[dict[str, object]] = Field(default_factory=list)
     risk: dict[str, object] = Field(default_factory=dict)
-    # 平仓后的反向研判信息；为空表示常规分析轮次。
-    reverse_probe: dict[str, object] = Field(default_factory=dict)
     # 可插拔能力模块注入的扩展上下文分段（如 sentiment）。
     sections: dict[str, object] = Field(default_factory=dict)
     # 本轮触发元信息（reason / symbols / event_ids 等）。
     trigger: dict[str, object] = Field(default_factory=dict)
-    # 规则引擎与 12 项硬闸门预筛后的候选信号（仅 setup_candidate 复核轮次注入）。
+    # 规则引擎与 13 项硬闸门预筛后的候选信号（仅确定性扫描结果摘要）。
     candidate: dict[str, object] | None = None
 
 

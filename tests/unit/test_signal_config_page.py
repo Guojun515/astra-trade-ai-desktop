@@ -68,6 +68,17 @@ def test_signal_config_page_scoped_load_and_save(monkeypatch: pytest.MonkeyPatch
             captured["save_payload"] = payload
             return dict(payload)
 
+        def update_gate(
+            self,
+            gate_code: str,
+            payload: dict[str, Any],
+            *,
+            exchange_id: int | None = None,
+            account_id: int | None = None,
+        ) -> dict[str, Any]:
+            captured.setdefault("gate_updates", {})[gate_code] = payload
+            return {"gate_code": gate_code, **payload}
+
     ctx = DesktopContext()
     ctx.exchange_id = 1
     ctx.account_id = 2
@@ -92,13 +103,14 @@ def test_signal_config_page_scoped_load_and_save(monkeypatch: pytest.MonkeyPatch
     assert page.gate_boxes["G1_POSITION"].isChecked() is True
     assert page.gate_boxes["G8_NEWS_COOL"].isChecked() is False
 
-    # 勾选 G8 并保存
+    # 勾选 G8 并保存：不再双写 gate_overrides，改为直写独立 gate_config
     page.gate_boxes["G8_NEWS_COOL"].setChecked(True)
     page.save()
     assert captured["save_scope"] == (1, 2)
-    assert "G8_NEWS_COOL" in captured["save_payload"]["gate_overrides"]["enabled_gates"]
+    assert "gate_overrides" not in captured["save_payload"]
     assert captured["save_payload"]["enabled_setups"] == ["trend_pullback", "range_reversion"]
-    assert abs(captured["save_payload"]["gate_overrides"]["risk_per_trade_pct"] - 0.015) < 1e-6
+    assert captured["gate_updates"]["G8_NEWS_COOL"]["enabled"] is True
+    assert captured["gate_updates"]["G12_MIN_LOT_RISK"]["params"]["risk_per_trade_pct"] == "0.015"
 
 
 def test_signals_page_goto_config_targets_signal_config() -> None:

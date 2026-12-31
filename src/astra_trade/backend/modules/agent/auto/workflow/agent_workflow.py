@@ -98,11 +98,7 @@ class AgentWorkflow:
             ensure_ascii=False,
             default=str,
         )
-        reason = (
-            "reverse_probe"
-            if context.reverse_probe
-            else str(context.trigger.get("reason") or "scheduled")
-        )
+        reason = str(context.trigger.get("reason") or "scheduled")
         present_sections = [k for k, v in context.sections.items() if v is not None]
         composed = self._composer.compose(
             "agent.decision",

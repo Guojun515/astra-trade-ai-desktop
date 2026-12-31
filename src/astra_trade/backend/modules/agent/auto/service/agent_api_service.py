@@ -132,7 +132,7 @@ async def scan_signals(runtime: Any, symbols: list[str] | None = None) -> dict[s
 
 
 async def signal_detail(runtime: Any, signal_id: str) -> dict[str, Any]:
-    """查询单条信号完整详情（含 12 项闸门明细与多窗口结果追踪）。"""
+    """查询单条信号完整详情（含 13 项闸门明细与多窗口结果追踪）。"""
     item = await runtime.signal_repository.get_signal(signal_id)
     if item is None:
         raise SignalNotFoundError(f"信号不存在: {signal_id}")

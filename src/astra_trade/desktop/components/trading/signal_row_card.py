@@ -246,7 +246,7 @@ class SignalRowCard(QFrame):
         super().mousePressEvent(event)
 
     def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:
-        """双击整行打开 12 项闸门详情弹窗。"""
+        """双击整行打开 13 项闸门详情弹窗。"""
         if event.button() == Qt.MouseButton.LeftButton:
             self.detail_requested.emit(self._signal_id)
         super().mouseDoubleClickEvent(event)
