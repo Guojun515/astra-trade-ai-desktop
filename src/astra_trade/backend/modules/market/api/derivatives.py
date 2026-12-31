@@ -1,33 +1,31 @@
-"""行情模块 API 路由：衍生品情绪指标。"""
-# mypy: disable-error-code="no-any-return"
+"""行情模块 API 路由：衍生品情绪指标（标准静态 APIRouter）。"""
 
 from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, FastAPI, Query
+from fastapi import APIRouter, Depends, Query
 
-from astra_trade.backend.infra.context import GatewayContext
+from astra_trade.backend.infra.http import require_auth
 from astra_trade.backend.modules.market import service as _market_service
+from astra_trade.backend.modules.market.api.utils import get_worker_runtime
+from astra_trade.backend.modules.market.models.dto import MarketDerivativesResponse
 
-from .utils import require_runtime
+router = APIRouter(prefix="/api/market", tags=["market"], dependencies=[Depends(require_auth)])
 
 
-def build_derivatives_router(ctx: GatewayContext, app: FastAPI) -> APIRouter:
-    """构建衍生品情绪指标路由。"""
-    router = APIRouter()
-    require_token = ctx.require_token
+@router.get("/derivatives", response_model=MarketDerivativesResponse)
+async def market_derivatives(
+    symbol: str = Query(default="BTC-USDT"),
+    metric: str | None = Query(default=None),
+    limit: int = Query(default=200, ge=1, le=2000),
+    runtime: Any = Depends(get_worker_runtime),
+) -> MarketDerivativesResponse:
+    """查询衍生品情绪指标与历史曲线。"""
+    res = await _market_service.market_derivatives(
+        runtime, symbol=symbol, metric=metric, limit=limit
+    )
+    return MarketDerivativesResponse.model_validate(dict(res))
 
-    @router.get("/api/market/derivatives", dependencies=[Depends(require_token)])
-    async def market_derivatives(
-        symbol: str = Query(default="BTC-USDT"),
-        metric: str | None = Query(default=None),
-        limit: int = Query(default=200, ge=1, le=2000),
-    ) -> dict[str, Any]:
-        """查询衍生品情绪指标与历史曲线。"""
-        res = await _market_service.market_derivatives(
-            require_runtime(ctx), symbol=symbol, metric=metric, limit=limit
-        )
-        return dict(res)
 
-    return router
+__all__ = ["router"]

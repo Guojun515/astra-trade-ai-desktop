@@ -54,10 +54,10 @@ from astra_trade.backend.modules.llm.api import (
 )
 from astra_trade.backend.modules.market import service as _market_service
 from astra_trade.backend.modules.market.api import (
-    build_derivatives_router,
-    build_market_ws_router,
-    build_quotes_router,
-    build_tickers_router,
+    derivatives_router,
+    market_ws_router,
+    quotes_router,
+    tickers_router,
 )
 from astra_trade.backend.modules.system.api import (
     build_status_ws_router,
@@ -277,14 +277,14 @@ def create_app(
     app.include_router(sources_router)
     app.include_router(news_router)
     app.include_router(sentiment_router)
+    app.include_router(tickers_router)
+    app.include_router(derivatives_router)
+    app.include_router(quotes_router)
+    app.include_router(market_ws_router)
 
     # 其余尚未迁移的模块路由暂沿用旧工厂挂载，后续分批迁为静态 APIRouter + Depends()。
     for builder in (
         build_risk_router,
-        build_tickers_router,
-        build_derivatives_router,
-        build_quotes_router,
-        build_market_ws_router,
         build_auto_gateway_router,
         build_chat_router,
         build_prompts_router,
