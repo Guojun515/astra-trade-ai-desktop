@@ -97,9 +97,11 @@ class TradingAccountPreflightMixin:
             await self._risk.config_for(str(params.get("symbol") or "BTC-USDT")),
         )
         risk_config = await self._risk.config_for(symbol)
-        fallback_leverage = (
-            direct.leverage if direct is not None else _grid_leverage_for(grid)  # type: ignore[arg-type]
-        )
+        if direct is not None:
+            fallback_leverage = direct.leverage
+        else:
+            assert grid is not None
+            fallback_leverage = _grid_leverage_for(grid)
         leverage = await self._leverage_rate(symbol, fallback_leverage)
         if direct is not None:
             direct = replace(direct, leverage=leverage)

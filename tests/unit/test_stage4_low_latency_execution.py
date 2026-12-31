@@ -98,7 +98,7 @@ async def test_htx_private_ws_buffers_orders_and_flags_reconnect() -> None:
             )
 
     order_msg = HtxWsMessage(
-        kind="order",
+        kind="orders",
         orders=(
             HtxOrder(
                 order_id="ord_ws_1",
@@ -338,7 +338,7 @@ async def test_batched_kline_upsert_and_execution_policy_post_only() -> None:
         margin_mode="cross",
         time_in_force=TimeInForce.GTC,
     )
-    policy = ExecutionPolicy(prefer_post_only=True, timeout_seconds=10.0, on_timeout="cancel")
+    policy = ExecutionPolicy(mode="post_only", post_only_timeout_ms=10_000, on_timeout="cancel")
     applied = policy.apply(limit_req)
     assert applied.order_type is OrderType.POST_ONLY
     assert applied.metadata["execution_policy"]["on_timeout"] == "cancel"

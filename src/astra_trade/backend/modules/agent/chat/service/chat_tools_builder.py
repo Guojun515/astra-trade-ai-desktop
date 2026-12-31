@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import structlog
 
-from astra_trade.backend.modules.agent.chat.common import L4_BLOCKED_SETTING_KEYS
 from astra_trade.backend.modules.agent.chat.service.action_service import ChatActionManager
 from astra_trade.backend.modules.agent.chat.service.chat_serializers import (
     _export_to_dict,
@@ -21,7 +20,7 @@ from astra_trade.backend.modules.agent.repository import (
     SignalRepository,
 )
 from astra_trade.backend.modules.agent.tools import ChatToolDeps, build_tool_registry
-from astra_trade.backend.modules.agent.tools.common import ToolDefinition, ToolError, ToolRegistry
+from astra_trade.backend.modules.agent.tools.common import ToolError
 from astra_trade.backend.modules.agent.tools.service import ToolService
 from astra_trade.backend.modules.llm.adapters import ChatLlmClient
 from astra_trade.backend.modules.llm.models.dto import AIModelConfig, AIProviderConfig
@@ -294,8 +293,13 @@ class ChatToolsBuilderMixin:
             }
 
         async def _update_setting(config_key: str, new_value: Any, reason: str) -> dict[str, Any]:
+            from astra_trade.backend.modules.agent.chat.common import (
+                ASK_ONLY_SETTING_KEYS,
+                is_setting_change_blocked,
+            )
+
             key = config_key.strip()
-            if key in L4_BLOCKED_SETTING_KEYS or key in {"risk.max_leverage", "risk.global_stop"}:
+            if is_setting_change_blocked(key):
                 raise ToolError(f"安全底线禁止修改配置项: {key}")
             old_value: Any = None
             if key.startswith("risk.") and trading_service is not None:
@@ -325,7 +329,8 @@ class ChatToolsBuilderMixin:
                 raise ToolError(str(exc)) from exc
             except KeyError:
                 pass
-            if permission_mode == "ask":
+            force_ask = permission_mode == "ask" or key in ASK_ONLY_SETTING_KEYS
+            if force_ask:
                 rec = self.action_manager.propose(
                     session_id=session_id,
                     action_type="propose_setting_change",
@@ -463,57 +468,6 @@ class ChatToolsBuilderMixin:
             intel_runtime=self._intel_runtime,
             chat_tool_deps=deps,
         )
-        if permission_mode == "ask" or (permission_mode == "auto" and trade_env == "live"):
-            wrapped = ToolRegistry()
-            action_map = {
-                "create_strategy": "propose_strategy",
-                "close_position": "propose_close_position",
-                "update_strategy": "propose_strategy_change",
-                "edit_strategy": "propose_strategy_change",
-                "stop_strategy": "propose_strategy_change",
-                "execute_trade": "propose_strategy",
-            }
-            for tool in registry.definitions():
-                if not tool.write or tool.name in {"update_setting", "apply_trading_profile"}:
-                    wrapped.register(tool)
-                    continue
-                act_type = action_map.get(tool.name, "propose_strategy_change")
-
-                def _make_proposal_handler(
-                    tname: str,
-                    atype: str,
-                ) -> Callable[[Mapping[str, Any]], Awaitable[dict[str, Any]]]:
-                    async def _propose(args: Mapping[str, Any]) -> dict[str, Any]:
-                        rec = self.action_manager.propose(
-                            session_id=session_id,
-                            action_type=atype,
-                            risk_level="L3",
-                            payload={"_tool_name": tname, "args": dict(args)},
-                            preview={"tool_name": tname, **dict(args)},
-                            exchange_id=exchange_id,
-                            account_id=account_id,
-                            trade_env=trade_env,
-                            reason=str(args.get("reason") or f"执行 {tname}"),
-                        )
-                        return {
-                            "status": "pending_confirm",
-                            "action_card": rec.to_dict(),
-                            "message": f"已生成 {tname} 确认卡片，请点击确认后生效",
-                        }
-
-                    return _propose
-
-                wrapped.register(
-                    ToolDefinition(
-                        tool.name,
-                        f"{tool.description}（当前需人工确认，调用后将生成确认卡片）",
-                        _make_proposal_handler(tool.name, act_type),
-                        write=True,
-                        enabled_for=tool.enabled_for,
-                        schema=tool.schema,
-                    )
-                )
-            return ToolService(wrapped)
         return ToolService(registry)
 
 

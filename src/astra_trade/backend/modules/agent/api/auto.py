@@ -111,18 +111,18 @@ async def agent_signals_performance(
     return SignalPerformanceResponse.model_validate(data)
 
 
-@router.post("/signals/scan", response_model=list[MarketSignalDTO])
+@router.post("/signals/scan", response_model=dict[str, object])
 async def agent_signals_scan(
     body: SignalScanRequest = Body(default_factory=SignalScanRequest),
     runtime: Any = Depends(get_agent_runtime),
-) -> list[MarketSignalDTO]:
+) -> dict[str, object]:
     """手动触发一次全币种（或指定币种）确定性机会扫描。"""
     symbols = [s.strip() for s in (body.symbols or []) if s.strip()] or None
     try:
-        rows = await _service.scan_signals(runtime, symbols)
+        result = await _service.scan_signals(runtime, symbols)
     except RuntimeError as exc:
         raise ServiceUnavailableError(str(exc)) from exc
-    return [MarketSignalDTO.model_validate(row) for row in rows]
+    return dict(result) if isinstance(result, dict) else {"ok": False, "items": []}
 
 
 @router.get("/signals/{signal_id}", response_model=MarketSignalDTO)
@@ -130,7 +130,7 @@ async def agent_signal_detail(
     signal_id: str,
     runtime: Any = Depends(get_agent_runtime),
 ) -> MarketSignalDTO:
-    """单条信号详情（含 12 项闸门明细与多窗口结果）。"""
+    """单条信号详情（含 13 项闸门明细与多窗口结果）。"""
     try:
         data = await _service.signal_detail(runtime, signal_id)
     except _service.SignalNotFoundError as exc:

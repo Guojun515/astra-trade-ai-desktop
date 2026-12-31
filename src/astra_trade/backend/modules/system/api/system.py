@@ -7,14 +7,22 @@ import os
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+import structlog
 from fastapi import APIRouter, Body, Depends
 
 from astra_trade import __version__
-from astra_trade.backend.infra.http import BadRequestError, require_auth
+from astra_trade.backend.infra.http import (
+    BadRequestError,
+    ServiceUnavailableError,
+    require_auth,
+)
 from astra_trade.backend.modules.system import service as _system_service
 from astra_trade.backend.modules.system.api.dependencies import (
+    MarketHistoryArchiver,
+    MarketHistoryPruner,
     get_app_settings,
     get_manager,
+    get_market_history_archiver,
     get_market_history_pruner,
     get_worker_cleanup,
 )
@@ -34,6 +42,7 @@ from astra_trade.common.utils.memory import own_rss
 from astra_trade.common.utils.time import utc_now_ms
 
 router = APIRouter(prefix="/api/system", tags=["system"], dependencies=[Depends(require_auth)])
+logger = structlog.get_logger(__name__)
 
 
 def _memory_snapshot() -> dict[str, int | None]:
@@ -80,9 +89,10 @@ async def system_cleanup(
     worker_cleanup: Callable[[bool], Awaitable[dict[str, Any]]] | None = Depends(
         get_worker_cleanup
     ),
-    pruner: Callable[[int], Awaitable[int]] | None = Depends(get_market_history_pruner),
+    archiver: MarketHistoryArchiver | None = Depends(get_market_history_archiver),
+    pruner: MarketHistoryPruner | None = Depends(get_market_history_pruner),
 ) -> SystemCleanupResponse:
-    """释放内存残留或裁剪 K 线历史。"""
+    """释放内存残留或先归档后裁剪 K 线历史。"""
     scope = str(body.scope or "memory")
     if scope not in CLEANUP_SCOPES:
         raise BadRequestError(f"不支持的清理类型: {scope}（可选 {'/'.join(CLEANUP_SCOPES)}）")
@@ -95,13 +105,37 @@ async def system_cleanup(
             raise BadRequestError(
                 f"keep_days 超出范围（{KEEP_DAYS_MIN}..{KEEP_DAYS_MAX}）: {keep_days}"
             )
+        if archiver is None:
+            raise ServiceUnavailableError("行情历史归档服务未注入，已中止裁剪以防数据丢失")
         if pruner is None:
-            raise RuntimeError("行情历史清理服务未注入")
+            raise ServiceUnavailableError("行情历史清理服务未注入")
         cutoff_ms = utc_now_ms() - keep_days * 86_400_000
+        archived_count = 0
+        try:
+            arch_res = await archiver(cutoff_ms)
+        except Exception as exc:
+            logger.error("system.cleanup_archive_error", cutoff_ms=cutoff_ms, error=str(exc))
+            raise ServiceUnavailableError("行情历史归档失败，已中止裁剪") from exc
+        if isinstance(arch_res, tuple):
+            archived_ok = bool(arch_res[0])
+            archived_count = int(arch_res[1]) if len(arch_res) > 1 else 0
+            archive_err = str(arch_res[2]) if len(arch_res) > 2 else ""
+        else:
+            archived_ok = bool(arch_res)
+            archive_err = ""
+        if not archived_ok:
+            logger.error(
+                "system.cleanup_archive_failed",
+                cutoff_ms=cutoff_ms,
+                error=archive_err or "archive returned False",
+            )
+            raise ServiceUnavailableError("行情历史归档校验未通过，已中止裁剪")
+
         deleted = await pruner(cutoff_ms)
         await _system_service.shrink_db_memory()
         database = settings.database_path
         details: dict[str, Any] = {
+            "archived_rows": archived_count,
             "deleted_rows": deleted,
             "cutoff_ms": cutoff_ms,
             "keep_days": keep_days,
@@ -126,7 +160,8 @@ async def system_cleanup(
         else:
             cleanup_details["worker"] = await worker_cleanup(bool(body.deep))
     except Exception as exc:
-        cleanup_details["worker"] = {"error": str(exc)}
+        logger.warning("system.cleanup_worker_error", error=str(exc))
+        cleanup_details["worker"] = {"error": "worker cleanup failed"}
 
     for _ in range(2):
         gc.collect()

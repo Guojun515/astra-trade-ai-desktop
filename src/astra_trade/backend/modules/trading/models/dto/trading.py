@@ -236,14 +236,14 @@ class DashboardResponse(BaseModel):
 
     model_config = ConfigDict(extra="ignore")
 
-    account: Any = None
-    pnl: Any = None
-    positions: Any = None
-    strategies: Any = None
-    events: Any = None
-    risk: Any = None
-    worker: Any = None
-    agent: Any = None
+    account: dict[str, Any] | None = None
+    pnl: dict[str, Any] | None = None
+    positions: list[dict[str, Any]] | dict[str, Any] | None = None
+    strategies: list[dict[str, Any]] | dict[str, Any] | None = None
+    events: list[dict[str, Any]] | dict[str, Any] | None = None
+    risk: dict[str, Any] | None = None
+    worker: dict[str, Any] | None = None
+    agent: dict[str, Any] | None = None
     backend: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -263,9 +263,6 @@ class RiskConfigDTO(BaseModel):
     take_profit: str | None = None
     enable_trading: bool = False
     global_stop: bool = False
-    reverse_probe_enabled: bool = False
-    reverse_min_confidence: str = "0.6"
-    reverse_cooldown_seconds: int = 900
     trailing_stop_enabled: bool = True
     breakeven_trigger_atr: str = "1.0"
     breakeven_fee_buffer: str = "0.001"
@@ -290,9 +287,6 @@ class RiskConfigUpdateRequest(BaseModel):
     take_profit_mode: str | None = None
     take_profit: Decimal | float | str | None = None
     enable_trading: bool | None = None
-    reverse_probe_enabled: bool | None = None
-    reverse_min_confidence: Decimal | float | str | None = None
-    reverse_cooldown_seconds: int | None = None
     trailing_stop_enabled: bool | None = None
     breakeven_trigger_atr: Decimal | float | str | None = None
     breakeven_fee_buffer: Decimal | float | str | None = None
@@ -395,7 +389,7 @@ class TradingProfileListResponse(BaseModel):
 
     model_config = ConfigDict(extra="ignore")
 
-    items: list[dict[str, Any]] = Field(default_factory=list)
+    items: list[TradingProfileDTO] = Field(default_factory=list)
     matched_profile_id: str | None = None
 
 
@@ -404,9 +398,10 @@ class TradingProfileApplyResponse(BaseModel):
 
     model_config = ConfigDict(extra="ignore")
 
-    profile: dict[str, Any] = Field(default_factory=dict)
+    profile: TradingProfileDTO = Field(default_factory=TradingProfileDTO)
     setup_config: dict[str, Any] = Field(default_factory=dict)
     risk_config: dict[str, Any] = Field(default_factory=dict)
+    gates: dict[str, dict[str, Any]] = Field(default_factory=dict)
     kept_safety_fields: list[str] = Field(default_factory=list)
 
 

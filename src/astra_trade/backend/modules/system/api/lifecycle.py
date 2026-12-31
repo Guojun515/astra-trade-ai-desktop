@@ -19,7 +19,7 @@ router = APIRouter(tags=["system"], dependencies=[Depends(require_auth)])
 @router.get("/api/status", response_model=BackendStatusDTO)
 async def status(manager: Any = Depends(get_manager)) -> BackendStatusDTO:
     """获取后台服务与各模块运行时状态。"""
-    return manager.status()  # type: ignore[no-any-return]
+    return BackendStatusDTO.model_validate(manager.status())
 
 
 @router.post("/api/backend/start", response_model=BackendActionResponse)

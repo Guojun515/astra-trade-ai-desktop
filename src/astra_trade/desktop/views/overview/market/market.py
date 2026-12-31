@@ -862,7 +862,7 @@ class MarketPage(BasePage):
         """展示机会扫盘摘要、AI 每次调用结果与每轮运行摘要；完整入参只看模型日志。"""
         if data.get("event") == "signal_scan":
             source = "手动扫描" if data.get("source") == "manual" else "定时扫盘"
-            mode = str(data.get("mode") or "shadow")
+            mode = str(data.get("mode") or "off")
             created = int(data.get("signals_created") or 0)
             candidates = int(data.get("candidates") or 0)
             level = "success" if candidates > 0 else ("warning" if created > 0 else "info")

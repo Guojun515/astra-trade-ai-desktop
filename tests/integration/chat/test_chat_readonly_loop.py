@@ -58,10 +58,10 @@ async def test_readonly_graph_filters_write_tools_and_blocks_write_calls(tmp_pat
         reg.register(t)
 
     tool_service = ToolService(reg)
-    # 确认对话专用工具对 auto 完全不可见
-    auto_names = {spec["name"] for spec in tool_service.specs(consumer="auto")}
-    assert "fetch_url" not in auto_names
-    assert "export_table" not in auto_names
+    # 确认对话专用工具对 report 完全不可见
+    report_names = {spec["name"] for spec in tool_service.specs(scope="report")}
+    assert "fetch_url" not in report_names
+    assert "export_table" not in report_names
 
     # 模型先尝试调用写工具 execute_trade（被拒），再调用只读 get_ticker，最后回答
     client = _FakeChatClient(

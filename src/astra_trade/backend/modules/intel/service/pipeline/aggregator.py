@@ -122,14 +122,22 @@ class SentimentAggregator:
         label = label_from_score(composite)
 
         prev_snap = await self._intel.latest_snapshot(symbol)
-        narrative, fingerprint, _ = await self._narrative.generate_if_dirty(
-            symbol=symbol,
-            top_events=top_events,
-            derivatives=deriv_summary,
-            fng_value=fng_value,
-            previous_fingerprint=str(prev_snap.get("data_fingerprint") or "") if prev_snap else "",
-            previous_narrative=str(prev_snap.get("narrative") or "") if prev_snap else "",
-        )
+        has_high_impact_news = any(int(item.get("importance") or 0) >= 4 for item in top_events)
+        if has_high_impact_news:
+            narrative, fingerprint, _ = await self._narrative.generate_if_dirty(
+                symbol=symbol,
+                top_events=top_events,
+                derivatives=deriv_summary,
+                fng_value=fng_value,
+                previous_fingerprint=(
+                    str(prev_snap.get("data_fingerprint") or "") if prev_snap else ""
+                ),
+                previous_narrative=str(prev_snap.get("narrative") or "") if prev_snap else "",
+            )
+        else:
+            # 无高重要度突发事件时沿用上次叙事，避免衍生品/F&G 轻微波动频繁触发 LLM。
+            narrative = str(prev_snap.get("narrative") or "") if prev_snap else ""
+            fingerprint = str(prev_snap.get("data_fingerprint") or "") if prev_snap else ""
 
         components = {
             "news_score": str(clean_decimal(news_score)),

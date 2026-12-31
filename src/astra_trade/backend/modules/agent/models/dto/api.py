@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -240,15 +240,15 @@ class SetupConfigDTO(BaseModel):
 
     exchange_id: int = 0
     account_id: int = 0
-    mode: str = "shadow"
+    mode: Literal["off", "live"] = "off"
     scan_profile: str = "swing"
     trend_timeframe: str = "1d"
     structure_timeframe: str = "4h"
     trigger_timeframe: str = "1h"
-    bar_close_delay_seconds: int = 10
+    bar_close_delay_seconds: int = 2
     enabled_setups: list[str] = Field(default_factory=list)
-    min_score: int = 70
-    min_rr: float = 1.5
+    min_score: int = 60
+    min_rr: float = 2.0
     fee_rate: float = 0.0
     signal_valid_bars: int = 4
     max_same_direction: int = 2
@@ -266,7 +266,7 @@ class SetupConfigUpdateRequest(BaseModel):
 
     exchange_id: int | None = None
     account_id: int | None = None
-    mode: str | None = None
+    mode: Literal["off", "live"] | None = None
     scan_profile: str | None = None
     trend_timeframe: str | None = None
     structure_timeframe: str | None = None

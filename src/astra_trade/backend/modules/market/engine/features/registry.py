@@ -6,13 +6,10 @@
 
 from __future__ import annotations
 
-import importlib
-import importlib.util
 from collections.abc import Iterable, Sequence
 from typing import Any, Protocol
 
 import numpy as np
-import structlog
 from numpy.typing import NDArray
 
 from astra_trade.backend.modules.market.engine.features.bundle import (
@@ -20,8 +17,6 @@ from astra_trade.backend.modules.market.engine.features.bundle import (
     normalize_timeframe,
 )
 from astra_trade.backend.modules.market.engine.features.vector import FeatureSpec, FeatureVector
-
-logger = structlog.get_logger(__name__)
 
 
 class FeatureProvider(Protocol):
@@ -119,27 +114,8 @@ class FeatureRegistry:
         return merged
 
     def load_optional_providers(self) -> list[str]:
-        """按需检测可选第三方因子插件（缺依赖时静默跳过，不影响核心运行）。"""
-        loaded: list[str] = []
-        # 阶段 D 扩展点：若存在可选 alpha158 插件且环境已安装 pandas，则自动挂载。
-        if importlib.util.find_spec("pandas") is not None and (
-            importlib.util.find_spec(
-                "astra_trade.backend.modules.market.engine.features.providers.alpha158"
-            )
-            is not None
-        ):
-            try:
-                alpha158 = importlib.import_module(
-                    "astra_trade.backend.modules.market.engine.features.providers.alpha158"
-                )
-                provider = alpha158.Alpha158Provider()
-                self.register(provider)
-                loaded.append(provider.namespace)
-            except Exception as exc:
-                logger.warning(
-                    "features.optional_provider_load_failed", name="alpha158", error=str(exc)
-                )
-        return loaded
+        """预留可选第三方因子插件加载入口；当前无内置可选扩展。"""
+        return []
 
 
 __all__ = ["FeatureProvider", "FeatureRegistry"]

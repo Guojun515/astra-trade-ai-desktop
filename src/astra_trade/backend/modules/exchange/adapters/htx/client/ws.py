@@ -342,21 +342,25 @@ def _parse_private_message(payload: Mapping[str, Any]) -> HtxWsMessage:
     """
     topic = as_text(payload.get("topic") or payload.get("ch"))
     data = payload.get("data")
-    if topic == "account":
+    if topic == "account" or topic.startswith("account."):
         return HtxWsMessage(
             kind="account",
             channel=topic,
             raw=payload,
             account=HtxAccountBalance.from_api(as_mapping(data)),
         )
-    if topic == "positions":
+    if topic == "positions" or topic.startswith("positions."):
         positions = tuple(HtxPosition.from_api(as_mapping(item)) for item in as_sequence(data))
         return HtxWsMessage(kind="positions", channel=topic, raw=payload, positions=positions)
-    if topic in {"orders", "order"}:
+    if topic in {"orders", "order"} or topic.startswith("orders.") or topic.startswith("order."):
         items = as_sequence(data) if isinstance(data, list) else [data]
         orders = tuple(HtxOrder.from_api(as_mapping(item)) for item in items if item)
         return HtxWsMessage(kind="orders", channel=topic, raw=payload, orders=orders)
-    if topic in {"trade", "match_orders"}:
+    if (
+        topic in {"trade", "match_orders"}
+        or topic.startswith("trade.")
+        or topic.startswith("match_orders.")
+    ):
         fills = tuple(HtxFill.from_api(as_mapping(item)) for item in as_sequence(data))
         return HtxWsMessage(kind="trade", channel=topic, raw=payload, fills=fills)
     return HtxWsMessage(kind="unknown", channel=topic, raw=payload)
@@ -376,6 +380,7 @@ class HtxWebSocketClient:
         reconnect_initial_seconds: float = 1.0,
         reconnect_max_seconds: float = 30.0,
         auth_timeout_seconds: float = 10.0,
+        pong_timeout_seconds: float | None = None,
     ) -> None:
         """初始化 WebSocket 客户端。
 
@@ -388,6 +393,8 @@ class HtxWebSocketClient:
             reconnect_initial_seconds: 首次重连等待时间。
             reconnect_max_seconds: 重连等待上限。
             auth_timeout_seconds: 私有连接鉴权超时时间。
+            pong_timeout_seconds: 静默超时阈值（秒），超期未收到任何消息或心跳响应则强制重连；
+                为空时取 ``max(heartbeat_interval * 3, 1.0)``。
 
         Raises:
             HtxConfigError: 配置校验失败或私有连接缺少凭证。
@@ -406,6 +413,11 @@ class HtxWebSocketClient:
         self.reconnect_initial_seconds = reconnect_initial_seconds
         self.reconnect_max_seconds = reconnect_max_seconds
         self.auth_timeout_seconds = auth_timeout_seconds
+        self.pong_timeout_seconds = (
+            pong_timeout_seconds
+            if pong_timeout_seconds is not None
+            else max(self.heartbeat_interval * 3.0, 1.0)
+        )
 
         self._subscriptions: list[str] = []
         self._private_subscriptions: list[HtxPrivateSubscription] = []
@@ -416,6 +428,7 @@ class HtxWebSocketClient:
         self._connected_event = asyncio.Event()
         self._stop_event = asyncio.Event()
         self._last_error: Exception | None = None
+        self._last_rx_monotonic: float = 0.0
         self.reconnect_count = 0
 
     # ------------------------------------------------------------------
@@ -652,6 +665,7 @@ class HtxWebSocketClient:
     async def _run(self) -> None:
         """维护连接、心跳与指数退避重连的后台循环。"""
         backoff = self.reconnect_initial_seconds
+        has_connected_once = False
         while not self._closed:
             try:
                 async with self._factory(self.url) as ws:
@@ -660,12 +674,24 @@ class HtxWebSocketClient:
                     if self.private:
                         await self._authenticate(ws)
                     await self._resubscribe(ws)
+                    if has_connected_once:
+                        self.reconnect_count += 1
+                    has_connected_once = True
+                    self._last_rx_monotonic = time.monotonic()
                     self._connected_event.set()
                     backoff = self.reconnect_initial_seconds
                     heartbeat = asyncio.create_task(self._heartbeat_loop(ws))
                     try:
                         while not self._closed:
-                            raw = await ws.recv()
+                            try:
+                                raw = await asyncio.wait_for(
+                                    ws.recv(), timeout=self.pong_timeout_seconds
+                                )
+                            except TimeoutError as exc:
+                                raise TimeoutError(
+                                    f"WebSocket 超过 {self.pong_timeout_seconds:.1f}s 未收到任何消息或心跳响应"
+                                ) from exc
+                            self._last_rx_monotonic = time.monotonic()
                             await self._handle_raw(ws, raw)
                     finally:
                         heartbeat.cancel()
@@ -688,7 +714,6 @@ class HtxWebSocketClient:
                 self._ws = None
             if self._closed:
                 break
-            self.reconnect_count += 1
             await self._sleep(backoff)
             backoff = min(backoff * 2, self.reconnect_max_seconds)
 

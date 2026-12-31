@@ -131,8 +131,9 @@ class LlmTagger:
         *,
         min_importance: int = 2,
         limit: int = _BATCH_SIZE,
+        item_ids: list[str] | tuple[str, ...] | None = None,
     ) -> int:
-        """读取尚未精标的条目，批量调用模型更新打标结果与 ``ai_summary``。"""
+        """读取尚未精标的条目（可选限定本次新入库 ``item_ids``），批量调用模型打标。"""
         if self._client is None:
             return 0
         if not self._within_token_budget():
@@ -142,6 +143,7 @@ class LlmTagger:
         pending = await self._repo.list_unscored_items(
             min_importance=min_importance,
             limit=min(limit, _BATCH_SIZE),
+            item_ids=item_ids,
         )
         if not pending:
             return 0

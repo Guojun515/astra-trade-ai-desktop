@@ -190,7 +190,95 @@ async def build_fact_snapshot(
                 snapshot["gate_configs"] = await gate_repo.list_for_account(
                     exchange_id=ex_id, account_id=acc_id
                 )
+        if hasattr(signal_repo, "list_factor_reports"):
+            with contextlib.suppress(Exception):
+                snapshot["factor_reports"] = await signal_repo.list_factor_reports(limit=100)
+    # 补充成交明细聚合指标（净盈亏、手续费占比、胜率、分币种归因），由代码精确计算。
+    trading_provider = getattr(runtime, "trading_service_for", None) or getattr(
+        runtime, "_trading_service_provider", None
+    )
+    trading_svc = trading_provider(acc_id) if callable(trading_provider) else trading_provider
+    if trading_svc is not None:
+        if hasattr(trading_svc, "get_pnl_analysis"):
+            with contextlib.suppress(Exception):
+                snapshot["pnl_summary"] = await trading_svc.get_pnl_analysis()
+        if hasattr(trading_svc, "get_fills"):
+            with contextlib.suppress(Exception):
+                fills = await trading_svc.get_fills(limit=200)
+                if isinstance(fills, list):
+                    total_fee = 0.0
+                    total_pnl = 0.0
+                    by_symbol: dict[str, dict[str, float]] = {}
+                    for f in fills:
+                        if not isinstance(f, Mapping):
+                            continue
+                        sym = str(f.get("symbol") or "UNKNOWN")
+                        fee = float(f.get("fee") or 0.0)
+                        rpnl = float(f.get("realized_pnl") or 0.0)
+                        total_fee += abs(fee)
+                        total_pnl += rpnl
+                        bucket = by_symbol.setdefault(sym, {"fills": 0.0, "fee": 0.0, "pnl": 0.0})
+                        bucket["fills"] += 1.0
+                        bucket["fee"] += abs(fee)
+                        bucket["pnl"] += rpnl
+                    snapshot["trade_stats"] = {
+                        "fill_count": len(fills),
+                        "total_fee": round(total_fee, 6),
+                        "total_realized_pnl": round(total_pnl, 6),
+                        "fee_to_abs_pnl_ratio": (
+                            round(total_fee / abs(total_pnl), 4) if abs(total_pnl) > 1e-9 else None
+                        ),
+                        "by_symbol": by_symbol,
+                    }
     return snapshot
+
+
+def _extract_proposals_from_markdown(content: str) -> list[dict[str, Any]]:
+    """从 LLM 报告正文中安全提取 ``json`` 代码块里的结构化提案（统一置为 ``pending``）。"""
+    import re
+
+    pattern = re.compile(r"```json\s*(\{.*?\}|\[.*?\])\s*```", re.DOTALL | re.IGNORECASE)
+    extracted: list[dict[str, Any]] = []
+    for match in pattern.finditer(content):
+        try:
+            raw = json.loads(match.group(1))
+        except ValueError:
+            continue
+        items: list[Any] = []
+        if isinstance(raw, list):
+            items = raw
+        elif isinstance(raw, Mapping):
+            if isinstance(raw.get("proposals"), list):
+                items = list(raw["proposals"])
+            elif "target" in raw and "diff" in raw:
+                items = [raw]
+        for idx, item in enumerate(items):
+            if not isinstance(item, Mapping):
+                continue
+            target = str(item.get("target") or "").strip()
+            diff = item.get("diff")
+            if not target or not isinstance(diff, list) or not diff:
+                continue
+            extracted.append(
+                {
+                    "proposal_id": str(
+                        item.get("proposal_id") or f"prop_{len(extracted) + 1:02d}_{idx}"
+                    ),
+                    "target": target,
+                    "gate_code": item.get("gate_code"),
+                    "scope": dict(item.get("scope") or {})
+                    if isinstance(item.get("scope"), Mapping)
+                    else {},
+                    "diff": list(diff),
+                    "reason": str(item.get("reason") or ""),
+                    "evidence": dict(item.get("evidence") or {})
+                    if isinstance(item.get("evidence"), Mapping)
+                    else {},
+                    "status": "pending",
+                    "change_log_id": None,
+                }
+            )
+    return extracted
 
 
 def _render_fallback_markdown(
@@ -373,7 +461,8 @@ def build_default_llm_summarizer(
                     0,
                 )
             model_name = str(getattr(resp, "model", "") or selected_model.model_name)
-            return content, [], model_name, tokens
+            parsed_proposals = _extract_proposals_from_markdown(content)
+            return content, parsed_proposals, model_name, tokens
         except Exception as exc:
             logger.warning("report.llm_summarize_fallback", template=template_type, error=str(exc))
             return (
@@ -577,6 +666,7 @@ class ReportService:
                             "run_id": run_id,
                             "name": task["name"],
                             "channels": task.get("channels") or ["web"],
+                            "summary_md": str(run.get("summary_md") or ""),
                         }
                     )
             return run or {}

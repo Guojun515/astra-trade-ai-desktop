@@ -358,7 +358,11 @@ class TradingRepository(BaseRepository[TradeOrder]):
             if avg_price is not None:
                 row.avg_price = avg_price
             if error_message is not _UNSET:
-                row.error_message = error_message  # type: ignore[assignment]
+                row.error_message = (
+                    error_message
+                    if isinstance(error_message, str) or error_message is None
+                    else str(error_message)
+                )
             if submitted_at_ms is not None:
                 row.submitted_at_ms = submitted_at_ms
             row.updated_at_ms = now_ms if now_ms is not None else utc_now_ms()

@@ -173,7 +173,10 @@ async def list_trading_profiles(
                     break
         except Exception:
             matched_id = None
-    return TradingProfileListResponse(items=items, matched_profile_id=matched_id)
+    return TradingProfileListResponse(
+        items=[TradingProfileDTO.model_validate(item) for item in items],
+        matched_profile_id=matched_id,
+    )
 
 
 @router.post("/api/trading-profiles", response_model=TradingProfileDTO)
@@ -263,17 +266,16 @@ async def apply_trading_profile(
     except KeyError as exc:
         raise NotFoundError(str(exc)) from exc
 
-    setup_updates = dict(profile["setup_params"])
-    merged_ov = dict(cur_setup.get("gate_overrides") or {})
-    prof_ov = setup_updates.get("gate_overrides")
-    if isinstance(prof_ov, dict):
-        merged_ov.update(prof_ov)
-    setup_updates["gate_overrides"] = merged_ov
-
+    raw_setup_params = dict(profile["setup_params"])
+    gates_dict: dict[str, dict[str, Any]] = (
+        dict(raw_setup_params.pop("gates"))
+        if isinstance(raw_setup_params.get("gates"), dict)
+        else {}
+    )
     updated_setup = cur_setup
     if agent_rt is not None and getattr(agent_rt, "signal_repository", None) is not None:
         updated_setup = await agent_rt.signal_repository.update_setup_config(
-            setup_updates, exchange_id=ex_id, account_id=acc_id
+            raw_setup_params, exchange_id=ex_id, account_id=acc_id
         )
 
     risk_updates = {
@@ -287,9 +289,10 @@ async def apply_trading_profile(
         raise BadRequestError(str(exc)) from exc
 
     return TradingProfileApplyResponse(
-        profile=profile,
+        profile=TradingProfileDTO.model_validate(profile),
         setup_config=updated_setup,
         risk_config=updated_risk,
+        gates=gates_dict,
         kept_safety_fields=list(_service.FORBIDDEN_SAFETY_KEYS),
     )
 

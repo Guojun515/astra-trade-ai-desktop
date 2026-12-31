@@ -22,6 +22,7 @@ from astra_trade.backend.modules.market.engine.features.providers import (
     StructureFeatureProvider,
     SwingPoint,
     TaLibFeatureProvider,
+    compute_structure_snapshots,
 )
 from astra_trade.backend.modules.market.engine.features.regime import MarketRegime, classify_regime
 from astra_trade.backend.modules.market.engine.features.registry import (
@@ -73,6 +74,7 @@ __all__ = [
     "align_series_to_base",
     "build_default_feature_registry",
     "classify_regime",
+    "compute_structure_snapshots",
     "normalize_timeframe",
     "resolve_scan_profile",
     "timeframe_ms",

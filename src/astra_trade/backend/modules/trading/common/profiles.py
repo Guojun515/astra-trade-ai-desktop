@@ -13,18 +13,17 @@ import copy
 from collections.abc import Mapping
 from typing import Any
 
-# 允许存入方案的 setup_config（信号配置）风格字段。
+from astra_trade.backend.modules.market.service import GATE_RULE_SPECS
+
+# 允许存入方案的 setup_config（信号配置）风格字段（闸门参数统一收敛至 ``gates`` 按 gate_code 映射）。
 ALLOWED_SETUP_PROFILE_KEYS: tuple[str, ...] = (
     "scan_profile",
     "trend_timeframe",
     "structure_timeframe",
     "trigger_timeframe",
     "signal_valid_bars",
-    "min_score",
-    "min_rr",
-    "max_same_direction",
     "enabled_setups",
-    "gate_overrides",
+    "gates",
 )
 
 # 允许存入方案的 risk_config（风控配置）风格字段。
@@ -39,9 +38,6 @@ ALLOWED_RISK_PROFILE_KEYS: tuple[str, ...] = (
     "breakeven_trigger_atr",
     "breakeven_fee_buffer",
     "trailing_stop_atr",
-    "reverse_probe_enabled",
-    "reverse_min_confidence",
-    "reverse_cooldown_seconds",
 )
 
 # 严禁随交易方案切换的账户安全底线字段。
@@ -53,17 +49,30 @@ FORBIDDEN_SAFETY_KEYS: tuple[str, ...] = (
     "max_total_position_amount",
 )
 
-DEFAULT_GATE_CODES: list[str] = [
-    "G0_SCORE",
-    "G1_POSITION",
-    "G2_EXTENSION",
-    "G3_NET_RR",
-    "G4_FEE_RATIO",
-    "G5_STOP_WIDTH",
-    "G6_HEADROOM",
-    "G9_ANTI_REVENGE",
-    "G11_CORR_EXP",
-]
+# 唯一真相源：从 market.service.GATE_RULE_SPECS 派生默认启用闸门列表。
+DEFAULT_ENABLED_GATES: tuple[str, ...] = tuple(
+    spec.code for spec in GATE_RULE_SPECS if spec.default_enabled
+)
+
+
+def _build_gates_preset(**overrides: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """构造按 ``gate_code`` 索引的闸门参数字典。"""
+    result: dict[str, dict[str, Any]] = {
+        spec.code: {
+            "enabled": spec.default_enabled,
+            "params": {p.key: p.default for p in spec.params},
+        }
+        for spec in GATE_RULE_SPECS
+    }
+    for code, patch in overrides.items():
+        if code not in result:
+            continue
+        if "enabled" in patch:
+            result[code]["enabled"] = bool(patch["enabled"])
+        if isinstance(patch.get("params"), Mapping):
+            result[code]["params"].update(dict(patch["params"]))
+    return result
+
 
 # 按周期的默认内置方案：缺失项自动由此填充，用户修改后以修改值为准。
 DEFAULT_TRADING_PROFILES: tuple[dict[str, Any], ...] = (
@@ -79,15 +88,13 @@ DEFAULT_TRADING_PROFILES: tuple[dict[str, Any], ...] = (
             "structure_timeframe": "1h",
             "trigger_timeframe": "15m",
             "signal_valid_bars": 4,
-            "min_score": 55,
-            "min_rr": 1.5,
-            "max_same_direction": 2,
             "enabled_setups": ["trend_pullback", "range_reversion"],
-            "gate_overrides": {
-                "min_headroom_r": 0.7,
-                "risk_per_trade_pct": 0.01,
-                "enabled_gates": list(DEFAULT_GATE_CODES),
-            },
+            "gates": _build_gates_preset(
+                G0_SCORE={"params": {"min_score": 55}},
+                G3_NET_RR={"params": {"min_rr": "1.5"}},
+                G6_HEADROOM={"params": {"min_headroom_r": 0.7}},
+                G11_CORR_EXP={"params": {"max_same_direction": 2}},
+            ),
         },
         "risk_params": {
             "atr_timeframe": "1h",
@@ -100,9 +107,6 @@ DEFAULT_TRADING_PROFILES: tuple[dict[str, Any], ...] = (
             "breakeven_trigger_atr": "1.0",
             "breakeven_fee_buffer": "0.0015",
             "trailing_stop_atr": "1.0",
-            "reverse_probe_enabled": False,
-            "reverse_min_confidence": "0.6",
-            "reverse_cooldown_seconds": 900,
         },
     },
     {
@@ -117,15 +121,13 @@ DEFAULT_TRADING_PROFILES: tuple[dict[str, Any], ...] = (
             "structure_timeframe": "4h",
             "trigger_timeframe": "1h",
             "signal_valid_bars": 3,
-            "min_score": 60,
-            "min_rr": 2.0,
-            "max_same_direction": 2,
             "enabled_setups": ["trend_pullback", "range_reversion"],
-            "gate_overrides": {
-                "min_headroom_r": 1.5,
-                "risk_per_trade_pct": 0.01,
-                "enabled_gates": list(DEFAULT_GATE_CODES),
-            },
+            "gates": _build_gates_preset(
+                G0_SCORE={"params": {"min_score": 60}},
+                G3_NET_RR={"params": {"min_rr": "2.0"}},
+                G6_HEADROOM={"params": {"min_headroom_r": 1.5}},
+                G11_CORR_EXP={"params": {"max_same_direction": 2}},
+            ),
         },
         "risk_params": {
             "atr_timeframe": "4h",
@@ -138,9 +140,6 @@ DEFAULT_TRADING_PROFILES: tuple[dict[str, Any], ...] = (
             "breakeven_trigger_atr": "1.0",
             "breakeven_fee_buffer": "0.0015",
             "trailing_stop_atr": "1.2",
-            "reverse_probe_enabled": False,
-            "reverse_min_confidence": "0.6",
-            "reverse_cooldown_seconds": 900,
         },
     },
     {
@@ -155,15 +154,13 @@ DEFAULT_TRADING_PROFILES: tuple[dict[str, Any], ...] = (
             "structure_timeframe": "1d",
             "trigger_timeframe": "4h",
             "signal_valid_bars": 3,
-            "min_score": 65,
-            "min_rr": 2.2,
-            "max_same_direction": 1,
             "enabled_setups": ["trend_pullback", "range_reversion"],
-            "gate_overrides": {
-                "min_headroom_r": 1.5,
-                "risk_per_trade_pct": 0.01,
-                "enabled_gates": list(DEFAULT_GATE_CODES),
-            },
+            "gates": _build_gates_preset(
+                G0_SCORE={"params": {"min_score": 65}},
+                G3_NET_RR={"params": {"min_rr": "2.2"}},
+                G6_HEADROOM={"params": {"min_headroom_r": 1.5}},
+                G11_CORR_EXP={"params": {"max_same_direction": 1}},
+            ),
         },
         "risk_params": {
             "atr_timeframe": "4h",
@@ -176,9 +173,6 @@ DEFAULT_TRADING_PROFILES: tuple[dict[str, Any], ...] = (
             "breakeven_trigger_atr": "1.2",
             "breakeven_fee_buffer": "0.0015",
             "trailing_stop_atr": "1.5",
-            "reverse_probe_enabled": False,
-            "reverse_min_confidence": "0.6",
-            "reverse_cooldown_seconds": 1800,
         },
     },
 )
@@ -219,13 +213,24 @@ def sanitize_setup_params(
     )
     result: dict[str, Any] = {}
     for key in ALLOWED_SETUP_PROFILE_KEYS:
-        if key == "gate_overrides":
-            base_ov = base.get("gate_overrides")
-            ov = dict(base_ov) if isinstance(base_ov, Mapping) else {}
-            raw_ov = src.get("gate_overrides")
-            if isinstance(raw_ov, Mapping):
-                ov.update(dict(raw_ov))
-            result["gate_overrides"] = ov
+        if key == "gates":
+            base_gates = base.get("gates")
+            gates: dict[str, dict[str, Any]] = (
+                copy.deepcopy(dict(base_gates)) if isinstance(base_gates, Mapping) else {}
+            )
+            raw_gates = src.get("gates")
+            if isinstance(raw_gates, Mapping):
+                for code, entry in raw_gates.items():
+                    if not isinstance(entry, Mapping):
+                        continue
+                    cur = gates.setdefault(str(code), {"enabled": True, "params": {}})
+                    if "enabled" in entry:
+                        cur["enabled"] = bool(entry["enabled"])
+                    if isinstance(entry.get("params"), Mapping):
+                        cur_params = dict(cur.get("params") or {})
+                        cur_params.update(dict(entry["params"]))
+                        cur["params"] = cur_params
+            result["gates"] = gates
         elif key in src and src[key] is not None:
             result[key] = copy.deepcopy(src[key])
         elif key in base:
@@ -274,25 +279,34 @@ def matches_profile(
     sp = profile.get("setup_params")
     rp = profile.get("risk_params")
     if isinstance(setup_cfg, Mapping) and isinstance(sp, Mapping):
-        for key in ("scan_profile", "min_score", "min_rr", "max_same_direction"):
-            if key in sp and _norm_num(setup_cfg.get(key)) != _norm_num(sp.get(key)):
-                return False
+        if "scan_profile" in sp and _norm_num(setup_cfg.get("scan_profile")) != _norm_num(
+            sp.get("scan_profile")
+        ):
+            return False
         cur_setups = sorted(str(x) for x in (setup_cfg.get("enabled_setups") or []))
         prof_setups = sorted(str(x) for x in (sp.get("enabled_setups") or []))
         if "enabled_setups" in sp and cur_setups != prof_setups:
             return False
-        cur_ov = setup_cfg.get("gate_overrides")
-        prof_ov = sp.get("gate_overrides")
-        if isinstance(prof_ov, Mapping):
-            cur_ov_m = cur_ov if isinstance(cur_ov, Mapping) else {}
-            for gk in ("min_headroom_r", "risk_per_trade_pct"):
-                if gk in prof_ov and _norm_num(cur_ov_m.get(gk)) != _norm_num(prof_ov.get(gk)):
+        prof_gates = sp.get("gates")
+        cur_gates = setup_cfg.get("gates")
+        if isinstance(prof_gates, Mapping) and isinstance(cur_gates, Mapping):
+            for code, entry in prof_gates.items():
+                if not isinstance(entry, Mapping):
+                    continue
+                cur_entry = cur_gates.get(code)
+                if not isinstance(cur_entry, Mapping):
                     return False
-            if "enabled_gates" in prof_ov:
-                cur_g = sorted(str(x) for x in (cur_ov_m.get("enabled_gates") or []))
-                prof_g = sorted(str(x) for x in (prof_ov.get("enabled_gates") or []))
-                if cur_g != prof_g:
+                if "enabled" in entry and bool(cur_entry.get("enabled")) != bool(
+                    entry.get("enabled")
+                ):
                     return False
+                prof_params = entry.get("params")
+                cur_params = cur_entry.get("params")
+                if isinstance(prof_params, Mapping):
+                    cur_pm = cur_params if isinstance(cur_params, Mapping) else {}
+                    for pk, pv in prof_params.items():
+                        if _norm_num(cur_pm.get(pk)) != _norm_num(pv):
+                            return False
     if isinstance(risk_cfg, Mapping) and isinstance(rp, Mapping):
         for key in (
             "atr_timeframe",
@@ -304,9 +318,6 @@ def matches_profile(
             "breakeven_trigger_atr",
             "breakeven_fee_buffer",
             "trailing_stop_atr",
-            "reverse_probe_enabled",
-            "reverse_min_confidence",
-            "reverse_cooldown_seconds",
         ):
             if key in rp and _norm_num(risk_cfg.get(key)) != _norm_num(rp.get(key)):
                 return False
@@ -316,6 +327,7 @@ def matches_profile(
 __all__ = [
     "ALLOWED_RISK_PROFILE_KEYS",
     "ALLOWED_SETUP_PROFILE_KEYS",
+    "DEFAULT_ENABLED_GATES",
     "DEFAULT_TRADING_PROFILES",
     "FORBIDDEN_SAFETY_KEYS",
     "default_profile_for_cycle",

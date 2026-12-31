@@ -74,7 +74,7 @@ class SystemCleanupJob:
     async def run_once(self, *, now_ms: int | None = None) -> SystemCleanupResult:
         """执行一次清理。
 
-        - 先按保留期裁剪超过期限的已收盘 K 线；
+        - 先归档并校验超过保留期的已收盘 K 线，仅在校验通过后裁剪热表；
         - 再清理交易运行时行情缓存（其内部完成 GC 与 WAL 回收）；
         - 未注入 worker 清理或清理失败时，改用线程池 GC + 本地 shrink 兜底；
         - 最后记录清理时间。

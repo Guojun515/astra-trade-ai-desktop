@@ -41,16 +41,21 @@ jobs:
           import os, tempfile
           with tempfile.TemporaryDirectory() as d:
               os.environ['ASTRA_DATA_DIR'] = d
-              from astra_trade.backend.infra.db.migrate import upgrade
+              from astra_trade.backend.infra.db.migrate import downgrade, upgrade
               upgrade('head')
-          print('Alembic upgrade head OK')
+              downgrade('b2c3d4e5f6a7')
+              upgrade('head')
+          print('Alembic round-trip OK')
           "
 
-      - name: Run core backend, architecture and API tests
+      - name: Run core backend, architecture, API and integration tests with coverage
         run: >
           uv run pytest
+          --cov=astra_trade
+          --cov-report=term-missing:skip-covered
           tests/architecture
           tests/api
+          tests/integration
           tests/unit/test_stage3_reports_and_tools.py
           tests/unit/test_stage4_low_latency_execution.py
           tests/unit/test_gate_config.py
@@ -67,4 +72,10 @@ jobs:
           tests/unit/test_stage_d_partial_tp_and_factors.py
           tests/unit/chat/test_empty_reply_guard.py
           tests/unit/chat/test_permission_modes.py
+          tests/unit/test_htx_ws.py
+          tests/unit/test_htx_perp_adapter.py
+          tests/unit/test_setups_and_gate.py
+          tests/unit/test_market_stream.py
+          tests/unit/test_market_repository.py
+          tests/unit/test_feature_engine.py
           -q

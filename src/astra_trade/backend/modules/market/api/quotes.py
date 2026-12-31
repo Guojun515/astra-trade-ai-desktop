@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, Query
 from astra_trade.backend.infra.http import ExchangeError, NotFoundError, require_auth
 from astra_trade.backend.modules.exchange import service as _exchange_service
 from astra_trade.backend.modules.market import service as _market_service
-from astra_trade.backend.modules.market.api.utils import get_worker_runtime
+from astra_trade.backend.modules.market.api.dependencies import get_worker_runtime
 from astra_trade.backend.modules.market.models.dto import (
     MarketContractDTO,
     MarketQuoteResponse,

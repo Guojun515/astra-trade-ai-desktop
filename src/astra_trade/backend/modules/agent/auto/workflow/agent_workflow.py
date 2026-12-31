@@ -94,7 +94,9 @@ class AgentWorkflow:
             WorkflowError: 模型调用失败或最终输出不合法。
         """
         read_only_specs = json.dumps(
-            self._tools.specs(write=False, consumer="auto"), ensure_ascii=False, default=str
+            self._tools.specs(max_risk_level="L1", scope="chat"),
+            ensure_ascii=False,
+            default=str,
         )
         reason = (
             "reverse_probe"
@@ -164,11 +166,13 @@ class AgentWorkflow:
                     arguments = tool_payload.get("arguments")
                     args = arguments if isinstance(arguments, dict) else {}
                     try:
-                        if self._tools.get(tool_name).write:
+                        if self._tools.get(tool_name).risk_level == "L2":
                             raise ToolError(
                                 f"工具 {tool_name} 是写操作，必须通过最终决策执行，不能在工具循环中调用"
                             )
-                        result = await self._tools.call(tool_name, args, consumer="auto")
+                        result = await self._tools.call(
+                            tool_name, args, scope="chat", max_risk_level="L1"
+                        )
                         calls.append(ToolInvocation(tool_name, args, result))
                     except ToolError as exc:
                         calls.append(ToolInvocation(tool_name, args, error=str(exc)))
@@ -221,11 +225,13 @@ class AgentWorkflow:
                             targs = tp.get("arguments")
                             args = targs if isinstance(targs, dict) else {}
                             try:
-                                if self._tools.get(tname).write:
+                                if self._tools.get(tname).risk_level == "L2":
                                     raise ToolError(
                                         f"工具 {tname} 是写操作，必须通过最终决策执行，不能在工具循环中调用"
                                     )
-                                res = await self._tools.call(tname, args, consumer="auto")
+                                res = await self._tools.call(
+                                    tname, args, scope="chat", max_risk_level="L1"
+                                )
                                 calls.append(ToolInvocation(tname, args, res))
                             except ToolError as exc:
                                 calls.append(ToolInvocation(tname, args, error=str(exc)))

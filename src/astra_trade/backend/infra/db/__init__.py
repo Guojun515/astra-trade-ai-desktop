@@ -16,6 +16,7 @@ if TYPE_CHECKING:
     from astra_trade.backend.infra.db.engine import shrink_memory as shrink_memory
     from astra_trade.backend.infra.db.migrate import upgrade as upgrade
     from astra_trade.backend.infra.db.unit_of_work import unit_of_work as unit_of_work
+    from astra_trade.backend.infra.db.upsert import upsert_rows as upsert_rows
     from astra_trade.backend.infra.db.writer import DatabaseWriter as DatabaseWriter
 
 _EXPORT_MODULES: dict[str, str] = {
@@ -30,6 +31,7 @@ _EXPORT_MODULES: dict[str, str] = {
     "shrink_memory": "astra_trade.backend.infra.db.engine",
     "unit_of_work": "astra_trade.backend.infra.db.unit_of_work",
     "upgrade": "astra_trade.backend.infra.db.migrate",
+    "upsert_rows": "astra_trade.backend.infra.db.upsert",
 }
 
 
@@ -52,4 +54,5 @@ __all__ = [
     "shrink_memory",
     "unit_of_work",
     "upgrade",
+    "upsert_rows",
 ]

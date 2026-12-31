@@ -64,8 +64,7 @@ _TIMEFRAME_MINUTES: dict[str, int] = {
 }
 
 _MODE_BADGE: dict[str, tuple[str, str]] = {
-    "live": ("实盘复核 (live)", "success"),
-    "shadow": ("影子观察 (shadow)", "info"),
+    "live": ("确定性直通 (live)", "success"),
     "off": ("已关闭 (off)", "warning"),
 }
 
@@ -144,9 +143,8 @@ class SignalConfigPage(BasePage):
 
         self.mode_combo = ComboBox(self.scan_panel)
         self.mode_combo.setFixedHeight(36)
-        self.mode_combo.addItem("影子观察 (shadow)", "shadow")
-        self.mode_combo.addItem("实盘复核 (live)", "live")
-        self.mode_combo.addItem("关闭 (off)", "off")
+        self.mode_combo.addItem("已关闭 (off)", "off")
+        self.mode_combo.addItem("确定性直通 (live)", "live")
         grid.add(Field("机会引擎模式", self.mode_combo, width=0, parent=self.scan_panel))
 
         self.profile_combo = ComboBox(self.scan_panel)
@@ -419,7 +417,7 @@ class SignalConfigPage(BasePage):
             merged = {
                 **self._config,
                 **setup_params,
-                "mode": str(self.mode_combo.currentData() or self._config.get("mode") or "shadow"),
+                "mode": str(self.mode_combo.currentData() or self._config.get("mode") or "off"),
                 "scan_profile": prof_key,
             }
             self._apply_form(merged)
@@ -459,7 +457,7 @@ class SignalConfigPage(BasePage):
             merged = {
                 **self._config,
                 **profile["setup_params"],
-                "mode": str(self.mode_combo.currentData() or self._config.get("mode") or "shadow"),
+                "mode": str(self.mode_combo.currentData() or self._config.get("mode") or "off"),
                 "scan_profile": prof_key,
             }
             self._apply_form(merged)
@@ -609,7 +607,7 @@ class SignalConfigPage(BasePage):
             cfg = data
         self._config = dict(cfg)
         self._saved_profile = str(cfg.get("scan_profile") or "")
-        mode = str(cfg.get("mode") or "shadow")
+        mode = str(cfg.get("mode") or "off")
         badge_text, badge_tone = _MODE_BADGE.get(mode, (mode, "neutral"))
         self.mode_badge.set_status(badge_text, badge_tone)
         if not self._dirty:
@@ -650,7 +648,7 @@ class SignalConfigPage(BasePage):
 
     def _apply_form(self, cfg: dict[str, Any]) -> None:
         self._applying = True
-        mode = str(cfg.get("mode") or "shadow")
+        mode = str(cfg.get("mode") or "off")
         m_idx = self.mode_combo.findData(mode)
         if m_idx >= 0:
             self.mode_combo.setCurrentIndex(m_idx)
@@ -703,15 +701,6 @@ class SignalConfigPage(BasePage):
         except (TypeError, ValueError):
             self.risk_pct_spin.setValue(1.0)
 
-        raw_enabled = ov.get("enabled_gates")
-        enabled_set = (
-            {str(code) for code in raw_enabled}
-            if isinstance(raw_enabled, (list, tuple, set))
-            else set(DEFAULT_ENABLED_GATE_CODES)
-        )
-        for code, cb in self.gate_boxes.items():
-            cb.setChecked(code in enabled_set)
-
         raw_setups = cfg.get("enabled_setups")
         setup_set = (
             {str(s) for s in raw_setups}
@@ -737,10 +726,10 @@ class SignalConfigPage(BasePage):
             GateRulesDialog,
         )
 
-        client = getattr(self.context, "api", None)
+        client = getattr(self.context, "client", None)
         if client is None or not hasattr(client, "gates"):
             show_toast(
-                self, "当前连接不支持独立闸门配置接口", self.context.theme.tokens, kind="error"
+                self, "当前连接不支持独立闸门配置接口", self.context.theme.tokens, level="error"
             )
             return
         ex_id = getattr(self.context, "exchange_id", None)
@@ -748,11 +737,11 @@ class SignalConfigPage(BasePage):
         try:
             payload = client.gates(exchange_id=ex_id, account_id=acc_id)
         except Exception as exc:
-            show_toast(self, f"加载闸门列表失败: {exc}", self.context.theme.tokens, kind="error")
+            show_toast(self, f"加载闸门列表失败: {exc}", self.context.theme.tokens, level="error")
             return
         items = payload.get("items") if isinstance(payload, dict) else []
         if not isinstance(items, list) or not items:
-            show_toast(self, "未获取到闸门规则列表", self.context.theme.tokens, kind="error")
+            show_toast(self, "未获取到闸门规则列表", self.context.theme.tokens, level="error")
             return
 
         def _save(code: str, body: dict[str, Any]) -> dict[str, Any]:
@@ -763,7 +752,7 @@ class SignalConfigPage(BasePage):
                 show_toast(self, f"已保存闸门 {code}", self.context.theme.tokens)
                 return updated if isinstance(updated, dict) else {}
             except Exception as exc:
-                show_toast(self, f"保存闸门失败: {exc}", self.context.theme.tokens, kind="error")
+                show_toast(self, f"保存闸门失败: {exc}", self.context.theme.tokens, level="error")
                 return {}
 
         def _reset(code: str) -> dict[str, Any]:
@@ -774,7 +763,7 @@ class SignalConfigPage(BasePage):
                 show_toast(self, f"已恢复闸门 {code} 默认值", self.context.theme.tokens)
                 return updated if isinstance(updated, dict) else {}
             except Exception as exc:
-                show_toast(self, f"恢复默认失败: {exc}", self.context.theme.tokens, kind="error")
+                show_toast(self, f"恢复默认失败: {exc}", self.context.theme.tokens, level="error")
                 return {}
 
         dlg = GateRulesDialog(items, on_save_gate=_save, on_reset_gate=_reset, parent=self)
@@ -808,7 +797,7 @@ class SignalConfigPage(BasePage):
 
         enabled_setups = [code for code, cb in self.setup_boxes.items() if cb.isChecked()]
         payload: dict[str, Any] = {
-            "mode": str(self.mode_combo.currentData() or "shadow"),
+            "mode": str(self.mode_combo.currentData() or "off"),
             "scan_profile": prof,
             "trend_timeframe": trend_tf,
             "structure_timeframe": struct_tf,
@@ -863,7 +852,7 @@ class SignalConfigPage(BasePage):
                 self._saved_profile = str(cfg_res.get("scan_profile") or prof)
                 self._dirty = False
                 self._apply_form(self._config)
-                mode = str(self._config.get("mode") or "shadow")
+                mode = str(self._config.get("mode") or "off")
                 badge_text, badge_tone = _MODE_BADGE.get(mode, (mode, "neutral"))
                 self.mode_badge.set_status(badge_text, badge_tone)
             if sync_error:

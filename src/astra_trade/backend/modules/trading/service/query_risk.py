@@ -56,21 +56,11 @@ async def _sync_leverage_ceiling(selected: Any) -> None:
 
 
 async def get_risk_config(runtime: Any, account: str | None = None) -> dict[str, Any]:
-    """当前风控配置；附带按币种覆盖与参数生效标注以便界面与 Agent 审计。"""
+    """当前风控配置；附带按币种覆盖以便界面与 Agent 审计。"""
     selected = runtime.account(account)
     payload = cast(dict[str, Any], (await selected.risk.config()).to_dict())
     payload["symbol_overrides"] = await selected.risk.symbol_overrides()
-    reverse_enabled = bool(payload.get("reverse_probe_enabled"))
-    payload["effective_flags"] = {
-        "reverse_min_confidence": {
-            "effective": reverse_enabled,
-            "disabled_by": None if reverse_enabled else "reverse_probe_enabled",
-        },
-        "reverse_cooldown_seconds": {
-            "effective": reverse_enabled,
-            "disabled_by": None if reverse_enabled else "reverse_probe_enabled",
-        },
-    }
+    payload["effective_flags"] = {}
     return payload
 
 

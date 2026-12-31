@@ -111,7 +111,7 @@ class ExcursionTracker:
 
     @property
     def records(self) -> dict[str, dict[str, Any]]:
-        """内部记录表（兼容旧代码直接读取 ``_excursions``）。"""
+        """内部 MFE/MAE 记录表。"""
         return self._records
 
     def get(self, protection_id: str) -> dict[str, Any] | None:

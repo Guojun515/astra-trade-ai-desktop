@@ -8,6 +8,8 @@ Risk Manager、止损监控与策略引擎。当前已实现 HTX 永续合约 Ad
 from __future__ import annotations
 
 import asyncio
+import time
+from collections.abc import Sequence
 from contextlib import suppress
 from typing import Any
 
@@ -84,7 +86,11 @@ class TradingWorkerRuntime:
         self.market_hub.kline_sink = self._persist_klines
         self.market_hub.ticker_fallback = self._rest_ticker
         self._background_tickers: set[str] = set()
+        self._background_klines: set[tuple[str, str]] = set()
         self._market_interest_lock = asyncio.Lock()
+        self._wake_event = asyncio.Event()
+        self._last_wake_monotonic: float = 0.0
+        self._wake_debounce_seconds: float = 0.15
         self.kline_store = build_kline_store(session_factory, self._backfill_klines)
         self.derivative_repository = derivative_service_for(session_factory)
         self.derivative_collector = build_derivative_collector(
@@ -132,6 +138,9 @@ class TradingWorkerRuntime:
         self._active = True
         self._ready = False
         if self.settings.market_stream_enabled:
+            add_listener = getattr(self.market_hub, "add_ticker_listener", None)
+            if callable(add_listener):
+                add_listener(self._on_ticker_update)
             self.market_hub.start()
         if self._managed_loops:
             # 周期循环由 bootstrap 的受管 Job 驱动，此处不创建裸任务。
@@ -157,6 +166,11 @@ class TradingWorkerRuntime:
                     await task
                 setattr(self, task_attr, None)
         self._ready = False
+        remove_listener = getattr(self.market_hub, "remove_ticker_listener", None)
+        if callable(remove_listener):
+            remove_listener(self._on_ticker_update)
+        self._background_tickers.clear()
+        self._background_klines.clear()
         await self.market_hub.stop()
         for runtime in self.accounts.values():
             await runtime.close()
@@ -308,6 +322,50 @@ class TradingWorkerRuntime:
         """公共 REST ticker 兜底，不依赖行情页面订阅。"""
         return await self.primary.market.ticker_snapshot(symbol)
 
+    def _on_ticker_update(self, symbol: str, _ticker: dict[str, Any]) -> None:
+        """WS ticker 更新时按 150ms 合并防抖唤醒止损监控循环。"""
+        sym = symbol.strip().upper()
+        if not sym:
+            return
+        has_protection = any(
+            prot.symbol.upper() == sym
+            for runtime in list(self.accounts.values())
+            for prot in runtime.stop_monitor.protections
+        )
+        if not has_protection:
+            return
+        now = time.monotonic()
+        if now - self._last_wake_monotonic < self._wake_debounce_seconds:
+            return
+        self._last_wake_monotonic = now
+        self._wake_event.set()
+
+    async def ensure_background_klines(self, pairs: Sequence[tuple[str, str]]) -> None:
+        """维护后台 K 线 WS 订阅，确保无 UI 打开时 ``BarCloseScheduler`` 也能收到闭合事件。"""
+        wanted: set[tuple[str, str]] = set()
+        for symbol, timeframe in pairs:
+            sym = str(symbol or "").strip().upper()
+            tf = str(timeframe or "").strip().lower()
+            if sym and tf:
+                wanted.add((sym, tf))
+        if not wanted:
+            return
+        add_kline = getattr(self.market_hub, "add_kline", None)
+        if not callable(add_kline):
+            return
+        async with self._market_interest_lock:
+            for sym, tf in sorted(wanted - self._background_klines):
+                try:
+                    await add_kline(sym, tf)
+                    self._background_klines.add((sym, tf))
+                except Exception as exc:
+                    logger.debug(
+                        "worker.background_kline_subscribe_failed",
+                        symbol=sym,
+                        timeframe=tf,
+                        error=str(exc),
+                    )
+
     async def ensure_background_market(self, symbols: list[str] | None = None) -> None:
         """维护 Agent 监控品种与运行策略品种的持久行情订阅。"""
         wanted = {str(item).strip().upper() for item in symbols or [] if str(item).strip()}
@@ -458,9 +516,11 @@ class TradingWorkerRuntime:
             with suppress(TimeoutError):
                 await asyncio.wait_for(stop_event.wait(), timeout=max(0.0, seconds))
             return
+        self._wake_event.clear()
         waiters = [
             asyncio.create_task(stop_event.wait()),
             asyncio.create_task(self._stop_event.wait()),
+            asyncio.create_task(self._wake_event.wait()),
         ]
         try:
             await asyncio.wait(
@@ -475,7 +535,7 @@ class TradingWorkerRuntime:
             await asyncio.gather(*waiters, return_exceptions=True)
 
     async def _run_loop(self) -> None:
-        """周期检查所有账户的止损与策略。"""
+        """周期检查所有账户的止损与策略（WS 行情到达时即时唤醒，2s 兜底）。"""
         while not self._stop_event.is_set():
             try:
                 await self.ensure_background_market()
@@ -483,10 +543,22 @@ class TradingWorkerRuntime:
                 logger.exception("worker.background_market_failed")
             for runtime in list(self.accounts.values()):
                 await runtime.cycle()
+            self._wake_event.clear()
+            waiters = [
+                asyncio.create_task(self._stop_event.wait()),
+                asyncio.create_task(self._wake_event.wait()),
+            ]
             try:
-                await asyncio.wait_for(self._stop_event.wait(), timeout=2.0)
-            except TimeoutError:
-                continue
+                await asyncio.wait(
+                    waiters,
+                    timeout=2.0,
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+            finally:
+                for task in waiters:
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(*waiters, return_exceptions=True)
 
 
 def build_default_runtime(

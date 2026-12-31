@@ -55,6 +55,9 @@ if TYPE_CHECKING:
         decide_proposal as decide_proposal,
     )
     from astra_trade.backend.modules.agent.chat.service.proposal_service import (
+        register_proposal_rollback_handler as register_proposal_rollback_handler,
+    )
+    from astra_trade.backend.modules.agent.chat.service.proposal_service import (
         rollback_proposal as rollback_proposal,
     )
     from astra_trade.backend.modules.agent.chat.service.report_service import (
@@ -81,6 +84,9 @@ if TYPE_CHECKING:
     from astra_trade.backend.modules.agent.chat.service.skill_service import (
         SkillService as SkillService,
     )
+    from astra_trade.backend.modules.agent.chat.service.webhook_notifier import (
+        send_report_webhook as send_report_webhook,
+    )
 
 _EXPORT_MODULES: dict[str, str] = {
     "ActionRecord": "astra_trade.backend.modules.agent.chat.service.action_service",
@@ -104,6 +110,9 @@ _EXPORT_MODULES: dict[str, str] = {
     "SkillService": "astra_trade.backend.modules.agent.chat.service.skill_service",
     "build_report_repository": "astra_trade.backend.modules.agent.chat.service.report_service",
     "decide_proposal": "astra_trade.backend.modules.agent.chat.service.proposal_service",
+    "register_proposal_rollback_handler": (
+        "astra_trade.backend.modules.agent.chat.service.proposal_service"
+    ),
     "evaluate_permission": "astra_trade.backend.modules.agent.chat.service.permission_service",
     "normalize_permission_mode": (
         "astra_trade.backend.modules.agent.chat.service.permission_service"
@@ -112,6 +121,7 @@ _EXPORT_MODULES: dict[str, str] = {
         "astra_trade.backend.modules.agent.chat.service.permission_service"
     ),
     "rollback_proposal": "astra_trade.backend.modules.agent.chat.service.proposal_service",
+    "send_report_webhook": "astra_trade.backend.modules.agent.chat.service.webhook_notifier",
 }
 
 

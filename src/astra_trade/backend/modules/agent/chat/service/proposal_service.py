@@ -178,13 +178,46 @@ async def decide_proposal(
         old_snap: dict[str, Any] = {
             _extract_field_name(str(d["field"])): d.get("old") for d in proposal["diff"]
         }
-        if target == "setup_config" and runtime is not None:
+        if target == "setup_config":
+            if runtime is None or getattr(runtime, "signal_repository", None) is None:
+                raise ProposalError("运行时未注入 signal_repository，无法应用 setup_config 提案")
+            sig_repo = runtime.signal_repository
+            cur = await sig_repo.get_setup_config(exchange_id=ex_id, account_id=acc_id)
+            old_snap = {k: cur.get(k) for k in patch}
+            await sig_repo.update_setup_config(patch, exchange_id=ex_id, account_id=acc_id)
+            reset = getattr(runtime, "reset_scanner_cache", None)
+            if callable(reset):
+                reset()
+        elif target == "risk_config":
+            trading_provider = getattr(runtime, "trading_service_for", None) or getattr(
+                runtime, "_trading_service_provider", None
+            )
+            trading_svc = (
+                trading_provider(acc_id) if callable(trading_provider) else trading_provider
+            )
+            if trading_svc is None or not hasattr(trading_svc, "update_risk_config"):
+                raise ProposalError("运行时未注入交易风控服务，无法应用 risk_config 提案")
+            cur_risk = await trading_svc.get_risk_config()
+            old_snap = {k: cur_risk.get(k) for k in patch}
+            await trading_svc.update_risk_config(patch, updated_by=changed_by)
+        elif target == "trading_profile":
             sig_repo = getattr(runtime, "signal_repository", None)
-            if sig_repo is not None:
-                old_snap = await sig_repo.get_setup_config(exchange_id=ex_id, account_id=acc_id)
-                await sig_repo.save_setup_config(
-                    {**old_snap, **patch}, exchange_id=ex_id, account_id=acc_id
-                )
+            sf = getattr(sig_repo, "_session_factory", None) if sig_repo is not None else None
+            if sf is None:
+                raise ProposalError("运行时未注入数据库会话工厂，无法应用 trading_profile 提案")
+            from astra_trade.backend.modules.trading.service import (
+                get_trading_profile,
+                update_trading_profile,
+            )
+
+            profile_id = str(scope.get("profile_id") or "").strip()
+            if not profile_id:
+                raise ProposalError("target=trading_profile 提案必须在 scope 中提供 profile_id")
+            cur_prof = await get_trading_profile(sf, profile_id)
+            if cur_prof is None:
+                raise ProposalError(f"交易方案不存在: {profile_id}")
+            old_snap = {k: cur_prof.get(k) for k in patch}
+            await update_trading_profile(sf, profile_id, patch)
         change = await record_config_change(
             config_key=f"proposal.{target}.{ex_id}.{acc_id}.{proposal_id}",
             old_value=old_snap,
@@ -243,12 +276,48 @@ async def rollback_proposal(
     )
 
 
+def register_proposal_rollback_handler(runtime: Any) -> None:
+    """为 ``proposal.<target>.*`` 变更留痕注册一键回滚处理器。"""
+    from astra_trade.backend.modules.system.service import register_rollback_handler
+
+    async def _rollback(config_key: str, old_value: Any) -> None:
+        parts = config_key.split(".")
+        if len(parts) < 5 or not isinstance(old_value, Mapping):
+            raise ProposalError(f"无法回滚提案变更: {config_key}")
+        target, ex_id, acc_id = parts[1], int(parts[2]), int(parts[3])
+        if target == "setup_config":
+            sig_repo = getattr(runtime, "signal_repository", None)
+            if sig_repo is None:
+                raise ProposalError("运行时未注入 signal_repository")
+            await sig_repo.update_setup_config(
+                dict(old_value), exchange_id=ex_id, account_id=acc_id
+            )
+            reset = getattr(runtime, "reset_scanner_cache", None)
+            if callable(reset):
+                reset()
+        elif target == "risk_config":
+            trading_provider = getattr(runtime, "trading_service_for", None) or getattr(
+                runtime, "_trading_service_provider", None
+            )
+            trading_svc = (
+                trading_provider(acc_id) if callable(trading_provider) else trading_provider
+            )
+            if trading_svc is None or not hasattr(trading_svc, "update_risk_config"):
+                raise ProposalError("运行时未注入交易风控服务")
+            await trading_svc.update_risk_config(dict(old_value), updated_by="rollback")
+        else:
+            raise ProposalError(f"暂不支持自动回滚目标: {target}")
+
+    register_rollback_handler("proposal.", _rollback)
+
+
 __all__ = [
     "ALLOWED_PROPOSAL_TARGETS",
     "ASK_ONLY_FIELDS",
     "HARD_FORBIDDEN_FIELDS",
     "ProposalError",
     "decide_proposal",
+    "register_proposal_rollback_handler",
     "rollback_proposal",
     "validate_proposal_security",
 ]

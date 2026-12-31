@@ -5,13 +5,17 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, Depends, Query, Request
+from fastapi.responses import PlainTextResponse
 
 from astra_trade.backend.infra.http import (
     BadRequestError,
     NotFoundError,
     OkResponse,
-    ServiceUnavailableError,
     require_auth,
+)
+from astra_trade.backend.modules.agent.api.dependencies import (
+    get_report_repo,
+    get_report_service,
 )
 from astra_trade.backend.modules.agent.chat.service import (
     REPORT_PLACEHOLDER_SPECS,
@@ -19,7 +23,6 @@ from astra_trade.backend.modules.agent.chat.service import (
     ReportNotFoundError,
     ReportService,
     ReportValidationError,
-    build_report_repository,
     decide_proposal,
     rollback_proposal,
 )
@@ -33,27 +36,6 @@ from astra_trade.backend.modules.agent.models.dto import (
 )
 
 router = APIRouter(prefix="/api/reports", tags=["reports"], dependencies=[Depends(require_auth)])
-
-
-def get_report_repo(request: Request) -> object:
-    """获取或构建绑定当前会话工厂的报告仓储。"""
-    repo = getattr(request.app.state, "report_repository", None)
-    if repo is not None:
-        return repo
-    agent_rt = getattr(request.app.state, "agent_runtime", None)
-    built = build_report_repository(agent_rt)
-    if built is None:
-        raise ServiceUnavailableError("后台服务暂不可用: 未注入报告仓储")
-    return built
-
-
-def get_report_service(
-    request: Request,
-    repo: object = Depends(get_report_repo),
-) -> ReportService:
-    """构造 ``ReportService`` 实例。"""
-    agent_rt = getattr(request.app.state, "agent_runtime", None)
-    return ReportService(repo, runtime=agent_rt)  # type: ignore[arg-type]
 
 
 @router.get("/variables", response_model=list[ReportVariableDTO])
@@ -147,6 +129,34 @@ async def get_report_run(
     except ReportNotFoundError as exc:
         raise NotFoundError(str(exc)) from exc
     return ReportRunDTO.model_validate(row)
+
+
+@router.get("/runs/{run_id}/export", response_model=None, response_class=PlainTextResponse)
+async def export_report_run(
+    run_id: str,
+    format: str = Query(default="md", pattern="^(md|json)$"),
+    svc: ReportService = Depends(get_report_service),
+) -> PlainTextResponse:
+    """导出报告执行结果（Markdown 或 JSON）。"""
+    import json
+
+    try:
+        row = await svc.get_run(run_id)
+    except ReportNotFoundError as exc:
+        raise NotFoundError(str(exc)) from exc
+    if format == "json":
+        payload = json.dumps(row, ensure_ascii=False, indent=2, default=str)
+        return PlainTextResponse(
+            content=payload,
+            media_type="application/json",
+            headers={"Content-Disposition": f'attachment; filename="{run_id}.json"'},
+        )
+    summary = str(row.get("summary_md") or "")
+    return PlainTextResponse(
+        content=summary,
+        media_type="text/markdown; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{run_id}.md"'},
+    )
 
 
 @router.post("/runs/{run_id}/proposals/{proposal_id}/decision", response_model=ReportRunDTO)

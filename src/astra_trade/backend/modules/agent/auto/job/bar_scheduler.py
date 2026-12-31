@@ -91,13 +91,37 @@ class BarCloseScheduler:
         self._last_boundary: dict[str, int] = {}
 
     def notify_bar_closed(self, bar: Mapping[str, Any]) -> None:
-        """接收 ``MarketStreamHub`` 的 K 线闭合事件并立即唤醒扫盘循环。"""
+        """接收 ``MarketStreamHub`` 的 K 线闭合事件并按币种/周期过滤后唤醒扫盘循环。"""
         sym = str(bar.get("symbol") or "").strip().upper()
         if not sym:
             return
+        tf = str(bar.get("timeframe") or "").strip().lower()
         watched = {str(s).strip().upper() for s in self._symbols_provider() if str(s).strip()}
-        if not watched or sym in watched:
-            self._bar_wake_event.set()
+        if watched and sym not in watched:
+            return
+        if tf:
+            # 忽略 1min 等超短周期非触发收盘事件，避免无效空转；保留空 timeframe 兼容单测。
+            allowed = {
+                "1m",
+                "1min",
+                "5m",
+                "5min",
+                "15m",
+                "15min",
+                "30m",
+                "30min",
+                "1h",
+                "60min",
+                "4h",
+                "4hour",
+                "1d",
+                "1day",
+                "1w",
+                "1week",
+            }
+            if tf not in allowed:
+                return
+        self._bar_wake_event.set()
 
     def start(self) -> None:
         """启动后台周期收盘扫描任务。"""
@@ -288,8 +312,8 @@ class BarCloseScheduler:
         earliest = await self.next_scan_ms()
         if earliest is None:
             return 60.0
-        # 额外加 250ms 缓冲，避免 Windows 定时器提前几毫秒唤醒导致错过边界。
-        return max(0.25, (earliest - ts) / 1000.0 + 0.25)
+        # 额外加 250ms 缓冲，避免 Windows 定时器提前几毫秒唤醒导致错过边界；上限 3s 兜底。
+        return min(3.0, max(0.25, (earliest - ts) / 1000.0 + 0.25))
 
     async def _loop(self) -> None:
         while not self._stop_event.is_set():

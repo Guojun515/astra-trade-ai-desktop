@@ -46,7 +46,15 @@ class DirectPendingEntryMixin:
         _trading: TradingEngine
         _risk: RiskManager
         _market: MarketData
+        _stop_monitor: Any | None
 
+        async def _attach_native_stop_safe(
+            self,
+            protection: Any,
+            volume: Decimal,
+            *,
+            margin_mode: str | None = None,
+        ) -> None: ...
         async def _summarize_order_fills(self, local_order_id: str) -> dict[str, Any]: ...
         async def _sync_signal_status(
             self,
@@ -336,7 +344,72 @@ class DirectPendingEntryMixin:
             if order.filled_volume > 0:
                 await self._ensure_entry_protection(strategy, cfg, order)
 
-            # 4) 检查超时 / 结构失效 / 未成交拉飞漂移撤单条件。
+            # 4) 检查 post_only 超时（撤单或回退 IOC 市价单） / 常规超时 / 结构失效 / 漂移撤单。
+            if order.order_type is OrderType.POST_ONLY and order.filled_volume <= 0:
+                po_policy = await self._load_execution_policy(
+                    strategy.strategy_id, order.local_order_id
+                )
+                po_timeout_ms = int(po_policy.get("post_only_timeout_ms") or 15_000)
+                on_timeout = str(po_policy.get("on_timeout") or "cancel")
+                ref_ts = order.submitted_at_ms or order.created_at_ms
+                if ref_ts > 0 and ts - ref_ts >= po_timeout_ms:
+                    canceled = await self._trading.cancel(order_id)
+                    if canceled.filled_volume >= cfg.min_volume:
+                        await self._ensure_entry_protection(strategy, cfg, canceled)
+                        await self._repository.update_status(
+                            strategy.strategy_id, StrategyStatus.RUNNING
+                        )
+                        await self._sync_signal_status(cfg.signal_id, "filled")
+                        handled += 1
+                        continue
+                    if on_timeout == "fallback_ioc":
+                        remaining = max(order.volume - canceled.filled_volume, Decimal("0"))
+                        if remaining >= cfg.min_volume:
+                            fb_req = OrderRequest(
+                                symbol=strategy.symbol,
+                                side=order.side,
+                                volume=remaining,
+                                order_type=OrderType.MARKET,
+                                position_side=order.position_side,
+                                price=None,
+                                reduce_only=False,
+                                margin_mode=order.margin_mode,
+                                time_in_force=TimeInForce.IOC,
+                                strategy_id=strategy.strategy_id,
+                                idempotency_key=f"direct_ioc_{strategy.strategy_id}_{uuid.uuid4().hex[:8]}",
+                                stop_loss_price=cfg.stop_loss_price,
+                                take_profit_price=cfg.target1_price,
+                            )
+                            fb_order = await self._trading.open_position(fb_req)
+                            if fb_order.status is OrderStatus.FILLED or fb_order.filled_volume > 0:
+                                await self._ensure_entry_protection(strategy, cfg, fb_order)
+                                await self._repository.update_status(
+                                    strategy.strategy_id, StrategyStatus.RUNNING
+                                )
+                                await self._sync_signal_status(cfg.signal_id, "filled")
+                                handled += 1
+                                continue
+                    await self._repository.update_status(
+                        strategy.strategy_id, StrategyStatus.EXPIRED
+                    )
+                    await self._repository.append_execution(
+                        strategy.strategy_id,
+                        StrategyEventType.STOPPED,
+                        status="expired",
+                        message="post_only_timeout",
+                        payload={
+                            "local_order_id": order_id,
+                            "exit_cause": "post_only_timeout",
+                            "exit_kind": "post_only_timeout",
+                            "on_timeout": on_timeout,
+                            "post_only_timeout_ms": po_timeout_ms,
+                            "waited_ms": max(0, ts - ref_ts),
+                        },
+                    )
+                    await self._sync_signal_status(cfg.signal_id, "expired")
+                    handled += 1
+                    continue
+
             expired = cfg.expire_at_ms is not None and ts >= cfg.expire_at_ms
             stop_hit = cfg.stop_loss_price is not None and (
                 price <= cfg.stop_loss_price if is_long else price >= cfg.stop_loss_price
@@ -403,6 +476,25 @@ class DirectPendingEntryMixin:
             handled += 1
         return handled
 
+    async def _load_execution_policy(self, strategy_id: str, local_order_id: str) -> dict[str, Any]:
+        """从策略 ``order_placed`` 执行记录读取下单时的 ``execution_policy``。"""
+        try:
+            executions = await self._repository.list_executions(strategy_id)
+        except Exception:
+            return {}
+        for item in executions:
+            if item.get("event_type") != StrategyEventType.ORDER_PLACED.value:
+                continue
+            payload = item.get("payload")
+            if not isinstance(payload, dict):
+                continue
+            if payload.get("local_order_id") != local_order_id:
+                continue
+            policy = payload.get("execution_policy")
+            if isinstance(policy, dict):
+                return dict(policy)
+        return {}
+
     async def _ensure_entry_protection(
         self,
         strategy: StrategyDefinition,
@@ -440,6 +532,11 @@ class DirectPendingEntryMixin:
             note="direct limit fill protection",
         )
         await self._risk.confirm_protection(protection.protection_id, note="限价成交自动挂载保护")
+        await self._attach_native_stop_safe(
+            protection,
+            order.filled_volume or order.volume,
+            margin_mode=order.margin_mode,
+        )
 
 
 __all__ = ["DirectPendingEntryMixin"]

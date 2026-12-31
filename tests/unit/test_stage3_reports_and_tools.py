@@ -36,7 +36,6 @@ from astra_trade.backend.modules.agent.models.entity import (  # noqa: F401
 from astra_trade.backend.modules.agent.prompts.loader import load_builtin_sections
 from astra_trade.backend.modules.agent.repository import GateRepository, ReportRepository
 from astra_trade.backend.modules.agent.tools.catalog import ExposedToolSpec, build_exposed_tools
-from astra_trade.backend.modules.agent.tools.common.definition import ToolError
 from astra_trade.backend.modules.agent.tools.common.registry import ToolRegistry
 from astra_trade.backend.modules.system.models.entity import ConfigChangeLog  # noqa: F401
 from astra_trade.backend.modules.system.repository import ConfigChangeLogRepository
@@ -427,21 +426,25 @@ async def test_standardized_tools_registry_validation_scope_timeout_truncate() -
     # write_gate 自动剥离 report 作用域
     assert "report" not in registry.get("write_gate").enabled_for
 
-    # 参数越界被 Pydantic 校验拦截
-    with pytest.raises(ToolError, match="invalid arguments"):
-        await registry.call("read_items", {"limit": 999}, scope="chat")
+    # 参数越界被 Pydantic 校验拦截（统一返回 ToolResult）
+    bad_args = await registry.call("read_items", {"limit": 999}, scope="chat")
+    assert bad_args.ok is False
+    assert "invalid arguments" in bad_args.error_message
 
     # report 作用域硬拦截 L2
-    with pytest.raises(ToolError, match=r"not enabled for scope|exceeds limit"):
-        await registry.call("write_gate", {"limit": 5}, scope="report")
+    blocked = await registry.call("write_gate", {"limit": 5}, scope="report")
+    assert blocked.ok is False
+    assert (
+        "not enabled for scope" in blocked.error_message or "exceeds limit" in blocked.error_message
+    )
 
     # 超时返回失败 ToolResult
-    slow_res = await registry.call_envelope("slow_tool", {"limit": 1}, scope="chat")
+    slow_res = await registry.call("slow_tool", {"limit": 1}, scope="chat")
     assert slow_res.ok is False
     assert "timed out" in slow_res.error_message
 
     # 超长输出自动截断
-    ok_res = await registry.call_envelope("read_items", {"limit": 5}, scope="report")
+    ok_res = await registry.call("read_items", {"limit": 5}, scope="report")
     assert ok_res.ok is True
     assert ok_res.truncated is True
-    assert ok_res.data is not None and "truncated_preview" in ok_res.data
+    assert ok_res.data is not None and "preview" in ok_res.data

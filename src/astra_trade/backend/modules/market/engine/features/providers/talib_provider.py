@@ -23,7 +23,10 @@ RANGE_LOOKBACK_BY_TF: dict[str, int] = {
     "1d": 60,
     "4h": 90,
     "1h": 120,
+    "30m": 96,
     "15m": 96,
+    "5m": 120,
+    "1m": 120,
 }
 
 _EPS = 1e-12
@@ -380,6 +383,21 @@ class TaLibFeatureProvider:
             series = _compute_frame_series(frame)
             for name, arr in series.items():
                 out[f"{tf}.{self.namespace}.{name}"] = align_series_to_base(frame, arr, base)
+            c_arr = series["close"]
+            e20 = series["ema20"]
+            e50 = series["ema50"]
+            trend_arr = np.full(len(frame), np.nan, dtype=np.float64)
+            has_e20 = np.isfinite(c_arr) & np.isfinite(e20)
+            has_both = has_e20 & np.isfinite(e50)
+            trend_arr[has_e20] = np.where(c_arr[has_e20] > e20[has_e20], 1.0, -1.0)
+            if np.any(has_both):
+                bull = has_both & (e20 > e50) & (c_arr > e20)
+                bear = has_both & (e20 < e50) & (c_arr < e20)
+                mixed = has_both & (~bull) & (~bear)
+                trend_arr[bull] = 1.0
+                trend_arr[bear] = -1.0
+                trend_arr[mixed] = 0.0
+            out[f"{tf}.{self.namespace}.trend"] = align_series_to_base(frame, trend_arr, base)
         return out
 
 

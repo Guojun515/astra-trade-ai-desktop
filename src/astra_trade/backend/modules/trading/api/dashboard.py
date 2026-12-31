@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
+import structlog
 from fastapi import APIRouter, Depends, Query, Request
 
 from astra_trade.backend.infra.http import AppError, ServiceUnavailableError, require_auth
@@ -17,6 +18,7 @@ from astra_trade.backend.modules.trading.api.dependencies import (
 from astra_trade.backend.modules.trading.models.dto import DashboardResponse
 
 router = APIRouter(tags=["trading"], dependencies=[Depends(require_auth)])
+logger = structlog.get_logger(__name__)
 
 
 @router.get("/api/dashboard", response_model=DashboardResponse)
@@ -60,8 +62,9 @@ async def dashboard(
             return key, agent.status()
         except AppError as exc:
             return key, {"error": exc.message}
-        except Exception as exc:
-            return key, {"error": str(exc)}
+        except Exception:
+            logger.exception("dashboard.fetch_failed", section=key)
+            return key, {"error": "数据加载失败，请稍后重试"}
 
     keys = ("account", "pnl", "positions", "strategies", "events", "risk", "worker", "agent")
     payload = dict(await asyncio.gather(*(fetch(key) for key in keys)))

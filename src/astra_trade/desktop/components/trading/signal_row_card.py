@@ -40,10 +40,9 @@ SETUP_LABELS: dict[str, str] = {
 }
 
 STATUS_LABELS: dict[str, tuple[str, str]] = {
-    "shadow_logged": ("影子记录", "info"),
-    "candidate": ("待复核", "info"),
+    "candidate": ("待执行", "info"),
     "gate_rejected": ("闸门拦截", "warning"),
-    "vetoed": ("LLM 否决", "warning"),
+    "vetoed": ("历史否决", "warning"),
     "approved": ("已批准", "success"),
     "pending_entry": ("限价挂单中", "info"),
     "filled": ("已成交", "success"),

@@ -10,10 +10,9 @@ from __future__ import annotations
 from decimal import Decimal
 
 from sqlalchemy import delete, select
-from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from astra_trade.backend.infra.db import BaseRepository
+from astra_trade.backend.infra.db import BaseRepository, upsert_rows
 from astra_trade.backend.modules.market.models.entity import MarketKline
 from astra_trade.common.utils.time import utc_now_ms
 
@@ -33,49 +32,35 @@ class MarketKlineRepository(BaseRepository[MarketKline]):
         if not bars:
             return
         now = utc_now_ms()
+        rows: list[dict[str, object]] = [
+            {
+                "exchange": str(bar["exchange"]),
+                "symbol": str(bar["symbol"]),
+                "timeframe": str(bar["timeframe"]),
+                "open_time_ms": int(str(bar["open_time_ms"])),
+                "open": Decimal(str(bar["open"])),
+                "high": Decimal(str(bar["high"])),
+                "low": Decimal(str(bar["low"])),
+                "close": Decimal(str(bar["close"])),
+                "volume": Decimal(str(bar["volume"])),
+                "closed": bool(bar.get("closed", False)),
+                "updated_at_ms": now,
+                "source": str(bar.get("source", "ws")),
+            }
+            for bar in bars
+        ]
 
         async def _op(session: AsyncSession) -> None:
-            # 按 50 条分批执行多行 ON CONFLICT UPSERT，兼顾 SQLite 绑定变量上限与低写锁争抢。
-            chunk_size = 50
-            for start in range(0, len(bars), chunk_size):
-                chunk = bars[start : start + chunk_size]
-                rows = [
-                    {
-                        "exchange": str(bar["exchange"]),
-                        "symbol": str(bar["symbol"]),
-                        "timeframe": str(bar["timeframe"]),
-                        "open_time_ms": int(bar["open_time_ms"]),  # type: ignore[call-overload]
-                        "open": Decimal(str(bar["open"])),
-                        "high": Decimal(str(bar["high"])),
-                        "low": Decimal(str(bar["low"])),
-                        "close": Decimal(str(bar["close"])),
-                        "volume": Decimal(str(bar["volume"])),
-                        "closed": bool(bar.get("closed", False)),
-                        "updated_at_ms": now,
-                        "source": str(bar.get("source", "ws")),
-                    }
-                    for bar in chunk
-                ]
-                statement = sqlite_insert(MarketKline).values(rows)
-                statement = statement.on_conflict_do_update(
-                    index_elements=[
-                        MarketKline.exchange,
-                        MarketKline.symbol,
-                        MarketKline.timeframe,
-                        MarketKline.open_time_ms,
-                    ],
-                    set_={
-                        "open": statement.excluded.open,
-                        "high": statement.excluded.high,
-                        "low": statement.excluded.low,
-                        "close": statement.excluded.close,
-                        "volume": statement.excluded.volume,
-                        "closed": statement.excluded.closed,
-                        "updated_at_ms": now,
-                        "source": statement.excluded.source,
-                    },
-                )
-                await session.execute(statement)
+            # 按 50 条分批执行方言无关批量 UPSERT，兼顾绑定变量上限与低写锁争抢。
+            await upsert_rows(
+                session,
+                MarketKline,
+                rows,
+                index_elements=("exchange", "symbol", "timeframe", "open_time_ms"),
+                update_fields=("open", "high", "low", "close", "volume", "closed", "source"),
+                static_updates={"updated_at_ms": now},
+                chunk_size=50,
+            )
 
         await self._write(_op)
 
@@ -129,6 +114,101 @@ class MarketKlineRepository(BaseRepository[MarketKline]):
                 .limit(1)
             )
             return int(row) if row is not None else None
+
+        return await self._read(_op)
+
+    async def list_closed_series_cutoffs(
+        self,
+        before_ms: int,
+        *,
+        min_keep_per_series: int = 0,
+    ) -> list[tuple[str, str, str, int]]:
+        """计算每个 ``(exchange, symbol, timeframe)`` 序列可归档/裁剪的截止时间（不含）。"""
+        if before_ms <= 0:
+            return []
+
+        async def _op(session: AsyncSession) -> list[tuple[str, str, str, int]]:
+            series_rows = (
+                await session.execute(
+                    select(
+                        MarketKline.exchange,
+                        MarketKline.symbol,
+                        MarketKline.timeframe,
+                    )
+                    .where(MarketKline.closed.is_(True))
+                    .distinct()
+                )
+            ).all()
+            if min_keep_per_series <= 0:
+                return [(str(ex), str(sym), str(tf), before_ms) for ex, sym, tf in series_rows]
+            keep_n = int(min_keep_per_series)
+            cutoffs: list[tuple[str, str, str, int]] = []
+            for ex, sym, tf in series_rows:
+                boundary = await session.scalar(
+                    select(MarketKline.open_time_ms)
+                    .where(
+                        MarketKline.exchange == ex,
+                        MarketKline.symbol == sym,
+                        MarketKline.timeframe == tf,
+                        MarketKline.closed.is_(True),
+                    )
+                    .order_by(MarketKline.open_time_ms.desc())
+                    .offset(keep_n - 1)
+                    .limit(1)
+                )
+                if boundary is None:
+                    continue
+                cutoffs.append((str(ex), str(sym), str(tf), min(before_ms, int(boundary))))
+            return cutoffs
+
+        return await self._read(_op)
+
+    async def list_closed_series_batch(
+        self,
+        exchange: str,
+        symbol: str,
+        timeframe: str,
+        *,
+        before_ms: int,
+        after_open_time_ms: int = -1,
+        limit: int = 50_000,
+    ) -> list[dict[str, object]]:
+        """按游标 ``open_time_ms > after_open_time_ms`` 分批读取某序列待归档已收盘 K 线。"""
+        if before_ms <= 0 or limit <= 0:
+            return []
+
+        async def _op(session: AsyncSession) -> list[dict[str, object]]:
+            rows = (
+                await session.scalars(
+                    select(MarketKline)
+                    .where(
+                        MarketKline.exchange == exchange,
+                        MarketKline.symbol == symbol,
+                        MarketKline.timeframe == timeframe,
+                        MarketKline.closed.is_(True),
+                        MarketKline.open_time_ms < before_ms,
+                        MarketKline.open_time_ms > after_open_time_ms,
+                    )
+                    .order_by(MarketKline.open_time_ms.asc())
+                    .limit(limit)
+                )
+            ).all()
+            return [
+                {
+                    "exchange": str(r.exchange),
+                    "symbol": str(r.symbol),
+                    "timeframe": str(r.timeframe),
+                    "open_time_ms": int(r.open_time_ms),
+                    "open": str(r.open),
+                    "high": str(r.high),
+                    "low": str(r.low),
+                    "close": str(r.close),
+                    "volume": str(r.volume),
+                    "closed": bool(r.closed),
+                    "source": str(r.source),
+                }
+                for r in rows
+            ]
 
         return await self._read(_op)
 

@@ -2,7 +2,7 @@
 
 设计原则：
 - 元数据、分级与参数校验边界来自 ``market.service`` 中的 ``GATE_RULE_SPECS``；
-- 全局公共参数（``fee_rate`` / ``risk_per_trade_pct``）仅只读回显，任何写入均硬拒绝；
+- 全局公共参数（``fee_rate``）仅只读回显，任何写入均硬拒绝；
 - 每次修改自动留痕到 ``config_change_log``，并刷新 ``SetupScanner`` 缓存。
 """
 
@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import contextlib
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, cast
+
+import structlog
 
 from astra_trade.backend.modules.agent.auto.service.agent_api_service import _current_scope
 from astra_trade.backend.modules.agent.models.dto import (
@@ -29,9 +31,10 @@ from astra_trade.backend.modules.market.service import (
 )
 from astra_trade.backend.modules.system.service import record_config_change
 
+logger = structlog.get_logger(__name__)
+
 _SHARED_GLOBAL_LABELS: dict[str, str] = {
     "fee_rate": "单边综合费率",
-    "risk_per_trade_pct": "单笔风险占比",
 }
 
 
@@ -47,7 +50,7 @@ def _gate_repo(runtime: Any) -> GateRepository:
     """获取或构建绑定运行时会话工厂的 ``GateRepository``。"""
     repo = getattr(runtime, "gate_repository", None)
     if repo is not None:
-        return repo  # type: ignore[no-any-return]
+        return cast(GateRepository, repo)
     session_factory = getattr(runtime.signal_repository, "_session_factory", None)
     if session_factory is None:
         raise RuntimeError("当前运行时未提供 gate_repository 或数据库会话工厂")
@@ -79,14 +82,8 @@ async def _shared_global_values(
         setup_cfg = await runtime.signal_repository.get_setup_config(
             exchange_id=exchange_id, account_id=account_id
         )
-        if isinstance(setup_cfg, Mapping):
-            if setup_cfg.get("fee_rate") is not None:
-                values["fee_rate"] = float(setup_cfg["fee_rate"])
-            ov = setup_cfg.get("gate_overrides")
-            if isinstance(ov, Mapping) and ov.get("risk_per_trade_pct") is not None:
-                values["risk_per_trade_pct"] = float(ov["risk_per_trade_pct"])
-            else:
-                values["risk_per_trade_pct"] = 0.01
+        if isinstance(setup_cfg, Mapping) and setup_cfg.get("fee_rate") is not None:
+            values["fee_rate"] = str(setup_cfg["fee_rate"])
     return values
 
 
@@ -219,7 +216,7 @@ async def update_gate(
         priority_order=priority_order,
         params=merged_params,
     )
-    with contextlib.suppress(Exception):
+    try:
         await record_config_change(
             config_key=f"gate.{ex_id}.{acc_id}.{spec.code}",
             old_value=old_row,
@@ -227,6 +224,8 @@ async def update_gate(
             changed_by=changed_by,
             reason=reason,
         )
+    except Exception as exc:
+        logger.warning("gate.config_change_log_failed", gate_code=spec.code, error=str(exc))
     _reset_scanner_cache(runtime)
     shared_values = await _shared_global_values(runtime, ex_id, acc_id)
     return _build_item(spec.code, new_row, shared_values)
@@ -289,6 +288,7 @@ __all__ = [
     "GateNotFoundError",
     "GateValidationError",
     "list_gates",
+    "register_gate_rollback_handler",
     "reset_gate",
     "update_gate",
 ]

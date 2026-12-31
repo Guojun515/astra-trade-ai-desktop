@@ -13,9 +13,11 @@ import structlog
 
 from astra_trade.backend.modules.exchange.adapters.htx.client import HtxRestClient
 from astra_trade.backend.modules.exchange.adapters.htx.common import (
+    HtxAccountBalance,
     HtxApiError,
     HtxCancelResult,
     HtxConfigError,
+    HtxFill,
     HtxOrder,
     HtxPosition,
     HtxProtocolError,
@@ -209,23 +211,38 @@ class HtxPerpAdapter:
         volume: Decimal,
         stop_price: Decimal,
         client_order_id: str,
-        margin_mode: str = "cross",
+        margin_mode: str | None = None,
+        trigger_price_type: str = "mark",
     ) -> ExchangeOrder:
-        """在交易所端挂 ``reduce_only`` 原生条件止损保护单（常规停机重启不撤销）。"""
+        """在交易所端挂 ``reduce_only`` 原生条件止损保护单（常规停机重启不撤销）。
+
+        Note:
+            绝不能发送 ``order_type="limit", price=stop_price``——多单止损卖出价低于现价、
+            空单止损买入价高于现价，普通限价单会立即跨盘口以市价成交！
+            此处使用 ``order_type="market"``（不传 ``price``）配合 ``sl_trigger_price``、
+            ``sl_type="market"`` 与 ``sl_trigger_price_type``（默认 ``mark`` 标记价防插针），
+            并透传账户实际 ``margin_mode``。
+            另据 ``docs/HTX接口说明.md`` §4.3，``HtxRestClient`` 当前仅对接 ``/v5/trade/order``，
+            尚未实现独立条件触发单端点；若 HTX 服务端拒绝不带开仓腿的 ``sl_trigger_price``
+            组合（例如返回 ``1069 Invalid price``），会抛出 ``AdapterRejectedError``，
+            由上层 ``StopLossMonitor`` 记录告警并继续以本地止损监控兜底。
+        """
         close_side = OrderSide.SELL if position_side is PositionSide.LONG else OrderSide.BUY
+        effective_margin_mode = margin_mode or self._client.config.margin_mode
         try:
             result = await self._client.place_order(
                 contract_code=symbol,
                 side=close_side.value,
-                order_type="limit",
+                order_type="market",
                 volume=volume,
-                margin_mode=margin_mode,
+                margin_mode=effective_margin_mode,
                 position_side=position_side.value,
-                price=stop_price,
+                price=None,
                 client_order_id=client_order_id,
                 reduce_only=True,
                 sl_trigger_price=stop_price,
                 sl_type="market",
+                sl_trigger_price_type=trigger_price_type,
             )
         except (HtxValidationError, HtxTradingDisabledError, HtxConfigError) as exc:
             raise AdapterRejectedError(str(exc)) from exc
@@ -241,12 +258,18 @@ class HtxPerpAdapter:
             volume=volume,
             filled_volume=Decimal("0"),
             avg_price=Decimal("0"),
-            price=stop_price,
-            raw={"client_order_id": result.client_order_id, "native_stop": True},
+            price=None,
+            raw={
+                "client_order_id": result.client_order_id,
+                "native_stop": True,
+                "stop_price": str(stop_price),
+                "sl_trigger_price_type": trigger_price_type,
+                "margin_mode": effective_margin_mode,
+            },
             symbol=symbol,
             side=close_side,
             position_side=position_side,
-            order_type=OrderType.LIMIT,
+            order_type=OrderType.MARKET,
             client_order_id=client_order_id,
             reduce_only=True,
         )
@@ -450,6 +473,39 @@ class HtxPerpAdapter:
             position_side=position_side,
         )
 
+    def _to_account(self, balance: HtxAccountBalance) -> AccountSnapshot:
+        """把 HTX 账户余额模型转换为统一账户快照。"""
+        return AccountSnapshot(
+            currency="USDT",
+            equity=balance.equity,
+            available=balance.free_margin(),
+            margin=balance.initial_margin,
+            unrealized_pnl=balance.profit_unreal,
+            updated_at_ms=balance.updated_time_ms,
+            exchange_id=self.exchange_id,
+            account_id=self.account_id,
+        )
+
+    def _to_fill(
+        self, item: HtxFill, *, fallback_symbol: str = "", fallback_order_id: str = ""
+    ) -> FillSnapshot:
+        """把 HTX 成交记录转换为统一成交快照。"""
+        return FillSnapshot(
+            exchange_trade_id=item.trade_id,
+            exchange_order_id=item.order_id or fallback_order_id,
+            symbol=item.contract_code or fallback_symbol,
+            side=_side(item.side),
+            position_side=_position_side(item.position_side),
+            price=item.trade_price,
+            volume=item.trade_volume,
+            fee=item.trade_fee,
+            fee_currency=item.fee_currency,
+            realized_pnl=item.profit,
+            created_at_ms=item.created_time_ms,
+            exchange_id=self.exchange_id,
+            account_id=self.account_id,
+        )
+
     @staticmethod
     def _to_exchange_order(order: HtxOrder) -> ExchangeOrder:
         """把 HTX 订单快照转换为统一交易所订单。
@@ -474,6 +530,7 @@ class HtxPerpAdapter:
             order_type=_order_type(order.order_type),
             client_order_id=order.client_order_id,
             reduce_only=order.reduce_only,
+            updated_at_ms=order.updated_time_ms or order.created_time_ms,
         )
 
     def _to_position(self, position: HtxPosition) -> PositionSnapshot:

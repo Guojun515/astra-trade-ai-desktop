@@ -290,13 +290,6 @@ class DecisionExecutorMixin:
                         None,
                         "monitoring_rejected",
                     )
-                target_symbol = decision.symbol or str(target.get("symbol") or "").strip().upper()
-                probe_decision = (
-                    decision
-                    if decision.symbol or not target_symbol
-                    else decision.model_copy(update={"symbol": target_symbol})
-                )
-                closed_side = await self._open_position_side(target_symbol)
                 early = decision.action is AgentAction.EARLY_EXIT
                 await self._backend.close_position(
                     {
@@ -306,24 +299,6 @@ class DecisionExecutorMixin:
                         **({"early": True} if early else {}),
                     }
                 )
-                allowed_open = {str(item).strip().upper() for item in symbols}
-                if str(target_symbol).strip().upper() in allowed_open:
-                    try:
-                        await self._maybe_reverse_probe(
-                            probe_decision,
-                            closed_side=closed_side,
-                            trade_mode=trade_mode,
-                            execution_id=execution_id,
-                        )
-                    except Exception as exc:
-                        # 反向研判是平仓后的附加动作：审计或后端的任何意外都只记录，
-                        # 不得把已经完成的平仓改写成失败。
-                        logger.exception(
-                            "agent.reverse_probe_unexpected",
-                            symbol=target_symbol,
-                            execution_id=execution_id,
-                            error=str(exc),
-                        )
                 return True, "", None, "monitoring"
         except Exception as exc:
             logger.exception("agent.execute_failed", action=decision.action.value)
@@ -337,24 +312,6 @@ class DecisionExecutorMixin:
             )
             return False, message, None, stage
         return False, f"未知动作: {decision.action}", None, "decision_failed"
-
-    async def _open_position_side(self, symbol: str) -> str:
-        """读取该交易对当前持仓方向；无持仓或读取失败时返回空串。"""
-        try:
-            positions = await self._backend.get_position(symbol)
-        except Exception as exc:
-            logger.warning("agent.reverse_position_read_failed", symbol=symbol, error=str(exc))
-            return ""
-        wanted = str(symbol or "").strip().upper()
-        for item in positions or []:
-            if not isinstance(item, Mapping):
-                continue
-            if str(item.get("symbol") or "").strip().upper() != wanted:
-                continue
-            volume = _decimal_or_none(item.get("volume")) or Decimal("0")
-            if volume > 0:
-                return str(item.get("position_side") or "").strip().lower()
-        return ""
 
     async def _limit_direct_amount(
         self, params: dict[str, object], decision: AgentDecision
@@ -614,7 +571,36 @@ class DecisionExecutorMixin:
             except Exception:
                 setup_cfg = {}
 
-        # 二次闸门 G10_PRICE_DRIFT：读取主结构周期 ATR 防止复核期间拉飞追单或已跌穿止损。
+        # 从 gate_config 读取 G10/G12 参数（零硬编码），fee_rate 来自账户顶层 setup_config。
+        max_drift_atr = Decimal("0.25")
+        fee_rate = Decimal(str(setup_cfg.get("fee_rate") or "0.0004"))
+        g12_risk_pct: Decimal | None = Decimal("0.01")
+        g12_cap_mult = Decimal("1.5")
+        session_factory = getattr(signal_repo, "_session_factory", None)
+        if session_factory is not None:
+            try:
+                from astra_trade.backend.modules.agent.repository import GateRepository
+
+                gate_rows = await GateRepository(session_factory).list_for_account(
+                    exchange_id=int(scope.get("exchange_id") or 0),
+                    account_id=int(scope.get("account_id") or 0),
+                )
+                for grow in gate_rows:
+                    gcode = str(grow.get("gate_code") or "")
+                    raw_gp = grow.get("params")
+                    gparams = raw_gp if isinstance(raw_gp, Mapping) else {}
+                    if gcode == "G10_PRICE_DRIFT" and gparams.get("max_drift_atr") is not None:
+                        max_drift_atr = Decimal(str(gparams["max_drift_atr"]))
+                    elif gcode == "G12_MIN_LOT_RISK":
+                        if gparams.get("min_lot_risk_cap_multiple") is not None:
+                            g12_cap_mult = Decimal(str(gparams["min_lot_risk_cap_multiple"]))
+                        if gparams.get("risk_per_trade_pct") is not None:
+                            parsed = _decimal_or_none(gparams["risk_per_trade_pct"])
+                            g12_risk_pct = parsed if (parsed is not None and parsed > 0) else None
+            except Exception as exc:
+                logger.warning("decision.gate_config_load_failed", error=str(exc))
+
+        # 二次闸门 G10_PRICE_DRIFT：读取主结构周期 ATR 防止期间拉飞追单或已跌穿止损。
         feats = signal.get("features") if isinstance(signal.get("features"), Mapping) else {}
         preferred_s_tf = str(setup_cfg.get("structure_timeframe") or "").strip().lower()
         tf_candidates = (preferred_s_tf, "1h", "4h", "1d") if preferred_s_tf else ("1h", "4h", "1d")
@@ -625,9 +611,9 @@ class DecisionExecutorMixin:
                 s_atr_val = _decimal_or_none(bucket.get("atr14"))
                 break
         drift_buf = (
-            (s_atr_val * Decimal("0.25"))
+            (s_atr_val * max_drift_atr)
             if s_atr_val and s_atr_val > 0
-            else abs(entry - stop) * Decimal("0.25")
+            else abs(entry - stop) * max_drift_atr
         )
         drift_ceiling = (entry_high + drift_buf) if is_long else (entry_low - drift_buf)
         try:
@@ -695,19 +681,7 @@ class DecisionExecutorMixin:
         cand_reasons = [str(r) for r in (signal.get("reasons") or [])]
         if any("强制半仓" in r for r in cand_reasons):
             size_factor = min(size_factor, Decimal("0.5"))
-        # 若 setup_config.gate_overrides 或 risk_cfg 指定了 risk_per_trade_pct，启用以损定仓；
-        # 未指定时默认 0.01（1% 净值），设 <=0 可显式切回名义上限口径。
-        raw_gate_ov = setup_cfg.get("gate_overrides")
-        gate_ov: Mapping[str, Any] = raw_gate_ov if isinstance(raw_gate_ov, Mapping) else {}
-        raw_risk_pct = risk_cfg.get("risk_per_trade_pct")
-        if raw_risk_pct is None and "risk_per_trade_pct" in gate_ov:
-            raw_risk_pct = gate_ov.get("risk_per_trade_pct")
-        parsed_risk_pct = _decimal_or_none(raw_risk_pct)
-        effective_risk_pct: Decimal | None = (
-            None
-            if (raw_risk_pct is not None and (parsed_risk_pct is None or parsed_risk_pct <= 0))
-            else (parsed_risk_pct if parsed_risk_pct is not None else Decimal("0.01"))
-        )
+        # 以损定仓（含 G12_MIN_LOT_RISK，参数严格来自 gate_config）。
         sizing = compute_risk_position_size(
             equity=equity,
             available=available,
@@ -718,7 +692,9 @@ class DecisionExecutorMixin:
             leverage=lev,
             max_position_amount=max_pos,
             remaining_total_notional=remaining_total,
-            risk_per_trade_pct=effective_risk_pct,
+            risk_per_trade_pct=g12_risk_pct,
+            fee_rate=fee_rate,
+            min_lot_risk_cap_multiple=g12_cap_mult,
             size_factor=size_factor,
         )
         if not sizing.approved:

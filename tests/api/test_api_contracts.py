@@ -151,5 +151,27 @@ async def test_openapi_schema_exposes_standardized_dtos(monkeypatch: pytest.Monk
         assert "StrategyWriteRequest" in schemas
         assert "/api/orders" in schema["paths"]
         assert "/api/health" in schema["paths"]
+        assert "/api/tools" in schema["paths"]
+        assert "/api/agent/tools" not in schema["paths"]
+        assert "/api/reports/runs/{run_id}/export" in schema["paths"]
     finally:
         get_settings.cache_clear()
+
+
+@pytest.mark.asyncio
+async def test_not_found_envelope_404_and_page_result_schema() -> None:
+    """验证 404 统一错误信封与通用分页模型 PageResult 契约。"""
+    from astra_trade.backend.infra.http import PageParams, PageResult
+
+    app = _build_app()
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        resp = await client.get("/api/nonexistent-endpoint-023", headers=HEADERS)
+    assert resp.status_code == 404
+    body = resp.json()
+    assert body["code"] == "NOT_FOUND"
+    assert body["request_id"].startswith("req_")
+
+    params = PageParams(limit=20, offset=40)
+    page = PageResult[str](items=["a", "b"], total=42, limit=params.limit, offset=params.offset)
+    assert page.model_dump() == {"items": ["a", "b"], "total": 42, "limit": 20, "offset": 40}

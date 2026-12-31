@@ -17,7 +17,6 @@ from astra_trade.backend.modules.agent.api.dependencies import get_optional_agen
 from astra_trade.backend.modules.agent.auto import service as _service
 from astra_trade.backend.modules.agent.chat.common.skills import SkillIndexError
 from astra_trade.backend.modules.agent.models.dto import (
-    McpRegistryItemDTO,
     McpRegistryPageResponse,
     ToolCatalogResponse,
     ToolGrantDTO,
@@ -31,22 +30,11 @@ from astra_trade.backend.modules.agent.tools.service import ExternalToolSourceSe
 router = APIRouter(tags=["tools"], dependencies=[Depends(require_auth)])
 
 
-@router.get("/api/agent/tools", response_model=ToolCatalogResponse)
-async def list_agent_tools(
-    agent_runtime: Any = Depends(get_optional_agent_runtime),
-) -> ToolCatalogResponse:
-    """返回 Agent 内置工具目录。"""
-    return ToolCatalogResponse(
-        services={"agent": "online"},
-        tools=_service.tool_descriptors(agent_runtime),
-    )
-
-
 @router.get("/api/tools", response_model=ToolCatalogResponse)
 async def list_tools(
     agent_runtime: Any = Depends(get_optional_agent_runtime),
 ) -> ToolCatalogResponse:
-    """工具目录统一入口（与 ``/api/agent/tools`` 同源）。"""
+    """工具目录统一入口。"""
     return ToolCatalogResponse(
         services={"agent": "online"},
         tools=_service.tool_descriptors(agent_runtime),
@@ -81,22 +69,18 @@ async def save_tool_source(
 
 @router.get(
     "/api/tool-sources/registry",
-    response_model=list[McpRegistryItemDTO] | McpRegistryPageResponse,
+    response_model=McpRegistryPageResponse,
 )
 async def browse_mcp_registry_route(
     search: str = Query(default=""),
     cursor: str = Query(default=""),
     limit: int = Query(default=20, ge=1, le=100),
-    include_meta: bool = Query(default=False),
-) -> list[McpRegistryItemDTO] | McpRegistryPageResponse:
-    """只读浏览官方 MCP Registry ``v0.1/servers``（支持游标分页）。"""
+) -> McpRegistryPageResponse:
+    """只读浏览官方 MCP Registry ``v0.1/servers``（统一游标分页响应模型）。"""
     svc = ExternalToolSourceService()
     try:
-        if include_meta or cursor:
-            page = await svc.browse_registry_page(search=search, cursor=cursor, limit=limit)
-            return McpRegistryPageResponse.model_validate(page)
-        rows = await svc.browse_registry(search=search, limit=limit)
-        return [McpRegistryItemDTO.model_validate(row) for row in rows]
+        page = await svc.browse_registry_page(search=search, cursor=cursor, limit=limit)
+        return McpRegistryPageResponse.model_validate(page)
     except SkillIndexError as exc:
         raise BadRequestError(str(exc)) from exc
 

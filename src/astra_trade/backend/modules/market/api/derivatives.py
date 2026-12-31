@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, Query
 
 from astra_trade.backend.infra.http import require_auth
 from astra_trade.backend.modules.market import service as _market_service
-from astra_trade.backend.modules.market.api.utils import get_worker_runtime
+from astra_trade.backend.modules.market.api.dependencies import get_worker_runtime
 from astra_trade.backend.modules.market.models.dto import MarketDerivativesResponse
 
 router = APIRouter(prefix="/api/market", tags=["market"], dependencies=[Depends(require_auth)])

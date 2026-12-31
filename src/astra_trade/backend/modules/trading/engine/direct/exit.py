@@ -33,6 +33,7 @@ class DirectExitMixin:
         _trading: TradingEngine
         _risk: RiskManager
         _market: MarketData
+        _stop_monitor: Any | None
 
         async def _latest_protection_safe(self, strategy_id: str) -> StopProtection | None: ...
         def _exit_excursion_fields(
@@ -84,6 +85,7 @@ class DirectExitMixin:
         exit_cause = classify_exit_cause(reason, protection=protection)
         if position is None or position.volume <= 0:
             if protection is not None:
+                await self._cancel_native_stop_safe(protection)
                 await self._risk.mark_protection(
                     protection.protection_id,
                     ProtectionStatus.CLOSED,
@@ -119,6 +121,8 @@ class DirectExitMixin:
             await self._close_linked_signals(strategy.strategy_id, "closed")
             return None
 
+        if protection is not None:
+            await self._cancel_native_stop_safe(protection)
         order = await self._trading.close_position(
             symbol=strategy.symbol,
             position_side=position.position_side,
@@ -175,6 +179,17 @@ class DirectExitMixin:
             await self._sync_signal_status(strategy.direct.signal_id, "closed")
         await self._close_linked_signals(strategy.strategy_id, "closed")
         return order
+
+    async def _cancel_native_stop_safe(self, protection: StopProtection) -> None:
+        """尽力撤销交易所端原生保护单（不阻塞平仓流程）。"""
+        monitor = getattr(self, "_stop_monitor", None)
+        canceler = getattr(monitor, "cancel_native_stop", None) if monitor is not None else None
+        if not callable(canceler):
+            return
+        try:
+            await canceler(protection.protection_id, protection.symbol)
+        except Exception:
+            return
 
     async def early_stop(
         self, strategy: StrategyDefinition, *, reason: str

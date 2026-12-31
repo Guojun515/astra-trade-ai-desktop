@@ -4,14 +4,14 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, Query
 
 from astra_trade.backend.infra.http import (
     BadRequestError,
     NotFoundError,
-    ServiceUnavailableError,
     require_auth,
 )
+from astra_trade.backend.modules.agent.api.dependencies import get_agent_runtime
 from astra_trade.backend.modules.agent.auto import service as _service
 from astra_trade.backend.modules.agent.models.dto import (
     GateItemDTO,
@@ -20,14 +20,6 @@ from astra_trade.backend.modules.agent.models.dto import (
 )
 
 router = APIRouter(prefix="/api/agent/gates", tags=["gates"], dependencies=[Depends(require_auth)])
-
-
-def get_agent_runtime(request: Request) -> Any:
-    """从 ``app.state`` 读取 Agent 运行时；未注入时抛出 503。"""
-    runtime = getattr(request.app.state, "agent_runtime", None)
-    if runtime is None:
-        raise ServiceUnavailableError("后台服务暂不可用: 未注入 Agent 运行时")
-    return runtime
 
 
 @router.get("", response_model=GateListResponse)

@@ -8,7 +8,10 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
-from astra_trade.backend.modules.agent.chat.common import L4_BLOCKED_SETTING_KEYS
+from astra_trade.backend.modules.agent.chat.common import (
+    ASK_ONLY_SETTING_KEYS,
+    is_setting_change_blocked,
+)
 from astra_trade.backend.modules.agent.chat.service.action_service import (
     ActionStateError,
     ChatActionManager,
@@ -52,8 +55,10 @@ class ChatActionsMixin:
     ) -> dict[str, Any]:
         """校验并真实写入 ``risk.*`` / ``agent.*`` / ``setup.*`` / ``chat.*`` 配置项（硬禁 L4 项）。"""
         key = (config_key or "").strip()
-        if key in L4_BLOCKED_SETTING_KEYS or key in {"risk.max_leverage", "risk.global_stop"}:
+        if is_setting_change_blocked(key):
             raise ValueError(f"安全底线禁止修改配置项: {key}")
+        if key in ASK_ONLY_SETTING_KEYS and actor == "agent_chat_auto":
+            raise ValueError(f"配置项 {key} 仅允许 ask 人工确认修改，禁止 auto 自动执行")
         provider = self._trading_service_provider
         trading_service = provider() if callable(provider) else provider
         old_value: Any = None
@@ -161,14 +166,17 @@ class ChatActionsMixin:
         else:
             raise ValueError(f"暂不支持通过对话修改配置项: {key}")
 
+        change_log_id: int | None = None
         try:
-            await record_config_change(
+            change_row = await record_config_change(
                 key,
                 old_value,
                 saved_value,
                 reason=reason or "对话模式调整配置",
                 changed_by=actor,
             )
+            if isinstance(change_row, Mapping) and change_row.get("id") is not None:
+                change_log_id = int(change_row["id"])
         except Exception:
             logger.debug("chat.config_change_audit_skipped", config_key=key)
         return {
@@ -176,6 +184,7 @@ class ChatActionsMixin:
             "config_key": key,
             "old_value": old_value,
             "new_value": saved_value,
+            "change_log_id": change_log_id,
         }
 
     async def _apply_trading_profile_change(

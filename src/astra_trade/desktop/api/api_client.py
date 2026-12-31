@@ -949,7 +949,7 @@ class BackendApiClient:
 
     def agent_tools(self) -> dict[str, Any]:
         """动态获取各后台服务上报的工具清单。"""
-        payload = self._get_json("/api/agent/tools")
+        payload = self._get_json("/api/tools")
         return payload if isinstance(payload, dict) else {}
 
     def intel_sources(self) -> list[dict[str, Any]]:

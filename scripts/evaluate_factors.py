@@ -14,7 +14,7 @@ import argparse
 import json
 import math
 import sqlite3
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -44,15 +44,23 @@ HORIZON_MINUTES: dict[str, int] = {
     "168h": 10_080,
 }
 
-# 兼容旧引用
-HORIZON_HOURS: dict[str, int] = {k: max(1, v // 60) for k, v in HORIZON_MINUTES.items() if v >= 60}
-
 
 def _rank_array(values: NDArray[np.float64]) -> NDArray[np.float64]:
-    """计算一维数组秩次。"""
+    """计算一维数组秩次（并列值采用平均秩次 average rank）。"""
+    n = values.shape[0]
+    if n == 0:
+        return np.empty(0, dtype=np.float64)
     order = np.argsort(values, kind="mergesort")
-    ranks = np.empty_like(values, dtype=np.float64)
-    ranks[order] = np.arange(1, values.shape[0] + 1, dtype=np.float64)
+    sorted_vals = values[order]
+    ranks = np.empty(n, dtype=np.float64)
+    i = 0
+    while i < n:
+        j = i + 1
+        while j < n and sorted_vals[j] == sorted_vals[i]:
+            j += 1
+        avg_rank = 0.5 * (i + j - 1) + 1.0
+        ranks[order[i:j]] = avg_rank
+        i = j
     return ranks
 
 
@@ -115,13 +123,15 @@ def compute_factor_ic_stats(
     rank_ic = _pearson(_rank_array(x), _rank_array(y))
     t_stat, p_val = _corr_significance(rank_ic, n)
 
-    chunk_ics: list[float] = []
+    chunk_rank_ics: list[float] = []
     if n >= window * 2:
         for start in range(0, n - window + 1, window):
-            chunk_ics.append(_pearson(x[start : start + window], y[start : start + window]))
-    if len(chunk_ics) >= 2:
-        std_ic = float(np.std(chunk_ics, ddof=1))
-        ic_ir = float(np.mean(chunk_ics)) / std_ic if std_ic > 1e-12 else 0.0
+            seg_x = _rank_array(x[start : start + window])
+            seg_y = _rank_array(y[start : start + window])
+            chunk_rank_ics.append(_pearson(seg_x, seg_y))
+    if len(chunk_rank_ics) >= 2:
+        std_ic = float(np.std(chunk_rank_ics, ddof=1))
+        ic_ir = float(np.mean(chunk_rank_ics)) / std_ic if std_ic > 1e-12 else 0.0
     else:
         ic_ir = 0.0
 
@@ -175,6 +185,34 @@ def detect_collinear_pairs(
     return pairs
 
 
+def cluster_collinear_factors(pairs: Sequence[Mapping[str, Any]]) -> list[list[str]]:
+    """对高相关因子对执行连通分量聚类，输出去冗余候选簇。"""
+    adj: dict[str, set[str]] = {}
+    for pair in pairs:
+        a = str(pair["factor_a"])
+        b = str(pair["factor_b"])
+        adj.setdefault(a, set()).add(b)
+        adj.setdefault(b, set()).add(a)
+    visited: set[str] = set()
+    clusters: list[list[str]] = []
+    for node in sorted(adj):
+        if node in visited:
+            continue
+        stack = [node]
+        comp: list[str] = []
+        visited.add(node)
+        while stack:
+            cur = stack.pop()
+            comp.append(cur)
+            for nxt in adj.get(cur, ()):
+                if nxt not in visited:
+                    visited.add(nxt)
+                    stack.append(nxt)
+        clusters.append(sorted(comp))
+    clusters.sort(key=len, reverse=True)
+    return clusters
+
+
 _NON_STATIONARY_SUFFIXES: tuple[str, ...] = (
     ".close",
     ".open",
@@ -210,16 +248,21 @@ def evaluate_factors_on_bundle(
     registry: FeatureRegistry | None = None,
     horizons: Sequence[str] = ("5m", "15m", "30m", "1h", "4h", "24h", "72h"),
     stationary_only: bool = False,
+    series_map: dict[str, NDArray[np.float64]] | None = None,
 ) -> list[dict[str, Any]]:
     """对 ``DataBundle`` 上全部已注册因子计算分钟级/多窗口 IC 与显著性报告。"""
     base = bundle.frame(profile.trigger_tf)
     if base is None or len(base) < 30:
         return []
-    reg = registry or build_default_feature_registry(load_optional=True)
+    reg = registry or build_default_feature_registry(load_optional=False)
     versions = reg.provider_versions()
-    series_map = reg.compute_series(bundle, base_timeframe=profile.trigger_tf)
+    computed = (
+        series_map
+        if series_map is not None
+        else reg.compute_series(bundle, base_timeframe=profile.trigger_tf)
+    )
     if stationary_only:
-        series_map = {k: v for k, v in series_map.items() if is_stationary_feature(k)}
+        computed = {k: v for k, v in computed.items() if is_stationary_feature(k)}
     step_ms = timeframe_ms(profile.trigger_tf) or 3_600_000
 
     reports: list[dict[str, Any]] = []
@@ -241,7 +284,7 @@ def evaluate_factors_on_bundle(
             close[:-bars_ahead], 1e-12
         )
 
-        for key, arr in series_map.items():
+        for key, arr in computed.items():
             parts = key.split(".", 2)
             ns = parts[1] if len(parts) == 3 else "unknown"
             stats = compute_factor_ic_stats(arr, fwd)
@@ -312,20 +355,12 @@ def _build_bundle_from_parquet(parquet_dir: Path, symbol: str, profile: ScanProf
     as_of_ms = 0
     for tf in profile.timeframes:
         short = normalize_timeframe(tf)
-        items: list[dict[str, Any]] = []
-        for db_tf in _SHORT_TO_DB_TF.get(short, (short,)):
-            items = read_klines_parquet(parquet_dir, sym, db_tf)
-            if items:
-                break
+        items = read_klines_parquet(parquet_dir, sym, short)
         frame = BarFrame.from_klines(items, symbol=sym, timeframe=tf)
         bars[tf] = frame
         as_of_ms = max(as_of_ms, frame.last_open_time_ms)
         if not sym.startswith("BTC-"):
-            b_items: list[dict[str, Any]] = []
-            for db_tf in _SHORT_TO_DB_TF.get(short, (short,)):
-                b_items = read_klines_parquet(parquet_dir, "BTC-USDT", db_tf)
-                if b_items:
-                    break
+            b_items = read_klines_parquet(parquet_dir, "BTC-USDT", short)
             b_frame = BarFrame.from_klines(b_items, symbol="BTC-USDT", timeframe=tf)
             if not b_frame.is_empty:
                 bench_bars[short] = b_frame
@@ -453,9 +488,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="过滤掉原始价格/均线绝对值等非平稳伪相关特征",
     )
     parser.add_argument(
-        "--write-db",
         "--persist",
-        dest="persist",
         action="store_true",
         help="将评估结果写入 factor_report 表",
     )
@@ -475,24 +508,31 @@ def main(argv: Sequence[str] | None = None) -> int:
         horizons = [h.strip() for h in args.horizons.split(",") if h.strip()]
     else:
         horizons = list(dict.fromkeys(("5m", "15m", "30m", *profile.horizons)))
-    reg = build_default_feature_registry(load_optional=True)
+    reg = build_default_feature_registry(load_optional=False)
+    # 一次性计算特征序列并复用于 IC 统计与共线性聚类，消除重复计算。
+    series_map = reg.compute_series(bundle, base_timeframe=profile.trigger_tf)
     reports = evaluate_factors_on_bundle(
         bundle,
         profile,
         registry=reg,
         horizons=horizons,
         stationary_only=args.stationary_only,
+        series_map=series_map,
     )
     if args.persist and db_path.exists():
         _persist_reports(db_path, reports)
     top_items = reports[: args.top]
-    series_map = reg.compute_series(bundle, base_timeframe=profile.trigger_tf)
     collinear = detect_collinear_pairs(
         series_map, list(dict.fromkeys(str(r["feature_key"]) for r in top_items))
     )
+    clusters = cluster_collinear_factors(collinear)
     print(
         json.dumps(
-            {"top_factors": top_items, "collinear_pairs": collinear[:10]},
+            {
+                "top_factors": top_items,
+                "collinear_pairs": collinear[:10],
+                "collinear_clusters": clusters,
+            },
             ensure_ascii=False,
             indent=2,
         )

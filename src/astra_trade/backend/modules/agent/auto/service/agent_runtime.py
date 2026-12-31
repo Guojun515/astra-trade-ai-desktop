@@ -31,6 +31,7 @@ from astra_trade.backend.modules.agent.common import (
 from astra_trade.backend.modules.agent.prompts import PromptComposer, PromptRegistry
 from astra_trade.backend.modules.agent.repository import (
     AgentRepository,
+    GateRepository,
     PromptRepository,
     SignalRepository,
 )
@@ -80,6 +81,7 @@ class AgentRuntime:
         self.settings = settings or get_settings()
         self.repository = AgentRepository(session_factory)
         self.signal_repository = SignalRepository(session_factory)
+        self.gate_repository = GateRepository(session_factory)
         self.agent_config_repository = AgentConfigService(session_factory)
         self.provider_repository = ProviderConfigService(session_factory)
         self.model_repository = ModelConfigService(session_factory)
@@ -91,6 +93,7 @@ class AgentRuntime:
         self.symbols = ["BTC-USDT"]
         self.interval_seconds = 300.0
         self._task: asyncio.Task[None] | None = None
+        self._bg_tasks: set[asyncio.Task[Any]] = set()
         self._stop_event = asyncio.Event()
         self.last_result: AgentRunResult | None = None
         self.last_run_ms: int | None = None
@@ -173,9 +176,6 @@ class AgentRuntime:
         self._stop_event.clear()
         if self.bar_scheduler is not None and not self._managed_loops:
             self.bar_scheduler.start()
-        await self._requeue_active_candidates()
-        if not self._managed_loops:
-            self._task = asyncio.create_task(self._loop())
 
     async def _reconcile_stale_executions(self) -> None:
         """启动对账：上次进程退出遗留的僵尸运行与已过期未复核信号统一收口。"""
@@ -195,31 +195,227 @@ class AgentRuntime:
             if expired:
                 logger.info("agent.stale_candidates_expired", count=expired)
 
-    async def _requeue_active_candidates(self) -> None:
-        """重启后若仍有在有效期内的 candidate 信号，重新投递进复核队列。"""
-        try:
-            pending = await self.signal_repository.list_pending_candidates()
-        except Exception as exc:
-            logger.warning("agent.pending_candidates_reload_failed", error=str(exc))
+    def notify_bar_closed(self, bar: dict[str, Any]) -> None:
+        """动态转发 K 线闭合事件至当前 ``bar_scheduler``（避免重载后监听器泄漏或失联）。"""
+        sched = self.bar_scheduler
+        if sched is not None:
+            sched.notify_bar_closed(bar)
+
+    def _on_live_candidate(self, request: AnalysisRequest) -> None:
+        """接收 ``BarCloseScheduler`` 产出的 ``live`` 候选并直接异步投递确定性执行（零 LLM）。"""
+        if request.reason != "setup_candidate":
+            self.submit_trigger(request)
             return
-        for item in pending:
-            sym = str(item.get("symbol") or "").strip().upper()
-            sid = str(item.get("signal_id") or "").strip()
-            if not sym or not sid:
-                continue
-            self.submit_trigger(
-                AnalysisRequest(
-                    reason="setup_candidate",
-                    symbols=(sym,),
-                    priority=1,
-                    payload={
-                        "signal_id": sid,
-                        "setup_type": item.get("setup_type"),
-                        "direction": item.get("direction"),
-                        "regime": item.get("regime"),
-                        "score": item.get("score"),
-                    },
+        task = asyncio.create_task(self._execute_live_candidate(request))
+        task.add_done_callback(
+            lambda t: (
+                logger.warning("agent.live_candidate_task_error", error=str(t.exception()))
+                if not t.cancelled() and t.exception() is not None
+                else None
+            )
+        )
+
+    async def _execute_live_candidate(self, request: AnalysisRequest) -> None:
+        """纯确定性 ``live`` 直通执行：复检 G10/G12 后直调 ``trading`` 下单（零 LLM、停写旧表/旧列）。"""
+        from decimal import Decimal
+
+        from astra_trade.backend.modules.agent.common import (
+            _decimal_or_none,
+            compute_risk_position_size,
+        )
+        from astra_trade.backend.modules.trading.service import (
+            create_strategy as create_strategy_service,
+        )
+
+        backend = self._backend
+        signal_id = str(request.payload.get("signal_id") or "").strip()
+        if backend is None or not signal_id:
+            return
+        signal = await self.signal_repository.get_signal(signal_id)
+        if signal is None or signal.get("status") != "candidate":
+            return
+        scope = await self._resolve_account_scope()
+        ex_id = int(scope.get("exchange_id") or 0)
+        acc_id = int(scope.get("account_id") or 0)
+        setup_cfg = await self.signal_repository.get_setup_config(
+            exchange_id=ex_id, account_id=acc_id
+        )
+        if str(setup_cfg.get("mode") or "off").strip().lower() != "live":
+            return
+
+        symbol = str(signal.get("symbol") or "").strip().upper()
+        direction = str(signal.get("direction") or "").strip().lower()
+        is_long = direction == "long"
+        entry_low = _decimal_or_none(signal.get("entry_low")) or Decimal("0")
+        entry_high = _decimal_or_none(signal.get("entry_high")) or Decimal("0")
+        entry = _decimal_or_none(signal.get("suggested_entry")) or entry_high
+        stop = _decimal_or_none(signal.get("stop_price")) or Decimal("0")
+        target1 = _decimal_or_none(signal.get("target1"))
+        target2 = _decimal_or_none(signal.get("target2"))
+        if entry <= 0 or stop <= 0:
+            return
+
+        await self.gate_repository.ensure_defaults(exchange_id=ex_id, account_id=acc_id)
+        gate_rows = await self.gate_repository.list_for_account(
+            exchange_id=ex_id, account_id=acc_id
+        )
+        max_drift_atr = Decimal("0.25")
+        g12_cap_mult = Decimal("1.5")
+        g12_risk_pct: Decimal | None = Decimal("0.01")
+        for grow in gate_rows:
+            gcode = str(grow.get("gate_code") or "")
+            raw_gp = grow.get("params")
+            gparams: dict[str, Any] = raw_gp if isinstance(raw_gp, dict) else {}
+            if gcode == "G10_PRICE_DRIFT" and gparams.get("max_drift_atr") is not None:
+                max_drift_atr = Decimal(str(gparams["max_drift_atr"]))
+            elif gcode == "G12_MIN_LOT_RISK":
+                if gparams.get("min_lot_risk_cap_multiple") is not None:
+                    g12_cap_mult = Decimal(str(gparams["min_lot_risk_cap_multiple"]))
+                if gparams.get("risk_per_trade_pct") is not None:
+                    parsed = _decimal_or_none(gparams["risk_per_trade_pct"])
+                    g12_risk_pct = parsed if (parsed is not None and parsed > 0) else None
+        fee_rate = Decimal(str(setup_cfg.get("fee_rate") or "0.0004"))
+
+        raw_feats = signal.get("features")
+        feats: dict[str, Any] = raw_feats if isinstance(raw_feats, dict) else {}
+        s_tf = str(setup_cfg.get("structure_timeframe") or "").strip().lower()
+        s_atr_val: Decimal | None = None
+        for tf_key in dict.fromkeys(k for k in (s_tf, "1h", "4h", "1d") if k):
+            bucket = feats.get(tf_key)
+            if isinstance(bucket, dict) and bucket.get("atr14") is not None:
+                s_atr_val = _decimal_or_none(bucket.get("atr14"))
+                break
+        drift_buf = (
+            (s_atr_val * max_drift_atr)
+            if s_atr_val and s_atr_val > 0
+            else abs(entry - stop) * max_drift_atr
+        )
+        drift_ceiling = (entry_high + drift_buf) if is_long else (entry_low - drift_buf)
+        try:
+            ticker = await backend.get_market_data(symbol)
+            live_price = _decimal_or_none(
+                ticker.get("last_price") if isinstance(ticker, dict) else None
+            )
+        except Exception:
+            live_price = None
+        if live_price is not None and live_price > 0:
+            drifted = (
+                (live_price <= stop or live_price > drift_ceiling)
+                if is_long
+                else (live_price >= stop or live_price < drift_ceiling)
+            )
+            if drifted:
+                await self.signal_repository.transition_status(
+                    signal_id,
+                    new_status="gate_rejected",
+                    expected_statuses=["candidate"],
+                    reject_code="G10_PRICE_DRIFT",
                 )
+                return
+
+        account = await backend.get_account_info()
+        risk_cfg = await backend.get_risk_config()
+        equity = (
+            _decimal_or_none(account.get("equity"))
+            or _decimal_or_none(account.get("available"))
+            or Decimal("0")
+        )
+        available = _decimal_or_none(account.get("available")) or equity
+        max_pos = _decimal_or_none(risk_cfg.get("max_position_amount")) or Decimal("1000")
+        max_total = _decimal_or_none(risk_cfg.get("max_total_position_amount")) or max_pos
+        contract_size = Decimal("1")
+        min_volume = Decimal("1")
+        calc_grid = getattr(backend, "calculate_grid", None)
+        if callable(calc_grid):
+            with suppress(Exception):
+                meta = await calc_grid(symbol, quantity_per_grid=1)
+                if isinstance(meta, dict):
+                    contract_size = _decimal_or_none(meta.get("contract_size")) or contract_size
+                    min_volume = _decimal_or_none(meta.get("min_volume")) or min_volume
+        lev = int(risk_cfg.get("max_leverage") or 1)
+        sizing = compute_risk_position_size(
+            equity=equity,
+            available=available,
+            entry_price=entry,
+            stop_price=stop,
+            contract_size=contract_size,
+            min_volume=min_volume,
+            leverage=lev,
+            max_position_amount=max_pos,
+            remaining_total_notional=max_total,
+            risk_per_trade_pct=g12_risk_pct,
+            fee_rate=fee_rate,
+            min_lot_risk_cap_multiple=g12_cap_mult,
+            size_factor=Decimal("1"),
+        )
+        if not sizing.approved:
+            await self.signal_repository.transition_status(
+                signal_id,
+                new_status="gate_rejected",
+                expected_statuses=["candidate"],
+                reject_code=sizing.reject_code,
+            )
+            return
+
+        try:
+            created = await create_strategy_service(
+                backend,
+                {
+                    "symbol": symbol,
+                    "mode": "DIRECT",
+                    "direction": direction,
+                    "amount": str(sizing.amount),
+                    "leverage": lev,
+                    "entry_price": str(entry),
+                    "stop_loss_price": str(stop),
+                    "take_profit_price": str(target1) if target1 else None,
+                    "take_profit_price_2": str(target2) if target2 else None,
+                    "trigger_timeframe": str(setup_cfg.get("trigger_timeframe") or "1h"),
+                    "source": "quant_direct",
+                },
+            )
+            strategy_id = str(created.get("strategy_id") or "")
+            if not strategy_id:
+                raise RuntimeError("创建策略未返回 strategy_id")
+            exec_res = await backend.execute_trade(
+                {
+                    "strategy_id": strategy_id,
+                    "symbol": symbol,
+                    "direction": direction,
+                    "amount": str(sizing.amount),
+                    "entry_price": str(entry),
+                    "stop_loss_price": str(stop),
+                    "take_profit_price": str(target1) if target1 else None,
+                    "trigger_timeframe": str(setup_cfg.get("trigger_timeframe") or "1h"),
+                }
+            )
+            st_text = str(exec_res.get("status") or "").lower()
+            next_status = "pending_entry" if "pending" in st_text else "filled"
+            await self.signal_repository.transition_status(
+                signal_id,
+                new_status=next_status,
+                expected_statuses=["candidate"],
+                strategy_id=strategy_id,
+            )
+            logger.info(
+                "agent.live_candidate_executed",
+                signal_id=signal_id,
+                symbol=symbol,
+                strategy_id=strategy_id,
+                status=next_status,
+            )
+        except Exception as exc:
+            logger.warning(
+                "agent.live_candidate_failed",
+                signal_id=signal_id,
+                symbol=symbol,
+                error=str(exc),
+            )
+            await self.signal_repository.transition_status(
+                signal_id,
+                new_status="failed",
+                expected_statuses=["candidate"],
+                reject_code="START_FAILED",
             )
 
     async def stop(self) -> None:
@@ -362,7 +558,7 @@ class AgentRuntime:
             outcome_tracker=outcome_tracker,
             symbols_provider=lambda: list(self.symbols),
             scope_provider=self._resolve_account_scope,
-            on_candidate=self.submit_trigger,
+            on_candidate=self._on_live_candidate,
             on_scan_complete=self._on_scan_complete,
         )
         # 无论自动调度是否开启，只要模型可用即构造 service，以支持手动「立即分析」。
@@ -491,12 +687,38 @@ class AgentRuntime:
         return res
 
     async def submit_external_trigger(self, body: dict[str, Any]) -> dict[str, Any]:
-        """接收外部事件触发请求（如舆情异动）并投递到统一分析队列。"""
-        if not self.enabled or self.service is None:
-            return {"accepted": False, "merged": False, "reject_reason": "Agent 未启用或未就绪"}
+        """接收外部事件触发请求：高危新闻直接写入 ``G8_NEWS_COOL`` 冷却缓存并触发 ``risk_anomaly``。"""
         reason = str(body.get("reason") or "external").strip() or "external"
         raw_symbols = body.get("symbols") or []
-        symbols = tuple(str(item) for item in raw_symbols if str(item).strip())
+        symbols = tuple(str(item).strip().upper() for item in raw_symbols if str(item).strip())
+        if reason == "sentiment_event" and self.scanner is not None and symbols:
+            self.scanner.record_high_impact_news(symbols)
+            logger.info("agent.news_cooldown_recorded", symbols=list(symbols))
+            with suppress(Exception):
+                from astra_trade.backend.modules.agent.chat.service import (
+                    ReportService,
+                    build_report_repository,
+                    send_report_webhook,
+                )
+
+                repo = build_report_repository(self)
+                if repo is not None:
+
+                    async def _notify_webhook(event: dict[str, Any]) -> None:
+                        await send_report_webhook(event)
+
+                    svc = ReportService(repo, runtime=self, webhook_notifier=_notify_webhook)
+                    tasks = await svc.list_tasks()
+                    for t in tasks:
+                        if t.get("enabled") and t.get("template_type") == "risk_anomaly":
+                            bg = asyncio.create_task(
+                                svc.execute_task(str(t["task_id"]), trigger_source="event")
+                            )
+                            self._bg_tasks.add(bg)
+                            bg.add_done_callback(self._bg_tasks.discard)
+            return {"accepted": True, "merged": False, "reject_reason": ""}
+        if not self.enabled or self.service is None:
+            return {"accepted": False, "merged": False, "reject_reason": "Agent 未启用或未就绪"}
         priority = int(body.get("priority") or 5)
         payload = body.get("payload")
         request = AnalysisRequest(
@@ -588,7 +810,7 @@ class AgentRuntime:
         await stop_event.wait()
 
     async def run_bar_scheduler_loop(self, stop_event: asyncio.Event) -> None:
-        """受管 ``agent.bar_scheduler`` job：按 K 线收盘周期扫描机会。"""
+        """受管 ``agent.bar_scheduler`` job：响应 K 线收盘事件即时扫描，并保留 3s 定时兜底。"""
         while not stop_event.is_set():
             scheduler = self.bar_scheduler
             if (
@@ -599,12 +821,13 @@ class AgentRuntime:
             ):
                 await self._wait_managed(stop_event, 0.5, wake_on_reload=False)
                 continue
+            scheduler._bar_wake_event.clear()
             try:
                 await scheduler.run_due_scan()
             except Exception:
                 logger.exception("scheduler.unexpected_error")
-            delay = await scheduler.next_sleep_seconds()
-            await self._wait_managed(stop_event, delay)
+            delay = min(3.0, await scheduler.next_sleep_seconds())
+            await self._wait_managed(stop_event, delay, extra_wake=scheduler._bar_wake_event)
 
     async def _wait_managed(
         self,
@@ -612,16 +835,18 @@ class AgentRuntime:
         seconds: float,
         *,
         wake_on_reload: bool = True,
+        extra_wake: asyncio.Event | None = None,
     ) -> None:
-        """等待指定秒数，期间响应受管 job 停止或运行时重载唤醒。"""
-        if not wake_on_reload:
+        """等待指定秒数，期间响应受管 job 停止、重载或 K 线收盘事件即时唤醒。"""
+        if not wake_on_reload and extra_wake is None:
             with suppress(TimeoutError):
                 await asyncio.wait_for(stop_event.wait(), timeout=max(0.0, seconds))
             return
-        waiters = [
-            asyncio.create_task(stop_event.wait()),
-            asyncio.create_task(self._stop_event.wait()),
-        ]
+        waiters = [asyncio.create_task(stop_event.wait())]
+        if wake_on_reload:
+            waiters.append(asyncio.create_task(self._stop_event.wait()))
+        if extra_wake is not None:
+            waiters.append(asyncio.create_task(extra_wake.wait()))
         try:
             await asyncio.wait(
                 waiters,
@@ -633,80 +858,6 @@ class AgentRuntime:
                 if not task.done():
                     task.cancel()
             await asyncio.gather(*waiters, return_exceptions=True)
-
-    async def _loop(self, job_stop: asyncio.Event | None = None) -> None:
-        """按配置间隔运行。
-
-        采用「固定节拍」而不是「固定延迟」：下一轮的开始时刻由本轮开始时刻
-        加上配置间隔得出，等待时间要扣掉本轮已经消耗的时长。否则每轮
-        实际周期会变成「分析耗时 + 间隔」，配置 180 秒会退化成 200 秒以上。
-
-        Args:
-            job_stop: 受管 job 的停止事件；传入时由 bootstrap 统一托管生命周期，
-                运行时 ``stop`` 仅置位内部停止事件使循环休眠等待下一次重载。
-        """
-        loop_stop = job_stop or self._stop_event
-        while not loop_stop.is_set():
-            if job_stop is not None and (
-                self._stop_event.is_set() or not self.enabled or self.service is None
-            ):
-                await self._wait_managed(loop_stop, 0.5, wake_on_reload=False)
-                continue
-            service = self.service
-            if service is None:
-                if job_stop is None:
-                    return
-                await self._wait_managed(loop_stop, 0.5, wake_on_reload=False)
-                continue
-            cycle_started_ms = utc_now_ms()
-            pending = self.request_queue.pop_pending()
-            trigger = (
-                {
-                    "reason": pending.reason,
-                    "symbols": list(pending.symbols),
-                    **pending.payload,
-                }
-                if pending is not None
-                else {"reason": "scheduled"}
-            )
-            try:
-                account_scope = await self._resolve_account_scope()
-                self.last_result = await service.run_cycle(
-                    self.symbols,
-                    trade_mode=self.agent_config.trade_mode,
-                    account_scope=account_scope,
-                    trigger=trigger,
-                )
-                self.last_run_ms = utc_now_ms()
-            except Exception:
-                # run_cycle 内部已记录异常并降级，这里只拦截它之外的意外。
-                logger.exception("agent.loop_unexpected_error")
-            if self.request_queue.has_pending():
-                # 运行期间有新触发合并入队，立刻让出事件循环后进入下一轮。
-                await asyncio.sleep(0)
-                continue
-            next_start_ms = cycle_started_ms + int(self.interval_seconds * 1000)
-            self.next_run_ms = next_start_ms
-            delay = max(0.0, (next_start_ms - utc_now_ms()) / 1000)
-            if delay <= 0:
-                await asyncio.sleep(0)
-                continue
-            waiters = [
-                asyncio.create_task(loop_stop.wait()),
-                asyncio.create_task(self.request_queue.wait_for_trigger(timeout=delay)),
-            ]
-            if job_stop is not None:
-                waiters.append(asyncio.create_task(self._stop_event.wait()))
-            try:
-                await asyncio.wait(
-                    waiters,
-                    return_when=asyncio.FIRST_COMPLETED,
-                )
-            finally:
-                for task in waiters:
-                    if not task.done():
-                        task.cancel()
-                await asyncio.gather(*waiters, return_exceptions=True)
 
     def status(self) -> dict[str, Any]:
         """返回 Agent 状态。"""

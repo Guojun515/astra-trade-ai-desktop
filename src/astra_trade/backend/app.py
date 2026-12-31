@@ -89,6 +89,11 @@ async def _agent_model_calls(model_id: str | None, limit: int) -> list[dict[str,
     return await list_model_call_logs(model_id=model_id, limit=limit)
 
 
+async def _archive_market_history(cutoff_ms: int) -> tuple[bool, int, str]:
+    """裁剪前归档并校验已收盘 K 线至 Parquet 研究冷湖。"""
+    return await _market_service.archive_closed_klines(cutoff_ms)
+
+
 async def _prune_market_history(cutoff_ms: int) -> int:
     """延迟调用行情服务裁剪已收盘 K 线。"""
     return await _market_service.prune_closed_klines(cutoff_ms)
@@ -218,6 +223,7 @@ def create_app(
     app.state.prompt_provider = prompt_provider
     app.state.agent_token_summary = _agent_token_summary
     app.state.agent_model_calls = _agent_model_calls
+    app.state.market_history_archiver = _archive_market_history
     app.state.market_history_pruner = _prune_market_history
     app.state.worker_cleanup = worker_cleanup
     app.state.set_kline_session_mode = set_kline_session_mode

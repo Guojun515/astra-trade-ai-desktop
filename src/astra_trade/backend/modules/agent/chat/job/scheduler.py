@@ -83,7 +83,7 @@ class ChatSchedulerJob:
                     runs = await run_due()
                     for run in runs or ():
                         event = {
-                            "type": "report_run_ready",
+                            "type": "chat_report_ready",
                             "task_id": run.get("task_id", ""),
                             "run_id": run.get("run_id", ""),
                             "status": run.get("status", ""),

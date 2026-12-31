@@ -3,8 +3,8 @@
 设计约束：
 - 规则计算逻辑、重要程度排序（``#1..#13``）、分级（``P0..P3``）、中文说明与参数边界
   一律以本模块为唯一真相源，不写入数据库；
-- 全局事实参数（``fee_rate``、``risk_per_trade_pct``）仅在账户顶层维护，闸门列表与
-  ``gate_config`` 接口严格只读，严禁夹带修改；
+- 全局事实参数（``fee_rate``）仅在账户顶层维护，闸门列表与 ``gate_config`` 接口严格只读，
+  严禁夹带修改；``risk_per_trade_pct`` 作为私有参数仅归属 ``G12_MIN_LOT_RISK``；
 - 每条闸门的私有参数 ``key`` 在全部 13 条闸门中全局唯一，且不得与全局参数键重名。
 """
 
@@ -21,7 +21,7 @@ GateTier = Literal["P0", "P1", "P2", "P3"]
 GateParamType = Literal["int", "float", "decimal"]
 
 # 账户级全局事实参数：被多处逻辑/闸门共用，闸门配置表与接口严格只读。
-GATE_SHARED_GLOBAL_KEYS: frozenset[str] = frozenset({"fee_rate", "risk_per_trade_pct"})
+GATE_SHARED_GLOBAL_KEYS: frozenset[str] = frozenset({"fee_rate"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,7 +62,7 @@ GATE_RULE_SPECS: tuple[GateRuleSpec, ...] = (
         name="最小张数风险上限",
         description="最小下单张数（1 张）止损亏额不得超过单笔风险预算倍数，防止小资金因最小手数爆亏。",
         default_enabled=True,
-        shared_globals=("fee_rate", "risk_per_trade_pct"),
+        shared_globals=("fee_rate",),
         params=(
             GateParamSpec(
                 key="min_lot_risk_cap_multiple",
@@ -74,6 +74,17 @@ GATE_RULE_SPECS: tuple[GateRuleSpec, ...] = (
                 step=0.1,
                 unit="×",
                 help_text="允许最小张数止损额相对单笔风险预算的最大倍数。",
+            ),
+            GateParamSpec(
+                key="risk_per_trade_pct",
+                label="单笔风险占比",
+                param_type="decimal",
+                default="0.01",
+                min_value=0.001,
+                max_value=0.10,
+                step=0.001,
+                unit="ratio",
+                help_text="单笔止损风险占账户净值比例（如 0.01 = 1%），仅归属 G12_MIN_LOT_RISK",
             ),
         ),
     ),

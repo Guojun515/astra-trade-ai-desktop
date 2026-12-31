@@ -89,12 +89,11 @@ def test_lower_riskier_and_enable_flags() -> None:
 
 
 def test_enum_setup_mode_risk_levels_and_neutral_levels() -> None:
-    """枚举风险映射与中性参数按声明级别返回。"""
+    """枚举风险映射与中性参数按声明级别返回（setup.mode 仅保留 off/live）。"""
     mode = get_setting_spec("setup.mode")
     assert mode is not None
-    assert classify_change(mode, "off", "shadow") is RiskLevel.L2
-    assert classify_change(mode, "shadow", "live") is RiskLevel.L3
-    assert classify_change(mode, "live", "shadow") is RiskLevel.L2
+    assert classify_change(mode, "off", "live") is RiskLevel.L3
+    assert classify_change(mode, "live", "off") is RiskLevel.L2
 
     interval = get_setting_spec("agent.interval_seconds")
     assert interval is not None

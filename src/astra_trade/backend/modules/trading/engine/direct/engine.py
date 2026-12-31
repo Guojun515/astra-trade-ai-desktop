@@ -36,6 +36,7 @@ from astra_trade.common.domain.strategy import (
     TradePlan,
 )
 from astra_trade.common.domain.trading import (
+    ExecutionPolicy,
     FillSnapshot,
     OrderRequest,
     OrderSide,
@@ -78,6 +79,8 @@ class DirectStrategyEngine(DirectExitMixin, DirectPendingEntryMixin):
             Callable[[Sequence[str]], Awaitable[dict[str, list[FillSnapshot]]]] | None
         ) = None,
         excursion_tracker: ExcursionTracker | None = None,
+        stop_monitor: Any | None = None,
+        execution_policy: ExecutionPolicy | None = None,
     ) -> None:
         """绑定仓储、交易引擎、风控、行情、AI 决策审计、账户杠杆与成交汇总查询。"""
         self._repository = repository
@@ -90,6 +93,8 @@ class DirectStrategyEngine(DirectExitMixin, DirectPendingEntryMixin):
         self._fill_lookup = fill_lookup
         self._strategy_fill_lookup = strategy_fill_lookup
         self._excursion_tracker = excursion_tracker or ExcursionTracker()
+        self._stop_monitor = stop_monitor
+        self._execution_policy = execution_policy
 
     async def _latest_protection_safe(self, strategy_id: str) -> StopProtection | None:
         """读取最新止损保护；无该能力或读取失败时返回 ``None``。"""
@@ -142,7 +147,34 @@ class DirectStrategyEngine(DirectExitMixin, DirectPendingEntryMixin):
             return summarize_strategy_totals(())
         return summarize_strategy_totals(grouped.get(strategy_id, ()))
 
-    async def start(self, strategy: StrategyDefinition) -> DirectRunResult:
+    async def _attach_native_stop_safe(
+        self,
+        protection: StopProtection,
+        volume: Decimal,
+        *,
+        margin_mode: str | None = None,
+    ) -> None:
+        """开仓成交后尽力挂出交易所原生条件止损单（失败仅告警，由本地监控兜底与重试）。"""
+        monitor = self._stop_monitor
+        ensurer = getattr(monitor, "ensure_native_stop", None) if monitor is not None else None
+        if not callable(ensurer) or volume <= 0:
+            return
+        try:
+            await ensurer(protection, volume, margin_mode=margin_mode)
+        except Exception as exc:
+            logger.warning(
+                "strategy.direct_native_stop_failed",
+                strategy_id=strategy_id_safe(protection),
+                protection_id=protection.protection_id,
+                error=str(exc),
+            )
+
+    async def start(
+        self,
+        strategy: StrategyDefinition,
+        *,
+        execution_policy: ExecutionPolicy | None = None,
+    ) -> DirectRunResult:
         """启动 DIRECT 策略并完成首次开仓。"""
         if strategy.direct is None:
             raise StrategyValidationError("DIRECT 策略缺少 direct 配置")
@@ -256,6 +288,22 @@ class DirectStrategyEngine(DirectExitMixin, DirectPendingEntryMixin):
         )
 
         is_limit = config.entry_type == "limit" and config.entry_price is not None
+        trigger_tf = (
+            str(
+                (decision or {}).get("trigger_timeframe")
+                or plan.metadata.get("trigger_timeframe")
+                or ""
+            )
+            .strip()
+            .lower()
+        )
+        effective_policy = execution_policy or self._execution_policy
+        if effective_policy is None and is_limit and trigger_tf in {"1m", "5m"}:
+            effective_policy = ExecutionPolicy(
+                mode="post_only",
+                post_only_timeout_ms=15_000,
+                on_timeout="cancel",
+            )
         request = OrderRequest(
             symbol=strategy.symbol,
             side=OrderSide.BUY if plan.side == "buy" else OrderSide.SELL,
@@ -275,6 +323,9 @@ class DirectStrategyEngine(DirectExitMixin, DirectPendingEntryMixin):
             take_profit_price=plan.take_profit_price,
             metadata=dict(plan.metadata),
         )
+        if effective_policy is not None:
+            request = effective_policy.apply(request)
+        is_pending_limit = request.order_type in {OrderType.LIMIT, OrderType.POST_ONLY}
         try:
             order = await self._trading.open_position(request)
         except Exception as exc:
@@ -310,7 +361,7 @@ class DirectStrategyEngine(DirectExitMixin, DirectPendingEntryMixin):
             )
             return DirectRunResult(updated, plan, order, None, "开仓被拒绝")
 
-        if is_limit and order.status not in {OrderStatus.FILLED, OrderStatus.UNKNOWN}:
+        if is_pending_limit and order.status not in {OrderStatus.FILLED, OrderStatus.UNKNOWN}:
             updated_cfg = replace(config, pending_order_id=order.local_order_id)
             await self._repository.update_config(strategy.strategy_id, direct=updated_cfg)
             protection_id = None
@@ -335,20 +386,27 @@ class DirectStrategyEngine(DirectExitMixin, DirectPendingEntryMixin):
                 await self._risk.confirm_protection(
                     protection.protection_id, note="限价部分成交即时保护"
                 )
+                await self._attach_native_stop_safe(
+                    protection, order.filled_volume, margin_mode=order.margin_mode
+                )
             updated = await self._repository.update_status(
                 strategy.strategy_id, StrategyStatus.PENDING_ENTRY
             )
+            placed_payload: dict[str, Any] = {
+                "local_order_id": order.local_order_id,
+                "entry_price": str(plan.price),
+                "stop_loss_price": str(plan.stop_loss_price),
+                "signal_id": config.signal_id,
+                "order_type": request.order_type.value,
+            }
+            if "execution_policy" in request.metadata:
+                placed_payload["execution_policy"] = dict(request.metadata["execution_policy"])
             await self._repository.append_execution(
                 strategy.strategy_id,
                 StrategyEventType.ORDER_PLACED,
                 status="pending_entry",
                 message=f"限价挂单 {plan.side} {money_text(plan.volume)} @ {money_text(plan.price)}",
-                payload={
-                    "local_order_id": order.local_order_id,
-                    "entry_price": str(plan.price),
-                    "stop_loss_price": str(plan.stop_loss_price),
-                    "signal_id": config.signal_id,
-                },
+                payload=placed_payload,
             )
             return DirectRunResult(updated, plan, order, protection_id, "限价挂单等待入场")
 
@@ -376,6 +434,12 @@ class DirectStrategyEngine(DirectExitMixin, DirectPendingEntryMixin):
             await self._risk.confirm_protection(
                 protection.protection_id, note="本地 Worker 监控兜底"
             )
+            if order.status is not OrderStatus.UNKNOWN:
+                await self._attach_native_stop_safe(
+                    protection,
+                    order.filled_volume or plan.volume,
+                    margin_mode=order.margin_mode,
+                )
         except Exception as exc:
             logger.exception(
                 "strategy.direct_protection_failed",
@@ -460,6 +524,11 @@ class DirectStrategyEngine(DirectExitMixin, DirectPendingEntryMixin):
             await closer(strategy_id, new_status=new_status)
         except Exception as exc:
             logger.warning("direct.signal_close_failed", strategy_id=strategy_id, error=str(exc))
+
+
+def strategy_id_safe(protection: StopProtection) -> str:
+    """安全提取保护记录关联策略 ID。"""
+    return str(getattr(protection, "strategy_id", "") or "")
 
 
 __all__ = ["DirectRunResult", "DirectStrategyEngine"]

@@ -21,6 +21,7 @@ from astra_trade.backend.modules.market.engine.features.bundle import (
     DataBundle,
     align_series_to_base,
     normalize_timeframe,
+    timeframe_ms,
 )
 from astra_trade.backend.modules.market.engine.features.vector import FeatureSpec
 
@@ -500,4 +501,68 @@ class StructureFeatureProvider:
         return out
 
 
-__all__ = ["PriceZone", "StructureFeatureProvider", "SwingPoint", "find_confirmed_swings"]
+def compute_structure_snapshots(
+    bundle: DataBundle,
+    base_timeframe: str = "1h",
+) -> dict[str, list[dict[str, Any] | None]]:
+    """预计算各周期完整结构快照（含非数值字段）并因果对齐到 ``base_timeframe``。
+
+    严格遵守 ``src_close_ms <= base_close_ms`` 与 ``cutoff = i - _FRACTAL_N`` 延迟确认，
+    供离线回测在 O(N) 时间内获取 ``state / swing_highs / swing_lows / supports / resistances``。
+    """
+    base = bundle.frame(base_timeframe)
+    if base is None or base.is_empty:
+        return {}
+    base_step = timeframe_ms(base.timeframe) or 0
+    base_close_ms = base.open_time_ms + base_step
+    n_base = len(base)
+    aligned: dict[str, list[dict[str, Any] | None]] = {}
+
+    for raw_tf, frame in bundle.bars.items():
+        tf = normalize_timeframe(raw_tf)
+        n = len(frame)
+        if n == 0:
+            aligned[tf] = [None] * n_base
+            continue
+        atr_arr = np.asarray(
+            talib.ATR(frame.high, frame.low, frame.close, timeperiod=14), dtype=np.float64
+        )
+        rsi_arr = np.asarray(talib.RSI(frame.close, timeperiod=14), dtype=np.float64)
+        all_highs, all_lows = find_confirmed_swings(frame, rsi_arr, up_to_index=n - 1)
+        h_ptr = 0
+        l_ptr = 0
+        n_highs = len(all_highs)
+        n_lows = len(all_lows)
+        raw_snaps: list[dict[str, Any]] = []
+        for i in range(n):
+            cutoff = i - _FRACTAL_N
+            while h_ptr < n_highs and all_highs[h_ptr].index <= cutoff:
+                h_ptr += 1
+            while l_ptr < n_lows and all_lows[l_ptr].index <= cutoff:
+                l_ptr += 1
+            raw_snaps.append(
+                _snapshot_at(
+                    frame,
+                    atr_arr,
+                    rsi_arr,
+                    i,
+                    swings=(all_highs[:h_ptr], all_lows[:l_ptr]),
+                )
+            )
+        if tf == base.timeframe and np.array_equal(frame.open_time_ms, base.open_time_ms):
+            aligned[tf] = list(raw_snaps)
+        else:
+            src_step = timeframe_ms(frame.timeframe) or 0
+            src_close_ms = frame.open_time_ms + src_step
+            idx_map = np.searchsorted(src_close_ms, base_close_ms, side="right") - 1
+            aligned[tf] = [raw_snaps[int(j)] if j >= 0 else None for j in idx_map]
+    return aligned
+
+
+__all__ = [
+    "PriceZone",
+    "StructureFeatureProvider",
+    "SwingPoint",
+    "compute_structure_snapshots",
+    "find_confirmed_swings",
+]

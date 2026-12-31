@@ -8,14 +8,7 @@ from typing import Any, cast
 
 from fastapi import Request
 
-from astra_trade.backend.infra.http import ServiceUnavailableError
-from astra_trade.common.config import Settings, get_settings
-
-
-def get_app_settings(request: Request) -> Settings:
-    """从 ``app.state`` 读取应用配置，缺失时回退默认单例。"""
-    settings = getattr(request.app.state, "settings", None)
-    return settings if isinstance(settings, Settings) else get_settings()
+from astra_trade.backend.infra.http import ServiceUnavailableError, get_app_settings
 
 
 async def reload_worker_from_request(request: Request) -> None:

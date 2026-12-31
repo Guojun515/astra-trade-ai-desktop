@@ -77,9 +77,6 @@ class RiskConfig:
         take_profit: 固定止盈距离或价格由策略解释；仅 MANUAL 时有效。
         enable_trading: 是否允许交易。
         global_stop: 全局停止新开仓。
-        reverse_probe_enabled: 是否允许 AI 在平仓后研判并反手开反向单。
-        reverse_min_confidence: 反向研判允许执行的最低置信度（0..1）。
-        reverse_cooldown_seconds: 同一交易对两次反向开仓的最小间隔秒数。
     """
 
     max_leverage: int = 10
@@ -93,9 +90,6 @@ class RiskConfig:
     take_profit: Decimal | None = None
     enable_trading: bool = False
     global_stop: bool = False
-    reverse_probe_enabled: bool = False
-    reverse_min_confidence: Decimal = Decimal("0.6")
-    reverse_cooldown_seconds: int = 900
     trailing_stop_enabled: bool = True
     breakeven_trigger_atr: Decimal = Decimal("1.0")
     breakeven_fee_buffer: Decimal = Decimal("0.001")
@@ -128,10 +122,6 @@ class RiskConfig:
             raise RiskConfigError("风控管理必须启用止盈模式，NONE 仅允许人工策略使用")
         if self.take_profit_mode is TakeProfitMode.MANUAL and self.take_profit is None:
             raise RiskConfigError("MANUAL 止盈模式必须提供 take_profit")
-        if self.reverse_min_confidence < 0 or self.reverse_min_confidence > 1:
-            raise RiskConfigError("reverse_min_confidence 必须在 0..1 之间")
-        if self.reverse_cooldown_seconds < 0:
-            raise RiskConfigError("reverse_cooldown_seconds 不能为负数")
         if self.breakeven_trigger_atr <= 0:
             raise RiskConfigError("breakeven_trigger_atr 必须大于 0")
         if self.breakeven_fee_buffer < 0 or self.breakeven_fee_buffer >= Decimal("0.1"):
@@ -162,7 +152,6 @@ class RiskConfig:
             "max_total_position_amount",
             "atr_multiplier",
             "take_profit",
-            "reverse_min_confidence",
             "breakeven_trigger_atr",
             "breakeven_fee_buffer",
             "trailing_stop_atr",
@@ -170,8 +159,6 @@ class RiskConfig:
         ):
             if key in changes and changes[key] is not None:
                 changes[key] = to_decimal(changes[key])
-        if changes.get("reverse_cooldown_seconds") is not None:
-            changes["reverse_cooldown_seconds"] = int(changes["reverse_cooldown_seconds"])
         if "trailing_stop_enabled" in changes:
             changes["trailing_stop_enabled"] = _to_bool(changes["trailing_stop_enabled"])
         return replace(self, **changes)
@@ -184,7 +171,6 @@ class RiskConfig:
             "max_total_position_amount",
             "atr_multiplier",
             "take_profit",
-            "reverse_min_confidence",
             "breakeven_trigger_atr",
             "breakeven_fee_buffer",
             "trailing_stop_atr",
@@ -217,9 +203,6 @@ class RiskConfig:
             "take_profit",
             "enable_trading",
             "global_stop",
-            "reverse_probe_enabled",
-            "reverse_min_confidence",
-            "reverse_cooldown_seconds",
             "trailing_stop_enabled",
             "breakeven_trigger_atr",
             "breakeven_fee_buffer",
@@ -232,7 +215,6 @@ class RiskConfig:
             "max_total_position_amount",
             "atr_multiplier",
             "take_profit",
-            "reverse_min_confidence",
             "breakeven_trigger_atr",
             "breakeven_fee_buffer",
             "trailing_stop_atr",
@@ -242,12 +224,8 @@ class RiskConfig:
                 data[key] = to_decimal(data[key])
         if "take_profit_mode" in data:
             data["take_profit_mode"] = TakeProfitMode(str(data["take_profit_mode"]).upper())
-        if "reverse_probe_enabled" in data:
-            data["reverse_probe_enabled"] = _to_bool(data["reverse_probe_enabled"])
         if "trailing_stop_enabled" in data:
             data["trailing_stop_enabled"] = _to_bool(data["trailing_stop_enabled"])
-        if data.get("reverse_cooldown_seconds") is not None:
-            data["reverse_cooldown_seconds"] = int(data["reverse_cooldown_seconds"])
         return cls(**data)
 
 

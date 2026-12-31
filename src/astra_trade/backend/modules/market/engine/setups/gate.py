@@ -25,41 +25,16 @@ from astra_trade.backend.modules.market.engine.setups.base import (
 )
 from astra_trade.backend.modules.market.engine.setups.gate_specs import (
     GATE_ORDER_BY_CODE,
+    GATE_RULE_SPECS,
     ORDERED_GATE_CODES,
 )
 from astra_trade.common.domain.atr import MAX_STOP_ATR_MULTIPLE
 
-ALL_GATE_CODES: frozenset[str] = frozenset(
-    {
-        "G0_SCORE",
-        "G1_POSITION",
-        "G2_EXTENSION",
-        "G3_NET_RR",
-        "G4_FEE_RATIO",
-        "G5_STOP_WIDTH",
-        "G6_HEADROOM",
-        "G7_CROWDING",
-        "G8_NEWS_COOL",
-        "G9_ANTI_REVENGE",
-        "G10_PRICE_DRIFT",
-        "G11_CORR_EXP",
-        "G12_MIN_LOT_RISK",
-    }
-)
+ALL_GATE_CODES: frozenset[str] = frozenset(ORDERED_GATE_CODES)
 
-# 默认启用核心防追与风控闸门（G0/G1/G2/G3/G4/G5/G6/G9/G11），降低高位接盘与连亏报复风险。
+# 默认启用集合严格由 gate_specs.GATE_RULE_SPECS 派生（Single Source of Truth，当前 11 条）。
 DEFAULT_ENABLED_GATES: frozenset[str] = frozenset(
-    {
-        "G0_SCORE",
-        "G1_POSITION",
-        "G2_EXTENSION",
-        "G3_NET_RR",
-        "G4_FEE_RATIO",
-        "G5_STOP_WIDTH",
-        "G6_HEADROOM",
-        "G9_ANTI_REVENGE",
-        "G11_CORR_EXP",
-    }
+    spec.code for spec in GATE_RULE_SPECS if spec.default_enabled
 )
 
 
@@ -93,65 +68,20 @@ class GateConfig:
     priority_order: dict[str, int] | None = None
 
     @classmethod
-    def from_setup_config(
-        cls,
-        cfg: Mapping[str, Any],
-        *,
-        risk_per_trade_pct: Decimal | None = None,
-    ) -> GateConfig:
-        """从 ``setup_config`` 字典及 ``gate_overrides`` 构造闸门配置。"""
-        overrides = cfg.get("gate_overrides")
-        ov = overrides if isinstance(overrides, Mapping) else {}
-        raw_enabled = ov.get("enabled_gates")
-        enabled_gates = (
-            frozenset(str(code) for code in raw_enabled)
-            if isinstance(raw_enabled, (list, tuple, set, frozenset))
-            else DEFAULT_ENABLED_GATES
-        )
-        return cls(
-            min_score=int(cfg.get("min_score") or 60),
-            max_position_pct=float(ov.get("max_position_pct", 80.0)),
-            max_range_edge_pct=float(ov.get("max_range_edge_pct", 18.0)),
-            max_ema20_dev_atr=float(ov.get("max_ema20_dev_atr", 1.20)),
-            max_trigger_rsi_long=float(ov.get("max_trigger_rsi_long", 68.0)),
-            min_trigger_rsi_short=float(ov.get("min_trigger_rsi_short", 32.0)),
-            min_rr=Decimal(str(cfg.get("min_rr") or "2.0")),
-            fee_rate=Decimal(str(cfg.get("fee_rate") or "0.0004")),
-            min_fee_coverage_multiple=Decimal(str(ov.get("min_fee_coverage_multiple", "10.0"))),
-            min_stop_atr=float(ov.get("min_stop_atr", 0.70)),
-            max_stop_atr=float(ov.get("max_stop_atr", float(MAX_STOP_ATR_MULTIPLE))),
-            min_headroom_r=float(ov.get("min_headroom_r", 1.50)),
-            max_funding_pctl_long=float(ov.get("max_funding_pctl_long", 0.90)),
-            min_funding_pctl_short=float(ov.get("min_funding_pctl_short", 0.10)),
-            news_cooldown_minutes=int(ov.get("news_cooldown_minutes", 60)),
-            same_side_stop_cooldown_hours=int(ov.get("same_side_stop_cooldown_hours", 6)),
-            loss_streak_cooldown_hours=int(
-                ov.get("loss_streak_cooldown_hours", ov.get("same_side_stop_cooldown_hours", 24))
-            ),
-            max_consecutive_losses=int(ov.get("max_consecutive_losses", 3)),
-            max_drift_atr=float(ov.get("max_drift_atr", 0.25)),
-            max_same_direction=int(cfg.get("max_same_direction") or 2),
-            risk_per_trade_pct=(
-                risk_per_trade_pct
-                if risk_per_trade_pct is not None
-                else Decimal(str(ov.get("risk_per_trade_pct", "0.01")))
-            ),
-            min_lot_risk_cap_multiple=Decimal(str(ov.get("min_lot_risk_cap_multiple", "1.5"))),
-            enabled_gates=enabled_gates,
-        )
-
-    @classmethod
     def from_gate_rows(
         cls,
         rows: Sequence[Mapping[str, Any]],
         *,
         fee_rate: Decimal = Decimal("0.0004"),
-        risk_per_trade_pct: Decimal = Decimal("0.01"),
     ) -> GateConfig:
-        """从独立 ``gate_config`` 表记录列表构造强类型 ``GateConfig``。"""
+        """从独立 ``gate_config`` 表记录列表构造强类型 ``GateConfig``。
+
+        ``risk_per_trade_pct`` 严格从 ``G12_MIN_LOT_RISK`` 的私有参数读取。
+        """
         enabled: set[str] = set()
         order: dict[str, int] = dict(GATE_ORDER_BY_CODE)
         merged: dict[str, Any] = {}
+        g12_risk_pct = Decimal("0.01")
         for row in rows:
             code = str(row.get("gate_code") or "").strip().upper()
             if code not in ALL_GATE_CODES:
@@ -163,7 +93,11 @@ class GateConfig:
                 order[code] = int(raw_order)
             params = row.get("params")
             if isinstance(params, Mapping):
-                merged.update(params)
+                if code == "G12_MIN_LOT_RISK" and params.get("risk_per_trade_pct") is not None:
+                    g12_risk_pct = Decimal(str(params["risk_per_trade_pct"]))
+                for k, v in params.items():
+                    if k != "risk_per_trade_pct":
+                        merged[k] = v
         return cls(
             min_score=int(merged.get("min_score", 60)),
             max_position_pct=float(merged.get("max_position_pct", 80.0)),
@@ -185,7 +119,7 @@ class GateConfig:
             max_consecutive_losses=int(merged.get("max_consecutive_losses", 3)),
             max_drift_atr=float(merged.get("max_drift_atr", 0.25)),
             max_same_direction=int(merged.get("max_same_direction", 2)),
-            risk_per_trade_pct=risk_per_trade_pct,
+            risk_per_trade_pct=g12_risk_pct,
             min_lot_risk_cap_multiple=Decimal(str(merged.get("min_lot_risk_cap_multiple", "1.5"))),
             enabled_gates=frozenset(enabled),
             priority_order=order,

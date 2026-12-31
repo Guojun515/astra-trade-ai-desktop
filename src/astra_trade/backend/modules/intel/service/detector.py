@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from decimal import Decimal
 from typing import Any
 
 import structlog
@@ -26,14 +25,12 @@ class AnomalyDetector:
         *,
         trigger_callback: TriggerCallback | None = None,
         min_importance: int = 4,
-        funding_rate_threshold: Decimal = Decimal("0.0008"),
         cooldown_seconds: float = 600.0,
     ) -> None:
         """初始化异动检测器。"""
         self._repo = intel_repository
         self._trigger_callback = trigger_callback
         self._min_importance = max(1, min(5, int(min_importance)))
-        self._funding_threshold = abs(funding_rate_threshold)
         self._cooldown_ms = max(0, int(cooldown_seconds * 1000))
         self._last_trigger_ms: dict[str, int] = {}
 
@@ -42,10 +39,9 @@ class AnomalyDetector:
         *,
         watched_symbols: Sequence[str],
         new_items: Sequence[Mapping[str, Any]] = (),
-        derivatives_by_symbol: Mapping[str, Mapping[str, Any]] | None = None,
         now_ms: int | None = None,
     ) -> bool:
-        """评估新入库事件与衍生品指标，若命中异常则向 Agent 发送唤醒请求。"""
+        """评估新入库高重要度事件，若命中异常则向 Agent 发送唤醒请求。"""
         ts = now_ms if now_ms is not None else utc_now_ms()
         watched = {s.strip().upper() for s in watched_symbols if s.strip()}
         hit_symbols: list[str] = []
@@ -65,9 +61,6 @@ class AnomalyDetector:
                 if s not in hit_symbols:
                     hit_symbols.append(s)
             reasons.append(f"high_importance_news(imp={imp})")
-
-        # 资金费率极值不再唤醒 Agent 追单，已下沉至 CryptoDerivativeProvider 与 G7_CROWDING 闸门。
-        _ = derivatives_by_symbol
 
         if not hit_symbols:
             return False

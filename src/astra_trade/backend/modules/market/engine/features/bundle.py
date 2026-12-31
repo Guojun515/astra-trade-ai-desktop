@@ -219,24 +219,23 @@ class BarFrame:
         )
 
     def slice_closed_at(self, as_of_ms: int) -> BarFrame:
-        """截断至在 ``as_of_ms`` 时刻已经收盘的所有 K 线（用于零未来函数回放）。"""
+        """用 ``np.searchsorted`` 零拷贝截断至在 ``as_of_ms`` 时刻已收盘的所有 K 线。"""
         if self.is_empty:
             return self
         step = timeframe_ms(self.timeframe) or 0
-        # 周期结束时刻 <= as_of_ms 才视为在 as_of_ms 时已收盘。
-        mask = (self.open_time_ms + step) <= as_of_ms
-        idx = int(np.count_nonzero(mask))
-        if idx == len(self) and bool(np.all(mask)):
+        # open_time_ms 严格升序：open_time_ms + step <= as_of_ms 等价于 open_time_ms <= as_of_ms - step。
+        idx = int(np.searchsorted(self.open_time_ms, as_of_ms - step, side="right"))
+        if idx == len(self):
             return self
         return BarFrame(
             symbol=self.symbol,
             timeframe=self.timeframe,
-            open_time_ms=self.open_time_ms[mask],
-            open=self.open[mask],
-            high=self.high[mask],
-            low=self.low[mask],
-            close=self.close[mask],
-            volume=self.volume[mask],
+            open_time_ms=self.open_time_ms[:idx],
+            open=self.open[:idx],
+            high=self.high[:idx],
+            low=self.low[:idx],
+            close=self.close[:idx],
+            volume=self.volume[:idx],
             unclosed_bar=None,
         )
 

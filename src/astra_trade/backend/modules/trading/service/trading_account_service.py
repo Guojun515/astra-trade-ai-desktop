@@ -203,17 +203,7 @@ class TradingAccountService(
         payload = (await self._risk.config()).to_dict()
         payload["symbol_overrides"] = await self._risk.symbol_overrides()
         payload["symbol_leverages"] = await self._symbol_leverages()
-        reverse_enabled = bool(payload.get("reverse_probe_enabled"))
-        payload["effective_flags"] = {
-            "reverse_min_confidence": {
-                "effective": reverse_enabled,
-                "disabled_by": None if reverse_enabled else "reverse_probe_enabled",
-            },
-            "reverse_cooldown_seconds": {
-                "effective": reverse_enabled,
-                "disabled_by": None if reverse_enabled else "reverse_probe_enabled",
-            },
-        }
+        payload["effective_flags"] = {}
         return payload
 
     async def update_risk_config(

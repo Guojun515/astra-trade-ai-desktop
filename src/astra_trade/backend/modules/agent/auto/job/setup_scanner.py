@@ -151,7 +151,7 @@ class SetupScanner:
         exchange_id: int,
         account_id: int,
     ) -> GateConfig:
-        """优先从独立 ``gate_config`` 表读取 13 项闸门配置，缺失时回退 ``setup_config``。"""
+        """从独立 ``gate_config`` 表读取 13 项闸门配置（缺失时自动幂等初始化默认值）。"""
         gate_repo = getattr(self, "_gate_repo", None)
         if gate_repo is None:
             session_factory = getattr(self._repo, "_session_factory", None)
@@ -160,26 +160,12 @@ class SetupScanner:
 
                 gate_repo = GateRepository(session_factory)
                 self._gate_repo = gate_repo
+        rows: list[dict[str, Any]] = []
         if gate_repo is not None:
-            try:
-                rows = await gate_repo.list_for_account(
-                    exchange_id=exchange_id, account_id=account_id
-                )
-            except Exception as exc:
-                logger.debug("scanner.gate_config_unavailable", error=str(exc))
-                rows = []
-            if rows:
-                fee_rate = Decimal(str(setup_cfg.get("fee_rate") or "0.0004"))
-                ov = setup_cfg.get("gate_overrides")
-                risk_pct = (
-                    Decimal(str(ov.get("risk_per_trade_pct", "0.01")))
-                    if isinstance(ov, Mapping)
-                    else Decimal("0.01")
-                )
-                return GateConfig.from_gate_rows(
-                    rows, fee_rate=fee_rate, risk_per_trade_pct=risk_pct
-                )
-        return GateConfig.from_setup_config(setup_cfg)
+            await gate_repo.ensure_defaults(exchange_id=exchange_id, account_id=account_id)
+            rows = await gate_repo.list_for_account(exchange_id=exchange_id, account_id=account_id)
+        fee_rate = Decimal(str(setup_cfg.get("fee_rate") or "0.0004"))
+        return GateConfig.from_gate_rows(rows, fee_rate=fee_rate)
 
     async def _fetch_frame(self, symbol: str, timeframe: str, *, now_ms: int) -> BarFrame:
         step = timeframe_ms(timeframe) or 3_600_000

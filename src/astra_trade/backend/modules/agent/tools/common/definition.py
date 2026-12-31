@@ -66,27 +66,23 @@ class ToolDefinition:
     name: str
     description: str
     handler: ToolHandler
-    write: bool = False
     requires_strategy: bool = False
     schema: Mapping[str, Any] | None = None
     args_model: type[BaseModel] | None = None
-    risk_level: ToolRiskLevel | None = None
+    risk_level: ToolRiskLevel = "L0"
     idempotent: bool = True
     destructive: bool = False
     timeout_seconds: float = 30.0
     max_output_chars: int = 16_000
     trust: str = "builtin"
-    enabled_for: tuple[str, ...] = ("auto", "chat")
+    enabled_for: tuple[str, ...] = ("chat", "report")
     policy: str = "allow"
     description_hash: str = field(default="")
 
     def __post_init__(self) -> None:
-        """自动从 ``args_model`` 推导 schema、默认风险等级与描述指纹。"""
+        """自动从 ``args_model`` 推导 schema 与描述指纹。"""
         if self.schema is None and self.args_model is not None:
             object.__setattr__(self, "schema", self.args_model.model_json_schema())
-        if self.risk_level is None:
-            inferred: ToolRiskLevel = "L2" if self.write else "L0"
-            object.__setattr__(self, "risk_level", inferred)
         if not self.description_hash:
             object.__setattr__(
                 self,
@@ -108,7 +104,6 @@ class ToolDefinition:
         """转换为包含风险注解与权限标记的完整工具描述。"""
         return {
             **self.spec(),
-            "write": self.write,
             "requires_strategy": self.requires_strategy,
             "risk_level": self.risk_level,
             "idempotent": self.idempotent,

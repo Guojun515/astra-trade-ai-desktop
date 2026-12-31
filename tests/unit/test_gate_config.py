@@ -94,11 +94,12 @@ def test_gate_rule_specs_invariants() -> None:
 
 
 def test_validate_gate_params_rejects_shared_globals_and_bad_bounds() -> None:
-    """公共全局参数、未知键、越界值与 G5 交叉错误必须被硬拒绝。"""
+    """公共全局参数、未知键、越界值与 G5 交叉错误必须被硬拒绝；risk_per_trade_pct 已归属 G12 私有参数。"""
     with pytest.raises(ValueError, match="只读"):
         validate_gate_params("G3_NET_RR", {"fee_rate": 0.0002})
-    with pytest.raises(ValueError, match="只读"):
-        validate_gate_params("G12_MIN_LOT_RISK", {"risk_per_trade_pct": 0.02})
+    # risk_per_trade_pct 现为 G12_MIN_LOT_RISK 合法私有参数
+    ok_g12 = validate_gate_params("G12_MIN_LOT_RISK", {"risk_per_trade_pct": 0.02})
+    assert ok_g12["risk_per_trade_pct"] == "0.02"
     with pytest.raises(ValueError, match="不支持"):
         validate_gate_params("G0_SCORE", {"foo": 1})
     with pytest.raises(ValueError, match="超出允许范围"):
@@ -135,12 +136,27 @@ def test_gate_evaluation_order_and_g9_split_cooldown() -> None:
     assert res.checks[-1].code == "G0_SCORE"
 
 
-def test_from_setup_config_reads_min_lot_risk_cap_multiple() -> None:
-    """回归验证 GateConfig.from_setup_config 正确读取 min_lot_risk_cap_multiple。"""
-    cfg = GateConfig.from_setup_config(
-        {"gate_overrides": {"min_lot_risk_cap_multiple": "2.2", "loss_streak_cooldown_hours": 12}}
+def test_from_gate_rows_reads_g12_private_params() -> None:
+    """验证 GateConfig.from_gate_rows 从 G12 私有参数读取 risk_per_trade_pct 与 min_lot_risk_cap_multiple。"""
+    cfg = GateConfig.from_gate_rows(
+        [
+            {
+                "gate_code": "G12_MIN_LOT_RISK",
+                "priority_order": 1,
+                "enabled": True,
+                "params": {"min_lot_risk_cap_multiple": "2.2", "risk_per_trade_pct": "0.02"},
+            },
+            {
+                "gate_code": "G9_ANTI_REVENGE",
+                "priority_order": 2,
+                "enabled": True,
+                "params": {"loss_streak_cooldown_hours": 12},
+            },
+        ],
+        fee_rate=Decimal("0.0004"),
     )
     assert cfg.min_lot_risk_cap_multiple == Decimal("2.2")
+    assert cfg.risk_per_trade_pct == Decimal("0.02")
     assert cfg.loss_streak_cooldown_hours == 12
 
 
@@ -202,12 +218,20 @@ async def test_gate_repository_and_api_endpoints() -> None:
         assert bad_fee.status_code == 400
         assert bad_fee.json()["code"] == "BAD_REQUEST"
 
-        bad_rp = await client.put(
+        # risk_per_trade_pct 已迁为 G12_MIN_LOT_RISK 私有参数，可正常通过 /api/agent/gates 更新
+        ok_rp = await client.put(
             "/api/agent/gates/G12_MIN_LOT_RISK",
             headers=HEADERS,
             json={"params": {"risk_per_trade_pct": 0.02}},
         )
-        assert bad_rp.status_code == 400
+        assert ok_rp.status_code == 200
+        # 夹带 fee_rate 到 G12 仍须硬拒绝
+        bad_g12_fee = await client.put(
+            "/api/agent/gates/G12_MIN_LOT_RISK",
+            headers=HEADERS,
+            json={"params": {"fee_rate": 0.0001}},
+        )
+        assert bad_g12_fee.status_code == 400
 
         # 正常修改 G9 私有冷却参数
         upd = await client.put(

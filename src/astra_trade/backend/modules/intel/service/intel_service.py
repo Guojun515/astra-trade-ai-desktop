@@ -281,8 +281,8 @@ class IntelRuntime:
             new_ids = await self.intel_repository.insert_items(tagged)
             new_set = set(new_ids)
             if new_ids:
-                # 0.2.3 事件驱动降费：仅对规则初筛的高重要度突发新事件（importance >= 4）调用 LLM 打标。
-                await self._llm_tagger.tag_pending(min_importance=4)
+                # 0.2.3 事件驱动降费：仅对本次新入库且规则初筛 importance >= 4 的突发事件调用 LLM 打标。
+                await self._llm_tagger.tag_pending(min_importance=4, item_ids=new_ids)
                 recent = await self.intel_repository.list_news(min_importance=4, limit=10)
                 inserted_items = [item for item in recent if item["item_id"] in new_set]
                 await self._detector.evaluate_and_trigger(

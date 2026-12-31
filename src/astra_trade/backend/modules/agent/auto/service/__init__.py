@@ -9,7 +9,6 @@ from .agent_service import AgentService
 from .context_builder import ContextBuilderMixin
 from .decision_executor import DecisionExecutorMixin
 from .result import AgentRunResult
-from .reverse_probe import ReverseProbeMixin
 
 if TYPE_CHECKING:
     from astra_trade.backend.modules.agent.auto.service.agent_api_service import (
@@ -67,6 +66,9 @@ if TYPE_CHECKING:
         GateValidationError as GateValidationError,
     )
     from astra_trade.backend.modules.agent.auto.service.gate_service import list_gates as list_gates
+    from astra_trade.backend.modules.agent.auto.service.gate_service import (
+        register_gate_rollback_handler as register_gate_rollback_handler,
+    )
     from astra_trade.backend.modules.agent.auto.service.gate_service import reset_gate as reset_gate
     from astra_trade.backend.modules.agent.auto.service.gate_service import (
         update_gate as update_gate,
@@ -77,6 +79,7 @@ _EXPORT_MODULES: dict[str, str] = {
     "GateNotFoundError": "astra_trade.backend.modules.agent.auto.service.gate_service",
     "GateValidationError": "astra_trade.backend.modules.agent.auto.service.gate_service",
     "list_gates": "astra_trade.backend.modules.agent.auto.service.gate_service",
+    "register_gate_rollback_handler": "astra_trade.backend.modules.agent.auto.service.gate_service",
     "reset_gate": "astra_trade.backend.modules.agent.auto.service.gate_service",
     "update_gate": "astra_trade.backend.modules.agent.auto.service.gate_service",
     "SignalNotFoundError": "astra_trade.backend.modules.agent.auto.service.agent_api_service",

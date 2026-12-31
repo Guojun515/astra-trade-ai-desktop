@@ -247,6 +247,19 @@ class OrderManager:
         刷成重复的“订单已受理”日志。
         """
         current = await self._require(local_order_id)
+        if (
+            current.status is not OrderStatus.UNKNOWN
+            and exchange_order.updated_at_ms > 0
+            and current.updated_at_ms > 0
+            and exchange_order.updated_at_ms < current.updated_at_ms
+        ):
+            logger.debug(
+                "order.stale_snapshot_ignored",
+                local_order_id=local_order_id,
+                incoming_ms=exchange_order.updated_at_ms,
+                current_ms=current.updated_at_ms,
+            )
+            return current
         target = exchange_order.status
         ensure_transition(current.status, target)
         # 交易所快照缺失成交数据（0 值）时保留本地成交值，避免把已确认的价量清零。
@@ -340,12 +353,15 @@ class OrderManager:
         return True
 
     async def persist_fills(self, order: OrderSnapshot) -> int:
-        """从适配器拉取订单成交明细并幂等落库，返回本次新增笔数。"""
+        """从适配器拉取订单成交明细并按 ``exchange_trade_id`` 幂等落库，返回本次新增笔数。
+
+        Note:
+            不能因为本地已存在任意一条成交就直接返回 0，否则部分成交后续的成交明细
+            会被永久漏记。去重由 ``trade_fill`` 的 ``exchange_trade_id`` 唯一约束完成，
+            仅当已存在真实逐笔成交时跳过 ``ord-`` 开头的汇总回退行，避免重复计数。
+        """
         loader = getattr(self._adapter, "get_fills", None)
         if loader is None or not order.exchange_order_id:
-            return 0
-        # 已有成交就跳过：避免订单级回退与逐笔明细切换时重复计数。
-        if await self._repository.list_fills(order.local_order_id):
             return 0
         try:
             fills = await loader(symbol=order.symbol, order_id=order.exchange_order_id)
@@ -356,13 +372,21 @@ class OrderManager:
                 error=str(exc),
             )
             return 0
+        if not fills:
+            return 0
+        existing = await self._repository.list_fills(order.local_order_id)
+        has_real_fill = any(not item.exchange_trade_id.startswith("ord-") for item in existing)
         inserted = 0
         for fill in fills:
+            if has_real_fill and fill.exchange_trade_id.startswith("ord-"):
+                continue
             try:
                 if await self._repository.add_fill(
                     local_order_id=order.local_order_id, order=order, fill=fill
                 ):
                     inserted += 1
+                    if not fill.exchange_trade_id.startswith("ord-"):
+                        has_real_fill = True
             except Exception:
                 logger.exception(
                     "order.fill_persist_failed",

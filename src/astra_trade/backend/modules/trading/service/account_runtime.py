@@ -187,6 +187,7 @@ class AccountRuntime:
             strategy_fill_lookup=self.trading_repository.list_fills_by_strategies,
             signal_status=self.signal_status,
             excursion_tracker=self.excursion_tracker,
+            adapter=self.adapter,
         )
         self.direct = DirectStrategyEngine(
             self.strategy_repository,
@@ -199,6 +200,7 @@ class AccountRuntime:
             fill_lookup=self.trading_repository.list_fills,
             strategy_fill_lookup=self.trading_repository.list_fills_by_strategies,
             excursion_tracker=self.excursion_tracker,
+            stop_monitor=self.stop_monitor,
         )
         self.grid = GridStrategyEngine(
             self.strategy_repository,
@@ -336,7 +338,50 @@ class AccountRuntime:
             logger.warning("account.refresh_positions_failed", account=self.key, error=str(exc))
 
     async def _sync_fills(self) -> None:
-        """同步模拟撮合与实盘订单状态，并路由网格完整成交。"""
+        """同步模拟撮合与实盘订单/成交/持仓/账户 WS 推送，并路由网格完整成交。"""
+        poll_account = getattr(self.session, "poll_account", None)
+        if callable(poll_account):
+            ws_account = poll_account()
+            if ws_account is not None:
+                now_ms = utc_now_ms()
+                persist = now_ms - self._last_account_persist_ms >= ACCOUNT_SNAPSHOT_PERSIST_MS
+                try:
+                    await self.trading.apply_account_snapshot(
+                        ws_account, persist=persist, record_event=False
+                    )
+                    if persist:
+                        self._last_account_persist_ms = now_ms
+                except Exception as exc:
+                    logger.warning(
+                        "account.ws_account_apply_failed", account=self.key, error=str(exc)
+                    )
+        poll_positions = getattr(self.session, "poll_positions", None)
+        if callable(poll_positions):
+            ws_positions = poll_positions()
+            if ws_positions is not None:
+                try:
+                    await self.trading.apply_positions(ws_positions)
+                except Exception as exc:
+                    logger.warning(
+                        "account.ws_positions_apply_failed", account=self.key, error=str(exc)
+                    )
+        poll_trade_fills = getattr(self.session, "poll_trade_fills", None)
+        if callable(poll_trade_fills):
+            for ws_fill in poll_trade_fills():
+                local_order = await self.trading_repository.find_by_exchange_order_id(
+                    ws_fill.exchange_order_id
+                )
+                if local_order is None:
+                    continue
+                try:
+                    await self.trading.apply_fill(local_order.local_order_id, ws_fill)
+                except Exception as exc:
+                    logger.warning(
+                        "account.ws_fill_apply_failed",
+                        account=self.key,
+                        exchange_order_id=ws_fill.exchange_order_id,
+                        error=str(exc),
+                    )
         try:
             changed = await self.session.poll_fills()
         except Exception:

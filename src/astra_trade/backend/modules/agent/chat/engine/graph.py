@@ -95,11 +95,11 @@ def _to_openai_tools(
     *,
     allow_write: bool = False,
 ) -> list[dict[str, Any]]:
-    """按权限档位导出对 ``chat`` 可见的工具（只读档仅导出 ``write=False``）。"""
+    """按权限档位导出对 ``chat`` 可见的工具（只读档仅导出 ``L0/L1``）。"""
     specs = (
-        tool_service.specs(consumer="chat")
+        tool_service.specs(scope="chat")
         if allow_write
-        else tool_service.specs(write=False, consumer="chat")
+        else tool_service.specs(max_risk_level="L1", scope="chat")
     )
     return [
         {
@@ -412,11 +412,40 @@ class ReadonlyChatGraph:
             )
             started = time.perf_counter()
             error_text = ""
+            tool_trust = "builtin"
             try:
                 tool_def = self._tools.get(name)
-                if tool_def.write and not self._allow_write:
+                tool_trust = tool_def.trust
+                if tool_def.risk_level == "L2" and not self._allow_write:
                     raise ToolError(f"只读对话模式禁止执行写工具: {name}")
-                result = await self._tools.call(name, args, consumer="chat")
+                external_seen = bool(
+                    any(
+                        str(r.get("name") or "")
+                        in {
+                            "fetch_url",
+                            "web_search",
+                            "read_attachment",
+                            "search_attachment",
+                            "intel_news",
+                            "intel_snapshot",
+                            "get_news",
+                            "get_news_detail",
+                        }
+                        or str(r.get("trust") or "") == "external"
+                        for r in records
+                    )
+                )
+                if tool_def.risk_level == "L2" and external_seen:
+                    raise ToolError(
+                        f"本轮已读取外部不可信内容，禁止自动执行写工具 {name}；请另起指令或手动确认"
+                    )
+                result = await self._tools.call(
+                    name,
+                    args,
+                    scope="chat",
+                    max_risk_level=None if self._allow_write else "L1",
+                    allow_ask=True,
+                )
                 status = "ok"
             except (ToolError, KeyError, Exception) as exc:
                 error_text = str(exc)
@@ -431,11 +460,23 @@ class ReadonlyChatGraph:
                 "status": status,
                 "latency_ms": latency_ms,
                 "error": error_text,
+                "trust": tool_trust,
             }
             records.append(rec)
             # 提案确认卡片（ask 模式或实盘 L3 操作）自动挂载到回复下方供人工点击确认。
             if status == "ok" and isinstance(result.get("action_card"), Mapping):
                 cards.append({"type": "action", **dict(result["action_card"])})
+            # auto 自动生效时附带 diff 与 change_log_id，供气泡展示一键回滚按钮。
+            elif status == "ok" and result.get("change_log_id") is not None:
+                cards.append(
+                    {
+                        "type": "diff_rollback",
+                        "config_key": result.get("config_key"),
+                        "old_value": result.get("old_value"),
+                        "new_value": result.get("new_value"),
+                        "change_log_id": result.get("change_log_id"),
+                    }
+                )
             # 导出文件成功时自动附加文件卡片，供 UI 直接打开、下载或定位目录。
             elif (
                 name in {"export_table", "export_report"}

@@ -20,8 +20,11 @@ from astra_trade.backend.modules.exchange.adapters.htx.client import (
     HtxWebSocketClient,
 )
 from astra_trade.backend.modules.exchange.adapters.htx.common import (
+    HtxAccountBalance,
     HtxConfig,
+    HtxFill,
     HtxOrder,
+    HtxPosition,
     HtxRateLimiter,
     build_htx_config,
 )
@@ -29,7 +32,12 @@ from astra_trade.backend.modules.exchange.adapters.htx.trading.perp import HtxPe
 from astra_trade.backend.modules.exchange.adapters.registry import LIVE_MODE
 from astra_trade.common.domain.account import ExchangeAccountConfig
 from astra_trade.common.domain.exchange import IMPLEMENTED_ACCOUNT_TYPES
-from astra_trade.common.domain.trading import ExchangeOrder
+from astra_trade.common.domain.trading import (
+    AccountSnapshot,
+    ExchangeOrder,
+    FillSnapshot,
+    PositionSnapshot,
+)
 
 logger = structlog.get_logger(__name__)
 
@@ -53,6 +61,9 @@ class HtxLiveTradingSession:
         self._ws_client: HtxWebSocketClient | None = None
         self._ws_task: asyncio.Task[None] | None = None
         self._order_events: deque[ExchangeOrder] = deque(maxlen=500)
+        self._position_events: deque[list[PositionSnapshot]] = deque(maxlen=50)
+        self._account_events: deque[AccountSnapshot] = deque(maxlen=50)
+        self._fill_events: deque[FillSnapshot] = deque(maxlen=500)
         self._needs_reconcile = False
         self._seen_disconnect = False
         self._last_reconnect_count = 0
@@ -83,23 +94,31 @@ class HtxLiveTradingSession:
         client = self._ws_client_factory()
         self._ws_client = client
         await client.start()
-        for sub_fn in (
-            client.subscribe_account,
-            client.subscribe_positions,
-            client.subscribe_orders,
-            client.subscribe_fills,
+        for topic, sub_fn in (
+            ("account", client.subscribe_account),
+            ("positions", client.subscribe_positions),
+            ("orders", client.subscribe_orders),
+            ("trade", client.subscribe_fills),
         ):
-            with suppress(Exception):
+            try:
                 await sub_fn()
+            except Exception as exc:
+                logger.warning(
+                    "htx.private_ws_subscribe_failed",
+                    account=self._config.key,
+                    topic=topic,
+                    error=str(exc),
+                )
         self._ws_task = asyncio.create_task(self._consume_private_ws(client))
         logger.info("htx.private_ws_started", account=self._config.key)
 
     async def _consume_private_ws(self, client: HtxWebSocketClient) -> None:
-        """持续消费私有推送，缓存订单变化并在重连后置位对账标志。"""
+        """持续消费私有推送，缓存订单/持仓/账户/成交变化并在重连后置位对账标志。"""
         try:
             async for message in client.messages():
                 if client.reconnect_count > self._last_reconnect_count:
                     self._last_reconnect_count = client.reconnect_count
+                    self._seen_disconnect = False
                     self._needs_reconcile = True
                 elif self._seen_disconnect and client.connected:
                     self._seen_disconnect = False
@@ -107,10 +126,23 @@ class HtxLiveTradingSession:
                 if message.kind == "error":
                     self._seen_disconnect = True
                     continue
-                if message.kind == "order" and message.orders:
+                if message.kind == "orders" and message.orders:
                     for order in message.orders:
                         if isinstance(order, HtxOrder):
                             self._order_events.append(self._adapter._to_exchange_order(order))
+                elif message.kind == "account" and isinstance(message.account, HtxAccountBalance):
+                    self._account_events.append(self._adapter._to_account(message.account))
+                elif message.kind == "positions":
+                    positions = [
+                        self._adapter._to_position(pos)
+                        for pos in message.positions
+                        if isinstance(pos, HtxPosition)
+                    ]
+                    self._position_events.append(positions)
+                elif message.kind == "trade" and message.fills:
+                    for fill in message.fills:
+                        if isinstance(fill, HtxFill) and fill.trade_id:
+                            self._fill_events.append(self._adapter._to_fill(fill))
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -145,6 +177,31 @@ class HtxLiveTradingSession:
         drained: list[ExchangeOrder] = []
         while self._order_events:
             drained.append(self._order_events.popleft())
+        return drained
+
+    def poll_account(self) -> AccountSnapshot | None:
+        """排空并返回私有 WS 收到的最新账户余额快照。"""
+        if not self._account_events:
+            return None
+        latest = self._account_events[-1]
+        self._account_events.clear()
+        return latest
+
+    def poll_positions(self) -> list[PositionSnapshot] | None:
+        """排空并返回私有 WS 收到的最新持仓快照。"""
+        if not self._position_events:
+            return None
+        latest = self._position_events[-1]
+        self._position_events.clear()
+        return latest
+
+    def poll_trade_fills(self) -> list[FillSnapshot]:
+        """排空私有 WS 收到的逐笔成交回报。"""
+        if not self._fill_events:
+            return []
+        drained: list[FillSnapshot] = []
+        while self._fill_events:
+            drained.append(self._fill_events.popleft())
         return drained
 
     async def aclose(self) -> None:
@@ -191,7 +248,7 @@ class HtxLiveTradingProvider:
         )
         ws_factory = (
             (lambda: HtxWebSocketClient(htx_config, private=True))
-            if context.config.has_credentials and context.settings.market_stream_enabled
+            if context.config.has_credentials and not context.config.demo
             else None
         )
         return HtxLiveTradingSession(

@@ -41,8 +41,7 @@ from astra_trade.desktop.styles.icons import make_icon
 from astra_trade.desktop.views.base import BasePage
 
 _MODE_LABELS: dict[str, tuple[str, str]] = {
-    "live": ("实盘启用 (live)", "success"),
-    "shadow": ("影子观察 (shadow)", "info"),
+    "live": ("确定性直通 (live)", "success"),
     "off": ("已关闭 (off)", "warning"),
 }
 
@@ -74,14 +73,14 @@ def _format_scan_item(item: dict[str, Any]) -> str:
 _REJECT_CODE_LABELS: dict[str, str] = {
     "RISK_REJECTED": "交易风控预检拒绝（如止损宽度超限、名义上限或保证金不足）",
     "G5_STOP_WIDTH": "止损宽度超出允许范围（扫描/风控上限 2.0×ATR）",
-    "SYMBOL_MISMATCH": "复核返回的决策币种与当前目标信号不一致",
-    "REVIEW_TIMEOUT": "超过信号有效期仍未完成复核，已自动过期",
+    "SYMBOL_MISMATCH": "执行目标币种与当前目标信号不一致",
+    "SIGNAL_EXPIRED": "超过信号有效期仍未成交，已自动过期",
     "START_FAILED": "策略创建或启动失败",
 }
 
 
 class SignalDetailDialog(QDialog):
-    """单条机会信号的 12 项硬闸门逐项明细与打分拆解弹窗。"""
+    """单条机会信号的 13 项硬闸门逐项明细与打分拆解弹窗。"""
 
     def __init__(self, item: dict[str, Any], parent: QWidget | None = None) -> None:
         """构建信号详情弹窗。"""
@@ -190,7 +189,7 @@ class ScanDetailDialog(QDialog):
             else datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         )
         src_text = "手动扫描" if scan.get("source") == "manual" else "定时扫盘"
-        mode = str(scan.get("mode") or "shadow")
+        mode = str(scan.get("mode") or "off")
         scanned = int(scan.get("scanned") or 0)
         created = int(scan.get("signals_created") or 0)
         candidates = int(scan.get("candidates") or 0)
@@ -356,7 +355,6 @@ class SignalsPage(BasePage):
         self.status_filter = ComboBox(self.panel)
         self.status_filter.setFixedWidth(165)
         self.status_filter.addItem("全部状态", "")
-        self.status_filter.addItem("影子记录 (shadow)", "shadow_logged")
         self.status_filter.addItem("待复核 (candidate)", "candidate")
         self.status_filter.addItem("闸门拦截 (rejected)", "gate_rejected")
         self.status_filter.addItem("LLM 否决 (vetoed)", "vetoed")
@@ -500,7 +498,7 @@ class SignalsPage(BasePage):
             scanned = int(result.get("scanned") or 0)
             created = int(result.get("signals_created") or 0)
             candidates = int(result.get("candidates") or 0)
-            mode = str(result.get("mode") or "shadow")
+            mode = str(result.get("mode") or "off")
             msg = (
                 f"手动扫描完成（{mode}）：已扫描 {scanned} 个币种，"
                 f"新增 {created} 条信号，通过闸门 {candidates} 条"
@@ -605,7 +603,7 @@ class SignalsPage(BasePage):
             QTimer.singleShot(120, _anchor_scroll)
 
     def _apply_config_summary(self, cfg: dict[str, Any]) -> None:
-        mode = str(cfg.get("mode") or "shadow").lower()
+        mode = str(cfg.get("mode") or "off").lower()
         mode_text, tone = _MODE_LABELS.get(mode, (mode, "neutral"))
         prof = str(cfg.get("scan_profile") or "swing").lower()
         prof_label = _PROFILE_LABELS.get(prof, prof)
@@ -718,8 +716,7 @@ class SignalsPage(BasePage):
         passed = sum(
             1
             for item in self._all_signals
-            if str(item.get("status") or "")
-            in {"candidate", "approved", "pending_entry", "filled", "shadow_logged"}
+            if str(item.get("status") or "") in {"candidate", "approved", "pending_entry", "filled"}
         )
         rejected = sum(
             1 for item in self._all_signals if str(item.get("status") or "") == "gate_rejected"

@@ -43,7 +43,7 @@ def build_tool_registry(
     registry = ToolRegistry()
     for tool in build_market_tools(service).definitions():
         registry.register(tool)
-    for tool in build_trading_tools(service, trade_mode=trade_mode).definitions():
+    for tool in build_trading_tools(service).definitions():
         registry.register(tool)
     if intel_runtime is not None:
         for tool in build_intel_tool_registry(intel_runtime).definitions():

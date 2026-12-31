@@ -62,13 +62,6 @@ def _to_config(row: RiskConfigRow) -> RiskConfig:
         take_profit=row.take_profit,
         enable_trading=row.enable_trading,
         global_stop=row.global_stop,
-        reverse_probe_enabled=bool(row.reverse_probe_enabled),
-        reverse_min_confidence=(
-            to_decimal(row.reverse_min_confidence)
-            if row.reverse_min_confidence is not None
-            else Decimal("0.6")
-        ),
-        reverse_cooldown_seconds=int(row.reverse_cooldown_seconds or 0),
         trailing_stop_enabled=(
             True if row.trailing_stop_enabled is None else bool(row.trailing_stop_enabled)
         ),
@@ -200,9 +193,6 @@ class RiskRepository(BaseRepository[RiskRecord]):
             row.take_profit = config.take_profit
             row.enable_trading = config.enable_trading
             row.global_stop = config.global_stop
-            row.reverse_probe_enabled = config.reverse_probe_enabled
-            row.reverse_min_confidence = config.reverse_min_confidence
-            row.reverse_cooldown_seconds = config.reverse_cooldown_seconds
             row.trailing_stop_enabled = config.trailing_stop_enabled
             row.breakeven_trigger_atr = config.breakeven_trigger_atr
             row.breakeven_fee_buffer = config.breakeven_fee_buffer

@@ -7,10 +7,9 @@ from collections.abc import Mapping
 from typing import Any
 
 from sqlalchemy import select
-from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from astra_trade.backend.infra.db import BaseRepository
+from astra_trade.backend.infra.db import BaseRepository, upsert_rows
 from astra_trade.backend.modules.agent.models.entity import GateConfigRow
 from astra_trade.backend.modules.market.service import (
     GATE_RULE_SPECS,
@@ -116,32 +115,28 @@ class GateRepository(BaseRepository[GateConfigRow]):
                     )
                 ).all()
             )
-            added = 0
-            for spec in GATE_RULE_SPECS:
-                if spec.code in existing:
-                    continue
-                stmt = (
-                    sqlite_insert(GateConfigRow)
-                    .values(
-                        exchange_id=ex_id,
-                        account_id=acc_id,
-                        gate_code=spec.code,
-                        priority_order=spec.priority_order,
-                        enabled=spec.default_enabled,
-                        params_json=json.dumps(default_gate_params(spec.code), ensure_ascii=False),
-                        updated_at_ms=now,
-                    )
-                    .on_conflict_do_nothing(
-                        index_elements=[
-                            GateConfigRow.exchange_id,
-                            GateConfigRow.account_id,
-                            GateConfigRow.gate_code,
-                        ]
-                    )
+            missing_rows = [
+                {
+                    "exchange_id": ex_id,
+                    "account_id": acc_id,
+                    "gate_code": spec.code,
+                    "priority_order": spec.priority_order,
+                    "enabled": spec.default_enabled,
+                    "params_json": json.dumps(default_gate_params(spec.code), ensure_ascii=False),
+                    "updated_at_ms": now,
+                }
+                for spec in GATE_RULE_SPECS
+                if spec.code not in existing
+            ]
+            if missing_rows:
+                await upsert_rows(
+                    session,
+                    GateConfigRow,
+                    missing_rows,
+                    index_elements=["exchange_id", "account_id", "gate_code"],
+                    ignore_conflicts=True,
                 )
-                await session.execute(stmt)
-                added += 1
-            return added
+            return len(missing_rows)
 
         return await self._write(_op)
 

@@ -15,7 +15,6 @@ from astra_trade.backend.modules.agent.auto.common import AgentAction, AgentDeci
 from astra_trade.backend.modules.agent.auto.service.context_builder import ContextBuilderMixin
 from astra_trade.backend.modules.agent.auto.service.decision_executor import DecisionExecutorMixin
 from astra_trade.backend.modules.agent.auto.service.result import AgentRunResult, _ModelUsage
-from astra_trade.backend.modules.agent.auto.service.reverse_probe import ReverseProbeMixin
 from astra_trade.backend.modules.agent.auto.workflow import WorkflowResult, WorkflowRunner
 from astra_trade.backend.modules.agent.common import (
     _ACTIVE_STRATEGY_STATUSES,
@@ -37,7 +36,7 @@ def agent_repository() -> AgentRepository:
     return AgentRepository.default()
 
 
-class AgentService(ContextBuilderMixin, DecisionExecutorMixin, ReverseProbeMixin):
+class AgentService(ContextBuilderMixin, DecisionExecutorMixin):
     """Agent 分析与执行编排。"""
 
     def __init__(
@@ -280,7 +279,7 @@ class AgentService(ContextBuilderMixin, DecisionExecutorMixin, ReverseProbeMixin
                 exchange_id=int(scope["exchange_id"]),
                 account_id=int(scope["account_id"]),
             )
-            return str(cfg.get("mode") or "shadow").strip().lower()
+            return str(cfg.get("mode") or "off").strip().lower()
         except Exception as exc:
             logger.warning("agent.setup_config_unavailable", error=str(exc))
             return "off"

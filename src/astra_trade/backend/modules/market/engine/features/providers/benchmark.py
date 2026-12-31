@@ -107,10 +107,20 @@ class BenchmarkFeatureProvider:
             ),
         ]
 
-    def compute(self, bundle: DataBundle) -> dict[str, Any]:
+    def compute(self, bundle: DataBundle, *, base_timeframe: str | None = None) -> dict[str, Any]:
         """计算截面最新已收盘 K 线的相对 BTC 强弱指标。"""
         if bundle.symbol.upper().startswith("BTC-"):
-            sym_f = bundle.frame("1h") or bundle.frame("4h")
+            candidates = (
+                (base_timeframe, "1h", "15m", "4h") if base_timeframe else ("1h", "15m", "4h")
+            )
+            sym_f: BarFrame | None = None
+            for tf in candidates:
+                if not tf:
+                    continue
+                cand = bundle.frame(tf)
+                if cand is not None and not cand.is_empty:
+                    sym_f = cand
+                    break
             btc_dir = (
                 float(_trend_dir_series(sym_f)[-1]) if sym_f is not None and len(sym_f) else 0.0
             )
@@ -120,7 +130,7 @@ class BenchmarkFeatureProvider:
                 f"sym.{self.namespace}.btc_trend_dir": btc_dir,
             }
 
-        sym_f, bench_f = _pick_ref_pair(bundle)
+        sym_f, bench_f = _pick_ref_pair(bundle, preferred_tf=base_timeframe)
         if sym_f is None or bench_f is None:
             return {
                 f"sym.{self.namespace}.rs_vs_btc_4h": None,
@@ -166,18 +176,18 @@ class BenchmarkFeatureProvider:
                 f"sym.{self.namespace}.btc_trend_dir": _trend_dir_series(base),
             }
 
-        bench_f = bundle.benchmark_bars.get(normalize_timeframe(base_timeframe))
-        if bench_f is None or bench_f.is_empty:
+        sym_f, bench_f = _pick_ref_pair(bundle, preferred_tf=base_timeframe)
+        if sym_f is None or bench_f is None:
             return {
                 f"sym.{self.namespace}.rs_vs_btc_4h": np.full(n, np.nan, dtype=np.float64),
                 f"sym.{self.namespace}.rs_vs_btc_24h": np.full(n, np.nan, dtype=np.float64),
                 f"sym.{self.namespace}.btc_trend_dir": np.full(n, np.nan, dtype=np.float64),
             }
-        step = timeframe_ms(base.timeframe) or 3_600_000
+        step = timeframe_ms(sym_f.timeframe) or 3_600_000
         bars_4h = max(1, round((4 * 3_600_000) / step))
         bars_24h = max(1, round((24 * 3_600_000) / step))
-        sym_r4 = _pct_return_series(base.close, bars_4h)
-        sym_r24 = _pct_return_series(base.close, bars_24h)
+        sym_r4 = align_series_to_base(sym_f, _pct_return_series(sym_f.close, bars_4h), base)
+        sym_r24 = align_series_to_base(sym_f, _pct_return_series(sym_f.close, bars_24h), base)
         btc_r4 = align_series_to_base(bench_f, _pct_return_series(bench_f.close, bars_4h), base)
         btc_r24 = align_series_to_base(bench_f, _pct_return_series(bench_f.close, bars_24h), base)
         btc_dir = align_series_to_base(bench_f, _trend_dir_series(bench_f), base)

@@ -91,7 +91,7 @@ class ReportRunDTO(BaseModel):
     fact_snapshot: dict[str, Any] = Field(default_factory=dict)
     summary_md: str = ""
     report_path: str = ""
-    proposals: list[dict[str, Any]] = Field(default_factory=list)
+    proposals: list[ProposalDTO] = Field(default_factory=list)
     proposal_status: str = "none"
     model: str = ""
     tokens_used: int = 0

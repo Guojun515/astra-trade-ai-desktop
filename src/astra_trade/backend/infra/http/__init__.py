@@ -6,6 +6,13 @@ from astra_trade.backend.infra.http.auth import (
     require_auth,
     verify_ws_token,
 )
+from astra_trade.backend.infra.http.dependencies import (
+    get_agent_runtime,
+    get_app_settings,
+    get_manager,
+    get_optional_agent_runtime,
+    get_trading_runtime,
+)
 from astra_trade.backend.infra.http.errors import (
     AppError,
     BadRequestError,
@@ -43,6 +50,11 @@ __all__ = [
     "TokenAuthProvider",
     "UnauthorizedError",
     "attach_http_middlewares",
+    "get_agent_runtime",
+    "get_app_settings",
+    "get_manager",
+    "get_optional_agent_runtime",
+    "get_trading_runtime",
     "register_exception_handlers",
     "require_auth",
     "verify_ws_token",

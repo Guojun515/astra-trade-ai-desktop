@@ -602,7 +602,7 @@ def build_chat_tools(deps: ChatToolDeps) -> ToolRegistry:
                 "修改周期时校验 触发 < 结构 ≤ 大势，并自动记忆到对应扫盘周期预设。"
                 "询问模式下会生成确认卡片，自动模式下直接生效（强制止损与 API 凭证永远禁止修改）。",
                 update_setting,
-                write=True,
+                risk_level="L2",
                 enabled_for=("chat",),
                 schema={
                     "type": "object",
@@ -655,7 +655,7 @@ def build_chat_tools(deps: ChatToolDeps) -> ToolRegistry:
                 "账户安全底线（交易开关、全局停止、强制止损、最大杠杆、总名义额度）永不覆盖；"
                 "询问模式下会生成确认卡片，自动模式下直接生效。",
                 apply_trading_profile,
-                write=True,
+                risk_level="L2",
                 enabled_for=("chat",),
                 schema={
                     "type": "object",

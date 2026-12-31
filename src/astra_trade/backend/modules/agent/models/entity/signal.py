@@ -109,7 +109,7 @@ class SetupConfigRow(Base):
     trend_timeframe: Mapped[str] = mapped_column(String(16), default="1d")
     structure_timeframe: Mapped[str] = mapped_column(String(16), default="4h")
     trigger_timeframe: Mapped[str] = mapped_column(String(16), default="1h")
-    bar_close_delay_seconds: Mapped[int] = mapped_column(Integer, default=20)
+    bar_close_delay_seconds: Mapped[int] = mapped_column(Integer, default=2)
     enabled_setups_json: Mapped[str] = mapped_column(
         Text, default='["trend_pullback","range_reversion"]'
     )

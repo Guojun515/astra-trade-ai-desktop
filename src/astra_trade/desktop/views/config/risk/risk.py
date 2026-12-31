@@ -48,11 +48,6 @@ from astra_trade.desktop.utils.labels import RISK_TAKE_PROFIT_MODE
 from astra_trade.desktop.views.base import BasePage
 from astra_trade.desktop.views.config.risk.risk_override_dialog import RiskOverrideDialog
 
-# 置信度是模型自评的把握程度，需要在界面上说清楚它不是胜率或系统测算的风险值。
-_REVERSE_CONFIDENCE_HINT = (
-    "置信度是 AI 对「现在反手」这一判断的自评把握（0~1），由模型自己给出，"
-    "不是历史胜率，也不是系统测算的风险值。低于此值不反手；0 表示不限制。"
-)
 # 页面每 10 秒自动刷新一次，有未保存修改时必须给出明确提示。
 _UNSAVED_HINT = "有未保存的修改：自动刷新不会覆盖表单，点「保存风控配置」生效，或「重置」放弃。"
 
@@ -326,55 +321,6 @@ class RiskPage(BasePage):
         top.addWidget(self.stop_panel, 1)
         global_layout.addLayout(top)
 
-        # AI 反向研判
-        self.reverse_panel = Panel(
-            "AI 反向研判",
-            "AI 平仓后是否允许再研判一次并反手开反向单；反手单仍需通过风控预检与强制止损。",
-            global_tab,
-        )
-        self.reverse_probe_enabled = ToggleSwitch(tokens, self.reverse_panel)
-        self.reverse_state = StatusBadge("已关闭", "warning", self.reverse_panel)
-        self.reverse_probe_enabled.toggled.connect(self._sync_reverse_state)
-        self.reverse_panel.add_widget(
-            SwitchRow(
-                "允许平仓后反向研判",
-                "开启后，AI 平掉多单会再研判一次是否反手做空（平空则反手做多）；关闭则只平仓。",
-                self.reverse_probe_enabled,
-                trailing=self.reverse_state,
-                parent=self.reverse_panel,
-            )
-        )
-        reverse_grid = FieldGrid(columns=2, parent=self.reverse_panel)
-        self.reverse_min_confidence = QDoubleSpinBox(self.reverse_panel)
-        self.reverse_min_confidence.setRange(0.0, 1.0)
-        self.reverse_min_confidence.setDecimals(2)
-        self.reverse_min_confidence.setSingleStep(0.05)
-        self.reverse_min_confidence.setValue(0.6)
-        self.reverse_min_confidence.setToolTip(_REVERSE_CONFIDENCE_HINT)
-        self.reverse_cooldown_minutes = QSpinBox(self.reverse_panel)
-        self.reverse_cooldown_minutes.setRange(0, 1440)
-        self.reverse_cooldown_minutes.setValue(15)
-        self.reverse_cooldown_minutes.setSuffix(" 分钟")
-        reverse_grid.add(
-            Field(
-                "最低置信度",
-                _expanding(self.reverse_min_confidence),
-                width=0,
-                hint=_REVERSE_CONFIDENCE_HINT,
-                parent=self.reverse_panel,
-            )
-        )
-        reverse_grid.add(
-            Field(
-                "冷却时间",
-                _expanding(self.reverse_cooldown_minutes),
-                width=0,
-                hint="同一交易对两次反手的最小间隔；0 表示不冷却",
-                parent=self.reverse_panel,
-            )
-        )
-        self.reverse_panel.add_widget(reverse_grid)
-        global_layout.addWidget(self.reverse_panel)
         global_layout.addStretch(1)
 
         # Tab 2: 交易对覆盖 --------------------------------------------------
@@ -433,8 +379,6 @@ class RiskPage(BasePage):
             self.breakeven_trigger_atr,
             self.breakeven_fee_buffer_pct,
             self.trailing_stop_atr,
-            self.reverse_min_confidence,
-            self.reverse_cooldown_minutes,
         ):
             box.valueChanged.connect(self._mark_dirty)
         self.max_position_amount.valueChanged.connect(self._refresh_risk_estimate)
@@ -444,7 +388,6 @@ class RiskPage(BasePage):
         for toggle in (
             self.enable_trading,
             self.trailing_stop_enabled,
-            self.reverse_probe_enabled,
         ):
             toggle.toggled.connect(self._mark_dirty)
 
@@ -468,7 +411,6 @@ class RiskPage(BasePage):
         """主题切换后刷新自绘开关。"""
         self.enable_trading.set_tokens(tokens)
         self.stop_loss_enabled.set_tokens(tokens)
-        self.reverse_probe_enabled.set_tokens(tokens)
 
     def _refresh_risk_estimate(self) -> None:
         """根据单策略名义上限、ATR 倍数与当前账户权益动态估算只读单笔止损风险。"""
@@ -486,20 +428,6 @@ class RiskPage(BasePage):
             self.risk_estimate_label.setText(
                 f"约 {est_loss:,.2f} USDT（按 {est_stop_pct * 100:.2f}% 参考止损幅度估算）"
             )
-
-    def _sync_reverse_state(self, enabled: bool) -> None:
-        """同步反向研判开关状态徽章与衍生参数未生效提示。"""
-        self.reverse_state.set_status("已开启" if enabled else "已关闭", None)
-        self.reverse_state.set_tone("success" if enabled else "warning")
-        self.reverse_min_confidence.setEnabled(enabled)
-        self.reverse_cooldown_minutes.setEnabled(enabled)
-        if enabled:
-            self.reverse_min_confidence.setToolTip(_REVERSE_CONFIDENCE_HINT)
-            self.reverse_cooldown_minutes.setToolTip("同一币种连续两次反向探测的最小冷却时间")
-        else:
-            disabled_tip = "未生效：当前已关闭「反向探测」，开启后此参数才生效"
-            self.reverse_min_confidence.setToolTip(disabled_tip)
-            self.reverse_cooldown_minutes.setToolTip(disabled_tip)
 
     def _sync_enable_state(self, enabled: bool) -> None:
         """同步交易开关状态徽章。"""
@@ -692,14 +620,6 @@ class RiskPage(BasePage):
                 self.take_profit.setValue(float(config["take_profit"]))
             self.enable_trading.setChecked(bool(config.get("enable_trading")))
             self._sync_enable_state(self.enable_trading.isChecked())
-            self.reverse_probe_enabled.setChecked(bool(config.get("reverse_probe_enabled")))
-            self._sync_reverse_state(self.reverse_probe_enabled.isChecked())
-            confidence = config.get("reverse_min_confidence")
-            self.reverse_min_confidence.setValue(
-                float(confidence) if confidence not in (None, "") else 0.6
-            )
-            cooldown = config.get("reverse_cooldown_seconds")
-            self.reverse_cooldown_minutes.setValue(round(float(cooldown or 0) / 60))
             self.stop_loss_enabled.setChecked(bool(config.get("stop_loss_enabled", True)))
             self.trailing_stop_enabled.setChecked(bool(config.get("trailing_stop_enabled", True)))
             trigger_atr = config.get("breakeven_trigger_atr")
@@ -763,9 +683,6 @@ class RiskPage(BasePage):
             "breakeven_trigger_atr": str(self.breakeven_trigger_atr.value()),
             "breakeven_fee_buffer": str(round(self.breakeven_fee_buffer_pct.value() / 100.0, 6)),
             "trailing_stop_atr": str(self.trailing_stop_atr.value()),
-            "reverse_probe_enabled": self.reverse_probe_enabled.isChecked(),
-            "reverse_min_confidence": str(self.reverse_min_confidence.value()),
-            "reverse_cooldown_seconds": int(self.reverse_cooldown_minutes.value() * 60),
         }
 
     def save(self) -> None:
@@ -800,9 +717,6 @@ class RiskPage(BasePage):
             "breakeven_trigger_atr": self.breakeven_trigger_atr.value(),
             "breakeven_fee_buffer": round(self.breakeven_fee_buffer_pct.value() / 100.0, 6),
             "trailing_stop_atr": self.trailing_stop_atr.value(),
-            "reverse_probe_enabled": self.reverse_probe_enabled.isChecked(),
-            "reverse_min_confidence": self.reverse_min_confidence.value(),
-            "reverse_cooldown_seconds": int(self.reverse_cooldown_minutes.value() * 60),
         }
         result = self.context.call("update_risk_config", payload, **self.account_args())
         if not isinstance(result, dict):

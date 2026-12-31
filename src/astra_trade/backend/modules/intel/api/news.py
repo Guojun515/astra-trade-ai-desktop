@@ -51,8 +51,8 @@ async def intel_news_detail(
         return IntelNewsDetailResponse.model_validate({"error": "舆情服务不可用"})
     try:
         res = await intel.get_news_detail(item_id)
-    except Exception as exc:
-        return IntelNewsDetailResponse.model_validate({"error": str(exc)})
+    except Exception:
+        return IntelNewsDetailResponse.model_validate({"error": "查询新闻详情失败"})
     payload = dict(res) if isinstance(res, dict) else {"error": "invalid_response"}
     return IntelNewsDetailResponse.model_validate(payload)
 

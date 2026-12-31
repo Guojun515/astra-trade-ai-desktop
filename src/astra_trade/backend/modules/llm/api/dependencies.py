@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
-from typing import Any
+from typing import Any, cast
 
 from fastapi import Request
 
@@ -33,7 +33,7 @@ def get_token_summary_loader(request: Request) -> Callable[[], Awaitable[dict[st
     cb = getattr(request.app.state, "agent_token_summary", None)
     if not callable(cb):
         raise ServiceUnavailableError("后台服务暂不可用: 未注入 Agent 查询服务")
-    return cb  # type: ignore[no-any-return]
+    return cast(Callable[[], Awaitable[dict[str, Any]]], cb)
 
 
 def get_model_calls_loader(
@@ -43,7 +43,7 @@ def get_model_calls_loader(
     cb = getattr(request.app.state, "agent_model_calls", None)
     if not callable(cb):
         raise ServiceUnavailableError("后台服务暂不可用: 未注入 Agent 查询服务")
-    return cb  # type: ignore[no-any-return]
+    return cast(Callable[[str | None, int], Awaitable[list[dict[str, Any]]]], cb)
 
 
 __all__ = [

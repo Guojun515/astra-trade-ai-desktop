@@ -82,8 +82,8 @@ async def test_analytics_tools_respect_global_redaction_and_chat_isolation(tmp_p
     )
     svc = ToolService(build_chat_tools(deps))
 
-    chat_names = {s["name"] for s in svc.specs(consumer="chat")}
-    auto_names = {s["name"] for s in svc.specs(consumer="auto")}
+    chat_names = {s["name"] for s in svc.specs(scope="chat")}
+    report_names = {s["name"] for s in svc.specs(scope="report")}
     expected = {
         "list_fills",
         "get_strategy_history",
@@ -92,19 +92,19 @@ async def test_analytics_tools_respect_global_redaction_and_chat_isolation(tmp_p
         "get_agent_config_safe",
     }
     assert expected <= chat_names
-    assert not (expected & auto_names)
+    assert not (expected & report_names)
 
     # 未开启金额脱敏：金额保持精确值，密钥仍强制脱敏
-    res_raw = await svc.call("list_fills", {"symbol": "LINK-USDT"}, consumer="chat")
+    res_raw = await svc.call("list_fills", {"symbol": "LINK-USDT"}, scope="chat")
     assert res_raw["summary"]["total_fee"] == "0.12"
     assert res_raw["items"][0]["price"] == "47000"
-    cfg_raw = await svc.call("get_agent_config_safe", {}, consumer="chat")
+    cfg_raw = await svc.call("get_agent_config_safe", {}, scope="chat")
     assert cfg_raw["api_key"] == "[REDACTED]"
     assert cfg_raw["local_token"] == "[REDACTED]"
 
     # 开启全局金额脱敏：所有金额字段统一遮蔽为 ***，非金额统计字段保留
     flag["mask"] = True
-    res_masked = await svc.call("list_fills", {"symbol": "LINK-USDT"}, consumer="chat")
+    res_masked = await svc.call("list_fills", {"symbol": "LINK-USDT"}, scope="chat")
     assert res_masked["summary"]["fill_count"] == 2
     assert res_masked["summary"]["win_rate"] == 0.5
     assert res_masked["summary"]["total_fee"] == "***"
@@ -112,7 +112,7 @@ async def test_analytics_tools_respect_global_redaction_and_chat_isolation(tmp_p
     assert res_masked["summary"]["net_pnl"] == "***"
     assert res_masked["items"][0]["price"] == "***"
 
-    sh_masked = await svc.call("get_strategy_history", {}, consumer="chat")
+    sh_masked = await svc.call("get_strategy_history", {}, scope="chat")
     assert sh_masked["quality"]["orphan_status_count"] == 1
     assert sh_masked["items"][0]["budget"] == "***"
 
@@ -124,7 +124,7 @@ async def test_analytics_tools_respect_global_redaction_and_chat_isolation(tmp_p
             "include_outcomes": True,
             "since_ms": 1798024800000,
         },
-        consumer="chat",
+        scope="chat",
     )
     assert seen_since == [1798024800000]
     assert sig_res["summary"]["count"] == 1

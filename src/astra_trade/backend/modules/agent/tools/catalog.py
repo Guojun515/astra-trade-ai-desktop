@@ -47,7 +47,6 @@ class ExposedToolSpec:
             name=self.name,
             description=self.description,
             handler=self.handler,
-            write=self.risk_level != "L0",
             args_model=self.args_model,
             risk_level=self.risk_level,
             idempotent=self.idempotent,

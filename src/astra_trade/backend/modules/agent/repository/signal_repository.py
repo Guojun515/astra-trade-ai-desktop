@@ -7,11 +7,10 @@ from collections.abc import Mapping, Sequence
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import bindparam, desc, func, select, text, update
-from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy import bindparam, desc, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from astra_trade.backend.infra.db import BaseRepository
+from astra_trade.backend.infra.db import BaseRepository, upsert_rows
 from astra_trade.backend.modules.agent.models.entity import (
     FactorReport,
     MarketSignal,
@@ -32,8 +31,8 @@ def _dec_str(value: Decimal | None) -> str | None:
 _REJECT_CODE_LABELS: dict[str, str] = {
     "RISK_REJECTED": "交易风控预检拒绝（如止损宽度超限、名义上限或保证金不足）",
     "G5_STOP_WIDTH": "止损宽度超出允许范围（扫描/风控上限 2.0×ATR）",
-    "SYMBOL_MISMATCH": "复核返回的决策币种与当前目标信号不一致",
-    "REVIEW_TIMEOUT": "超过信号有效期仍未完成复核，已自动过期",
+    "SYMBOL_MISMATCH": "执行目标币种与信号不一致",
+    "SIGNAL_EXPIRED": "超过信号有效期仍未成交，已自动过期",
     "START_FAILED": "策略创建或启动失败",
 }
 
@@ -233,7 +232,7 @@ class SignalRepository(BaseRepository[MarketSignal]):
         self,
         *,
         now_ms: int | None = None,
-        reject_code: str = "REVIEW_TIMEOUT",
+        reject_code: str = "SIGNAL_EXPIRED",
     ) -> int:
         """将已超过 ``valid_until_ms`` 仍停留在 ``candidate`` 的信号自动标记为 ``expired``。"""
         ts = now_ms if now_ms is not None else utc_now_ms()
@@ -373,38 +372,41 @@ class SignalRepository(BaseRepository[MarketSignal]):
     async def upsert_outcome(self, payload: Mapping[str, Any]) -> None:
         """写入或更新单条信号在指定窗口的事后结果统计。"""
         now = utc_now_ms()
-        stmt = sqlite_insert(SignalOutcome).values(
-            signal_id=str(payload["signal_id"]),
-            horizon=str(payload["horizon"]),
-            entry_touched=bool(payload.get("entry_touched", False)),
-            mfe_r=Decimal(str(payload.get("mfe_r", "0"))),
-            mae_r=Decimal(str(payload.get("mae_r", "0"))),
-            hit_t1_first=bool(payload.get("hit_t1_first", False)),
-            hit_stop_first=bool(payload.get("hit_stop_first", False)),
-            simulated_r=Decimal(str(payload.get("simulated_r", "0"))),
-            realized_r=(
-                Decimal(str(payload["realized_r"]))
-                if payload.get("realized_r") is not None
-                else None
-            ),
-            computed_at_ms=int(payload.get("computed_at_ms") or now),
+        realized = (
+            Decimal(str(payload["realized_r"])) if payload.get("realized_r") is not None else None
         )
-        stmt = stmt.on_conflict_do_update(
-            index_elements=[SignalOutcome.signal_id, SignalOutcome.horizon],
-            set_={
-                "entry_touched": stmt.excluded.entry_touched,
-                "mfe_r": stmt.excluded.mfe_r,
-                "mae_r": stmt.excluded.mae_r,
-                "hit_t1_first": stmt.excluded.hit_t1_first,
-                "hit_stop_first": stmt.excluded.hit_stop_first,
-                "simulated_r": stmt.excluded.simulated_r,
-                # 避免后续窗口重算时把已回填的真实 realized_r 覆盖回 NULL。
-                "realized_r": func.coalesce(stmt.excluded.realized_r, SignalOutcome.realized_r),
-                "computed_at_ms": stmt.excluded.computed_at_ms,
-            },
-        )
+        row_data = {
+            "signal_id": str(payload["signal_id"]),
+            "horizon": str(payload["horizon"]),
+            "entry_touched": bool(payload.get("entry_touched", False)),
+            "mfe_r": Decimal(str(payload.get("mfe_r", "0"))),
+            "mae_r": Decimal(str(payload.get("mae_r", "0"))),
+            "hit_t1_first": bool(payload.get("hit_t1_first", False)),
+            "hit_stop_first": bool(payload.get("hit_stop_first", False)),
+            "simulated_r": Decimal(str(payload.get("simulated_r", "0"))),
+            "realized_r": realized,
+            "computed_at_ms": int(payload.get("computed_at_ms") or now),
+        }
+        update_fields = [
+            "entry_touched",
+            "mfe_r",
+            "mae_r",
+            "hit_t1_first",
+            "hit_stop_first",
+            "simulated_r",
+            "computed_at_ms",
+        ]
+        # 避免后续窗口重算时把已回填的真实 realized_r 覆盖回 NULL。
+        if realized is not None:
+            update_fields.append("realized_r")
         async with self._session_factory() as session:
-            await session.execute(stmt)
+            await upsert_rows(
+                session,
+                SignalOutcome,
+                [row_data],
+                index_elements=["signal_id", "horizon"],
+                update_fields=update_fields,
+            )
             await session.commit()
 
     async def list_signals_needing_realized_r(self, *, limit: int = 200) -> list[dict[str, Any]]:
@@ -558,6 +560,40 @@ class SignalRepository(BaseRepository[MarketSignal]):
         async with self._session_factory() as session:
             session.add(row)
             await session.commit()
+
+    async def list_factor_reports(
+        self,
+        *,
+        symbol: str | None = None,
+        horizon: str | None = None,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        """读取最新因子评估报告（供 ``factor_health`` 定时报告与研究面板读取）。"""
+        stmt = select(FactorReport)
+        if symbol:
+            stmt = stmt.where(FactorReport.symbol == str(symbol).strip().upper())
+        if horizon:
+            stmt = stmt.where(FactorReport.horizon == str(horizon).strip())
+        stmt = stmt.order_by(desc(FactorReport.evaluated_at_ms)).limit(max(1, min(500, limit)))
+        async with self._session_factory() as session:
+            rows = (await session.scalars(stmt)).all()
+            return [
+                {
+                    "provider_namespace": row.provider_namespace,
+                    "provider_version": row.provider_version,
+                    "feature_key": row.feature_key,
+                    "symbol": row.symbol,
+                    "horizon": row.horizon,
+                    "conditional_setup": row.conditional_setup,
+                    "sample_size": int(row.sample_size),
+                    "ic_mean": _dec_str(row.ic_mean),
+                    "rank_ic_mean": _dec_str(row.rank_ic_mean),
+                    "ic_ir": _dec_str(row.ic_ir),
+                    "top_bottom_spread_r": _dec_str(row.top_bottom_spread_r),
+                    "evaluated_at_ms": int(row.evaluated_at_ms),
+                }
+                for row in rows
+            ]
 
     async def summarize_performance(
         self,

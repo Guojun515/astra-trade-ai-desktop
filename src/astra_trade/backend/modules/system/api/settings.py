@@ -24,7 +24,6 @@ from astra_trade.backend.modules.system.models.dto import (
 from astra_trade.common.domain.kline_session import normalize_kline_session_mode
 
 router = APIRouter(prefix="/api", tags=["settings"], dependencies=[Depends(require_auth)])
-_system_service.register_default_rollback_handlers()
 
 
 @router.get("/ui/settings", response_model=UiSettingsDTO)

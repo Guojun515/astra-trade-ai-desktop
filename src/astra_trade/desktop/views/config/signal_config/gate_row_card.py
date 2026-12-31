@@ -101,6 +101,7 @@ class GateRowCard(QFrame):
 
         s_layout.addStretch(1)
 
+        self.shared_lbl: QLabel | None = None
         shared = item.get("shared_globals") or []
         if shared:
             parts = [
@@ -108,9 +109,9 @@ class GateRowCard(QFrame):
                 for g in shared
                 if isinstance(g, dict)
             ]
-            shared_lbl = QLabel(f"全局共用 · 只读：{'，'.join(parts)}", summary_bar)
-            shared_lbl.setStyleSheet(f"color: {tokens.muted}; font-size: 11px;")
-            s_layout.addWidget(shared_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
+            self.shared_lbl = QLabel(f"全局共用 · 只读：{'，'.join(parts)}", summary_bar)
+            self.shared_lbl.setStyleSheet(f"color: {tokens.muted}; font-size: 11px;")
+            s_layout.addWidget(self.shared_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
 
         root.addWidget(summary_bar)
 
@@ -167,7 +168,7 @@ class GateRowCard(QFrame):
                     p_row.addWidget(sp_i)
                 else:
                     sp_f = QDoubleSpinBox(body)
-                    sp_f.setDecimals(2)
+                    sp_f.setDecimals(4 if ptype == "decimal" and step_v < 0.01 else 2)
                     sp_f.setRange(min_v, max_v)
                     sp_f.setSingleStep(step_v)
                     sp_f.setValue(float(raw_val or 0))
@@ -221,6 +222,14 @@ class GateRowCard(QFrame):
         """使用服务端最新闸门数据刷新卡片显示与私有参数。"""
         self._item = dict(item)
         self.set_checked_quietly(bool(item.get("enabled", True)))
+        shared = item.get("shared_globals") or []
+        if self.shared_lbl is not None and shared:
+            parts = [
+                f"{g.get('label', g.get('key'))}={g.get('value')}"
+                for g in shared
+                if isinstance(g, dict)
+            ]
+            self.shared_lbl.setText(f"全局共用 · 只读：{'，'.join(parts)}")
         for p in item.get("params") or []:
             if not isinstance(p, dict):
                 continue
