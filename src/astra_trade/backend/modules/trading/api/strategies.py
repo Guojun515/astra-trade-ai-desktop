@@ -57,7 +57,7 @@ async def edit_strategy(
     """编辑未启动策略；策略归属于所选账户。"""
     try:
         data = await _service.edit_strategy_from_runtime(
-            runtime, selected, strategy_id, body.model_dump(exclude_none=True)
+            runtime, selected, strategy_id, body.model_dump(exclude_unset=True)
         )
     except AppError:
         raise
@@ -77,7 +77,7 @@ async def create_strategy(
     """创建策略；策略归属于所选账户。"""
     try:
         data = await _service.create_strategy_from_runtime(
-            runtime, selected, body.model_dump(exclude_none=True)
+            runtime, selected, body.model_dump(exclude_unset=True)
         )
     except AppError:
         raise

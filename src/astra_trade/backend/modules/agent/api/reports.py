@@ -92,7 +92,7 @@ async def update_report_task(
 ) -> ReportTaskDTO:
     """更新定时报告任务。"""
     try:
-        row = await svc.update_task(task_id, body.model_dump(exclude_none=True))
+        row = await svc.update_task(task_id, body.model_dump(exclude_unset=True))
     except ReportNotFoundError as exc:
         raise NotFoundError(str(exc)) from exc
     except ReportValidationError as exc:
