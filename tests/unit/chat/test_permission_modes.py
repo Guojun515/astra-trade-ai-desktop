@@ -72,7 +72,7 @@ async def test_permission_modes_read_only_ask_auto_and_l4_blocks(
     tmp_path: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """验证 read_only 隐藏写工具、ask 提案需确认后生效、auto 直改且 L4 恒被拒绝。"""
-    import astra_trade.backend.modules.agent.chat.service.chat_service as chat_svc_mod
+    import astra_trade.backend.modules.agent.chat.service.chat_actions as chat_actions_mod
     from astra_trade.common.config import get_settings
 
     audit_calls: list[dict[str, Any]] = []
@@ -97,7 +97,7 @@ async def test_permission_modes_read_only_ask_auto_and_l4_blocks(
         )
         return {"ok": True}
 
-    monkeypatch.setattr(chat_svc_mod, "record_config_change", _fake_record_config_change)
+    monkeypatch.setattr(chat_actions_mod, "record_config_change", _fake_record_config_change)
 
     trading = _FakeTradingService()
     settings = get_settings().model_copy(update={"data_dir": tmp_path})
@@ -245,7 +245,8 @@ async def test_setup_config_exposed_in_ask_and_auto_modes(
     tmp_path: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """机会引擎 setup.* 参数在 ask/auto 下可读可改，降低门槛按 L3 分类。"""
-    import astra_trade.backend.modules.agent.chat.service.chat_service as chat_svc_mod
+    import astra_trade.backend.modules.agent.chat.service.chat_actions as chat_actions_mod
+    import astra_trade.backend.modules.agent.chat.service.chat_tools_builder as chat_tools_mod
     from astra_trade.common.config import get_settings
 
     setup_state: dict[str, Any] = {
@@ -286,8 +287,9 @@ async def test_setup_config_exposed_in_ask_and_auto_modes(
     async def _fake_audit(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
         return {"ok": True}
 
-    monkeypatch.setattr(chat_svc_mod, "SignalRepository", _FakeSignalRepo)
-    monkeypatch.setattr(chat_svc_mod, "record_config_change", _fake_audit)
+    monkeypatch.setattr(chat_actions_mod, "SignalRepository", _FakeSignalRepo)
+    monkeypatch.setattr(chat_tools_mod, "SignalRepository", _FakeSignalRepo)
+    monkeypatch.setattr(chat_actions_mod, "record_config_change", _fake_audit)
 
     settings = get_settings().model_copy(update={"data_dir": tmp_path})
     rt = ChatRuntime(settings=settings, session_factory=object())

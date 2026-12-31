@@ -24,15 +24,7 @@ LEGACY_HTTP_EXCEPTION_FILES: frozenset[str] = frozenset()
 
 LEGACY_API_INFRA_DB_FILES: frozenset[str] = frozenset()
 
-LEGACY_MYPY_DISABLE_FILES: frozenset[str] = frozenset(
-    {
-        "modules/agent/auto/service/agent_api_service.py",
-        "modules/agent/auto/service/context_builder.py",
-        "modules/agent/auto/service/decision_executor.py",
-        "modules/agent/auto/service/reverse_probe.py",
-        "modules/trading/service/query_service.py",
-    }
-)
+LEGACY_MYPY_DISABLE_FILES: frozenset[str] = frozenset()
 
 LEGACY_MISSING_RESPONSE_MODEL_COUNTS: dict[str, int] = {}
 

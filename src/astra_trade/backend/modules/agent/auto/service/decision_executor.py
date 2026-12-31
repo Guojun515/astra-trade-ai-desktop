@@ -1,17 +1,13 @@
-# mypy: disable-error-code="attr-defined"
 """决策执行混入。
 
 提供 AgentService 的决策执行方法。
 """
 
-
-# pyright: reportAttributeAccessIssue=false
-
 from __future__ import annotations
 
 from collections.abc import Mapping
 from decimal import ROUND_DOWN, Decimal, InvalidOperation
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import structlog
 
@@ -32,6 +28,10 @@ from astra_trade.backend.modules.agent.common import (
 from astra_trade.common.domain.agent import AgentTradeMode
 from astra_trade.common.utils.time import utc_now_ms
 
+if TYPE_CHECKING:
+    from astra_trade.backend.modules.agent.repository import AgentRepository
+    from astra_trade.backend.modules.trading.service import TradingAccountService
+
 logger = structlog.get_logger(__name__)
 
 # 未成交限价挂单在创建后短时间内禁止 Agent 主动撤单（避免刚复核下单即被舆情巡检推翻）；
@@ -41,6 +41,20 @@ PENDING_ENTRY_MIN_HOLD_SECONDS = 600
 
 class DecisionExecutorMixin:
     """为 AgentService 提供决策风控收敛与策略执行能力。"""
+
+    if TYPE_CHECKING:
+        _backend: TradingAccountService
+        _repository: AgentRepository
+
+        def _scope_fields(self) -> dict[str, Any]: ...
+        async def _maybe_reverse_probe(
+            self,
+            decision: AgentDecision,
+            *,
+            closed_side: str,
+            trade_mode: AgentTradeMode,
+            execution_id: str,
+        ) -> None: ...
 
     async def _record_preflight(
         self,

@@ -1,9 +1,8 @@
 """Agent 运行时查询与触发服务（从旧 Agent HTTP 子应用迁移的业务层实现）。"""
-# mypy: disable-error-code="no-any-return"
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, cast
 
 
 class SignalNotFoundError(LookupError):
@@ -55,13 +54,16 @@ async def list_decisions(
     action: str | None = None,
 ) -> list[dict[str, Any]]:
     """决策记录（支持游标分页与筛选）。"""
-    return await runtime.repository.list_decisions(
-        limit=limit,
-        before_ms=before_ms,
-        before_id=before_id,
-        since_ms=since_ms,
-        symbol=symbol,
-        action=action,
+    return cast(
+        list[dict[str, Any]],
+        await runtime.repository.list_decisions(
+            limit=limit,
+            before_ms=before_ms,
+            before_id=before_id,
+            since_ms=since_ms,
+            symbol=symbol,
+            action=action,
+        ),
     )
 
 
@@ -76,7 +78,7 @@ async def list_executions(
     if status:
         wanted = {item.strip().lower() for item in status.split(",") if item.strip()}
         rows = [row for row in rows if str(row.get("status") or "").lower() in wanted]
-    return rows
+    return cast(list[dict[str, Any]], rows)
 
 
 async def list_tool_calls(
@@ -91,7 +93,10 @@ async def list_tool_calls(
         if execution_ids is not None
         else None
     )
-    return await runtime.repository.list_tool_calls(limit=limit, execution_ids=id_list)
+    return cast(
+        list[dict[str, Any]],
+        await runtime.repository.list_tool_calls(limit=limit, execution_ids=id_list),
+    )
 
 
 async def list_signals(
@@ -103,19 +108,25 @@ async def list_signals(
     limit: int = 100,
 ) -> list[dict[str, Any]]:
     """查询波段/多周期候选与被拦截信号流水。"""
-    return await runtime.signal_repository.list_signals(
-        symbol=symbol, status=status, setup_type=setup_type, limit=limit
+    return cast(
+        list[dict[str, Any]],
+        await runtime.signal_repository.list_signals(
+            symbol=symbol, status=status, setup_type=setup_type, limit=limit
+        ),
     )
 
 
 async def signals_performance(runtime: Any, horizon: str = "24h") -> dict[str, Any]:
     """按形态聚合事后期望 R、胜率与 LLM 否决/闸门拦截归因统计。"""
-    return await runtime.signal_repository.summarize_performance(horizon=horizon)
+    return cast(
+        dict[str, Any],
+        await runtime.signal_repository.summarize_performance(horizon=horizon),
+    )
 
 
 async def scan_signals(runtime: Any, symbols: list[str] | None = None) -> dict[str, Any]:
     """手动立即触发一次确定性机会扫描。"""
-    return await runtime.scan_signals_once(symbols=symbols)
+    return cast(dict[str, Any], await runtime.scan_signals_once(symbols=symbols))
 
 
 async def signal_detail(runtime: Any, signal_id: str) -> dict[str, Any]:
@@ -147,7 +158,7 @@ async def get_setup_config(
     scheduler = getattr(runtime, "bar_scheduler", None)
     if scheduler is not None and hasattr(scheduler, "next_scan_ms"):
         cfg["next_scan_ms"] = await scheduler.next_scan_ms()
-    return cfg
+    return cast(dict[str, Any], cfg)
 
 
 async def update_setup_config(
@@ -164,10 +175,13 @@ async def update_setup_config(
     raw_acc = account_id if account_id is not None else payload.pop("account_id", None)
     ex_id = int(raw_ex) if raw_ex is not None and int(raw_ex) > 0 else cur_ex
     acc_id = int(raw_acc) if raw_acc is not None and int(raw_acc) > 0 else cur_acc
-    return await runtime.signal_repository.update_setup_config(
-        payload,
-        exchange_id=ex_id,
-        account_id=acc_id,
+    return cast(
+        dict[str, Any],
+        await runtime.signal_repository.update_setup_config(
+            payload,
+            exchange_id=ex_id,
+            account_id=acc_id,
+        ),
     )
 
 

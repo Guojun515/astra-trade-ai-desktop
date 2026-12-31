@@ -57,6 +57,14 @@ jobs:
           tests/unit/test_worker_market_api.py
           tests/unit/test_ai_config_repository.py
           tests/unit/test_logging.py
+          tests/unit/test_backup.py
+          tests/unit/test_system_settings_registry.py
+          tests/unit/chat/test_settings_registry.py
+          tests/unit/test_intel_pipeline.py
+          tests/unit/test_account_scope.py
+          tests/unit/test_trading_profiles.py
+          tests/unit/test_backend_business_api.py
+          tests/unit/test_stage_d_partial_tp_and_factors.py
           tests/unit/chat/test_empty_reply_guard.py
           tests/unit/chat/test_permission_modes.py
           -q

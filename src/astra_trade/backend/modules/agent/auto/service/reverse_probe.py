@@ -1,21 +1,21 @@
-# mypy: disable-error-code="attr-defined"
 """反向研判混入。
 
 提供 AgentService 反向持仓方法。
 """
 
-
-# pyright: reportAttributeAccessIssue=false
-
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from decimal import Decimal
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import structlog
 
-from astra_trade.backend.modules.agent.auto.common import AgentAction, AgentDecision
+from astra_trade.backend.modules.agent.auto.common import (
+    AgentAction,
+    AgentContext,
+    AgentDecision,
+)
 from astra_trade.backend.modules.agent.auto.service.result import _ModelUsage
 from astra_trade.backend.modules.agent.common import (
     _ACTIVE_STRATEGY_STATUSES,
@@ -26,11 +26,49 @@ from astra_trade.backend.modules.agent.common import (
 from astra_trade.common.domain.agent import AgentTradeMode
 from astra_trade.common.utils.time import utc_now_ms
 
+if TYPE_CHECKING:
+    from astra_trade.backend.modules.agent.auto.workflow import WorkflowResult, WorkflowRunner
+    from astra_trade.backend.modules.agent.repository import AgentRepository
+    from astra_trade.backend.modules.trading.service import TradingAccountService
+
 logger = structlog.get_logger(__name__)
 
 
 class ReverseProbeMixin:
     """为 AgentService 提供平仓后反向研判能力。"""
+
+    if TYPE_CHECKING:
+        _backend: TradingAccountService
+        _repository: AgentRepository
+        _workflow: WorkflowRunner
+        _on_call: Callable[[dict[str, Any]], Awaitable[None]] | None
+        _reverse_usage: _ModelUsage
+
+        def _scope_fields(self) -> dict[str, Any]: ...
+        async def build_context(
+            self,
+            symbols: list[str],
+            trade_mode: AgentTradeMode = AgentTradeMode.AUTO,
+            *,
+            trigger: Mapping[str, object] | None = None,
+            target: str | None = None,
+            allow_open: bool = True,
+        ) -> AgentContext:
+            """构建只读上下文（由 ``ContextBuilderMixin`` 提供）。"""
+            ...
+
+        async def _execute_decision(
+            self,
+            decision: AgentDecision,
+            symbols: list[str],
+            *,
+            trade_mode: AgentTradeMode = AgentTradeMode.AUTO,
+            execution_id: str = "",
+            decision_id: str = "",
+            idempotency_prefix: str = "agent_create",
+            candidate_signal_id: str | None = None,
+        ) -> tuple[bool, str, str | None, str]: ...
+        async def _persist_tool_calls(self, execution_id: str, result: WorkflowResult) -> None: ...
 
     async def _reverse_settings(self) -> dict[str, Any] | None:
         """读取风控里的反向研判配置；未开启或读取失败时返回 None。"""
