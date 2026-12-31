@@ -528,10 +528,13 @@ class ChatInput(QFrame):
                 Qt.ItemDataRole.ToolTipRole,
             )
             seen_ids: set[str] = {""}
+            disabled_ids: set[str] = set()
             for item in models:
-                if not item.get("enabled", True):
-                    continue
                 mid = str(item.get("model_id") or "").strip()
+                if not item.get("enabled", True) or not item.get("provider_enabled", True):
+                    if mid:
+                        disabled_ids.add(mid)
+                    continue
                 if not mid or mid in seen_ids:
                     continue
                 seen_ids.add(mid)
@@ -548,7 +551,7 @@ class ChatInput(QFrame):
                 idx = self.model_combo.count()
                 self.model_combo.addItem(display, mid)
                 self.model_combo.setItemData(idx, tip, Qt.ItemDataRole.ToolTipRole)
-            if target_id and target_id not in seen_ids:
+            if target_id and target_id not in seen_ids and target_id not in disabled_ids:
                 self.model_combo.addItem(target_id, target_id)
             match_idx = self.model_combo.findData(target_id)
             self.model_combo.setCurrentIndex(match_idx if match_idx >= 0 else 0)

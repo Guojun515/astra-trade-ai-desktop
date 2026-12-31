@@ -6,6 +6,7 @@ from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
 from test_backend_api import FakeManager
 
@@ -186,6 +187,39 @@ def test_worker_cleanup_clears_snapshots(monkeypatch: Any) -> None:
     assert payload["expired_cache"] == 0
     assert hub.deep == [True]
     assert store.resets == 1
+
+
+@pytest.mark.asyncio
+async def test_market_tickers_does_not_block_on_slow_day_open_warmup() -> None:
+    """utc_8 模式下冷缓存预热当日开盘价不得阻塞 ``market_tickers`` 立即返回。"""
+    import asyncio
+    import time
+    from types import SimpleNamespace
+
+    from astra_trade.backend.modules.market.service.market_query_service import market_tickers
+
+    class _SlowService:
+        async def get_kline(self, _symbol: str, _tf: str, _limit: int) -> list[dict[str, Any]]:
+            await asyncio.sleep(1.0)
+            return []
+
+    class _FastMarket:
+        async def tickers(self) -> dict[str, dict[str, Any]]:
+            return {"BTC-USDT": {"last_price": "50000", "change_percent_24h": "1.2"}}
+
+    runtime = SimpleNamespace(
+        kline_session_mode="utc_8",
+        market=_FastMarket(),
+        account_service_for=lambda _acc: _SlowService(),
+    )
+    started = time.perf_counter()
+    res = await market_tickers(runtime, wanted=["BTC-USDT"])
+    elapsed = time.perf_counter() - started
+    assert "BTC-USDT" in res
+    assert elapsed < 0.3
+    for task in list(runtime._market_query_state.day_open_tasks):
+        task.cancel()
+    await asyncio.gather(*list(runtime._market_query_state.day_open_tasks), return_exceptions=True)
 
 
 def test_worker_cleanup_without_hub(monkeypatch: Any) -> None:

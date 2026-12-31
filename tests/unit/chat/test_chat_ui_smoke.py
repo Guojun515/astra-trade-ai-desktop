@@ -1045,3 +1045,33 @@ def test_model_dialog_and_chat_input_reasoning_effort() -> None:
     assert composer.effort_combo.isHidden() is True
     assert composer.selected_reasoning_effort() == ""
     composer.deleteLater()
+
+
+def test_chat_composer_hides_disabled_provider_models() -> None:
+    """所属供应商未启用的模型不可出现在对话模型下拉中，也不保留为当前选中项。"""
+    from astra_trade.desktop.components.chat.chat_input import ChatInput
+
+    _ensure_app()
+    composer = ChatInput()
+    composer.set_models(
+        [
+            {
+                "model_id": "m_ok",
+                "model_name": "ok-model",
+                "enabled": True,
+                "provider_enabled": True,
+            },
+            {
+                "model_id": "m_prov_off",
+                "model_name": "off-provider-model",
+                "enabled": True,
+                "provider_enabled": False,
+            },
+        ],
+        selected_id="m_prov_off",
+    )
+    ids = [composer.model_combo.itemData(i) for i in range(composer.model_combo.count())]
+    assert "m_ok" in ids
+    assert "m_prov_off" not in ids
+    assert composer.selected_model_id() == ""
+    composer.deleteLater()

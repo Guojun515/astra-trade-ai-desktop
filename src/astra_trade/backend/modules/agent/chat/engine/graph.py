@@ -156,6 +156,7 @@ class ReadonlyChatGraph:
         self._model_id = model_id
         self._on_model_call = on_model_call
         self._execution_id = ""
+        self._last_finish_reason = ""
         self._openai_tools = _to_openai_tools(tool_service, allow_write=self._allow_write)
         self._compiled = self._build(checkpointer)
 
@@ -283,6 +284,8 @@ class ReadonlyChatGraph:
                         pt = event.prompt_tokens
                     if event.completion_tokens:
                         ct = event.completion_tokens
+                    if event.type == "done" and event.finish_reason:
+                        self._last_finish_reason = event.finish_reason
         except Exception as exc:
             await self._audit_model_call(
                 messages=safe_messages,
@@ -545,6 +548,8 @@ class ReadonlyChatGraph:
                         pt = event.prompt_tokens
                     if event.completion_tokens:
                         ct = event.completion_tokens
+                    if event.type == "done" and event.finish_reason:
+                        self._last_finish_reason = event.finish_reason
         except Exception as exc:
             await self._audit_model_call(
                 messages=summary_messages,
@@ -619,6 +624,7 @@ class ReadonlyChatGraph:
     ) -> dict[str, Any]:
         """运行一次只读对话轮次并返回聚合结果。"""
         self._execution_id = str(execution_id or thread_id or "")
+        self._last_finish_reason = ""
         initial: ChatGraphState = {
             "messages": [dict(m) for m in messages],
             "pending_tool_calls": [],
@@ -657,6 +663,43 @@ class ReadonlyChatGraph:
             )
             patch = await self._summarize_after_cap(final_state, hit_cap=hit_cap)  # type: ignore[arg-type]
             final_state.update(patch)
+        elif (
+            not final_state.get("cancelled")
+            and not str(final_state.get("content") or "").strip()
+            and not final_state.get("tool_records")
+        ):
+            model_name = str(final_state.get("model") or self._client.model)
+            reasoning_text = str(final_state.get("reasoning") or "")
+            finish_reason = self._last_finish_reason or "unknown"
+            prompt_tokens = int(final_state.get("prompt_tokens") or 0)
+            completion_tokens = int(final_state.get("completion_tokens") or 0)
+            logger.warning(
+                "chat.empty_reply",
+                execution_id=self._execution_id,
+                model=model_name,
+                finish_reason=finish_reason,
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+                reasoning_len=len(reasoning_text),
+            )
+            if reasoning_text:
+                hint = (
+                    f"⚠️ 本轮模型 `{model_name}` 仅返回了思考过程，未输出正文或工具调用"
+                    f"（`finish_reason={finish_reason}`，`completion_tokens={completion_tokens}`）。\n\n"
+                    "常见原因：上游代理/网关改写或丢弃了 OpenAI `tool_calls`"
+                    "（例如将工具重定向到 `ToolSearch` 等非本地工具），或流式工具调用兼容异常。\n\n"
+                    "建议：\n"
+                    "1. 在「模型配置」中将 `chat` 任务切换至支持标准 OpenAI `tools` + SSE 的模型/直连接口；\n"
+                    "2. 若必须使用当前代理，尝试关闭该模型的「流式输出」或「工具调用」（启用 JSON 降级协议）后重试。"
+                )
+            else:
+                hint = (
+                    f"⚠️ 本轮模型 `{model_name}` 未返回任何正文或工具调用"
+                    f"（`finish_reason={finish_reason}`，`completion_tokens={completion_tokens}`）。"
+                    "请检查模型供应商/代理状态，或在「模型配置」中切换模型后重试。"
+                )
+            await self._send({"type": "delta", "text": hint})
+            final_state["content"] = hint
         latency_ms = int((time.perf_counter() - started) * 1000)
         return {
             "content": str(final_state.get("content") or ""),

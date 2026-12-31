@@ -19,6 +19,7 @@ class ReportTaskRow(Base):
     template_type: Mapped[str] = mapped_column(String(32), default="daily_review")
     cron_expr: Mapped[str] = mapped_column(String(64), default="0 9 * * *")
     timezone: Mapped[str] = mapped_column(String(64), default="Asia/Shanghai")
+    model_id: Mapped[str] = mapped_column(String(64), default="")
     scope_json: Mapped[str] = mapped_column(Text, default="{}")
     prompt_override: Mapped[str] = mapped_column(Text, default="")
     channels_json: Mapped[str] = mapped_column(Text, default='["web"]')

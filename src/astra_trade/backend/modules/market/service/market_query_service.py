@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import gc
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
@@ -36,6 +37,9 @@ class MarketQueryState:
 
     market_cache: TTLCache = field(default_factory=TTLCache)
     day_open_cache: dict[tuple[str, str, int], Decimal] = field(default_factory=dict)
+    day_open_retry_after: dict[tuple[str, str, int], float] = field(default_factory=dict)
+    day_open_inflight: set[tuple[str, str, int]] = field(default_factory=set)
+    day_open_tasks: set[asyncio.Task[Any]] = field(default_factory=set)
 
 
 def market_query_state(runtime: Any) -> MarketQueryState:
@@ -68,7 +72,7 @@ async def _resolve_day_open(
     mode: str,
     account: str | None = None,
 ) -> Decimal | None:
-    """读取当日开盘价（按交易日划分基准），失败时返回 None 降级。"""
+    """读取当日开盘价（按交易日划分基准），带超时与失败冷却避免反复打爆 REST。"""
     if mode == "rolling_24h":
         return None
     state = market_query_state(runtime)
@@ -77,19 +81,58 @@ async def _resolve_day_open(
     cache_key = (symbol.upper(), mode, bucket_ms)
     if cache_key in state.day_open_cache:
         return state.day_open_cache[cache_key]
+    now_mono = time.monotonic()
+    if state.day_open_retry_after.get(cache_key, 0.0) > now_mono:
+        return None
     service = runtime.account_service_for(account)
     try:
-        items = await service.get_kline(symbol, "1d", 3)
+        items = await asyncio.wait_for(service.get_kline(symbol, "1d", 3), timeout=2.0)
         for bar in reversed(list(items or [])):
             if not isinstance(bar, dict):
                 continue
             if int(bar.get("open_time_ms") or 0) == bucket_ms and bar.get("open") is not None:
                 val = Decimal(str(bar["open"]))
                 state.day_open_cache[cache_key] = val
+                state.day_open_retry_after.pop(cache_key, None)
                 return val
     except Exception:
+        state.day_open_retry_after[cache_key] = now_mono + 60.0
         return None
+    state.day_open_retry_after[cache_key] = now_mono + 60.0
     return None
+
+
+def _schedule_day_open_warmup(
+    runtime: Any,
+    symbol: str,
+    *,
+    mode: str,
+    account: str | None = None,
+) -> None:
+    """后台异步预热当日开盘价缓存，避免阻塞 ``/api/market/tickers`` 列表返回。"""
+    state = market_query_state(runtime)
+    offset_ms = session_offset_ms(mode)
+    bucket_ms = day_bucket_open_ms(utc_now_ms(), offset_ms)
+    cache_key = (symbol.upper(), mode, bucket_ms)
+    if cache_key in state.day_open_cache or cache_key in state.day_open_inflight:
+        return
+    if state.day_open_retry_after.get(cache_key, 0.0) > time.monotonic():
+        return
+    state.day_open_inflight.add(cache_key)
+
+    async def _runner() -> None:
+        try:
+            await _resolve_day_open(runtime, symbol, mode=mode, account=account)
+        finally:
+            state.day_open_inflight.discard(cache_key)
+
+    try:
+        task = asyncio.create_task(_runner(), name=f"day-open-{symbol.upper()}")
+    except RuntimeError:
+        state.day_open_inflight.discard(cache_key)
+        return
+    state.day_open_tasks.add(task)
+    task.add_done_callback(state.day_open_tasks.discard)
 
 
 async def _apply_session_change(
@@ -98,12 +141,23 @@ async def _apply_session_change(
     ticker: dict[str, Any],
     *,
     account: str | None = None,
+    warm_only: bool = False,
 ) -> dict[str, Any]:
     """按交易日基准改写 ticker 的当日涨跌幅与开盘价。"""
     mode = current_session_mode(runtime)
     if mode == "rolling_24h":
         return ticker
-    day_open = await _resolve_day_open(runtime, symbol, mode=mode, account=account)
+    state = market_query_state(runtime)
+    offset_ms = session_offset_ms(mode)
+    bucket_ms = day_bucket_open_ms(utc_now_ms(), offset_ms)
+    cache_key = (symbol.upper(), mode, bucket_ms)
+    if cache_key in state.day_open_cache:
+        day_open: Decimal | None = state.day_open_cache[cache_key]
+    elif warm_only:
+        _schedule_day_open_warmup(runtime, symbol, mode=mode, account=account)
+        return ticker
+    else:
+        day_open = await _resolve_day_open(runtime, symbol, mode=mode, account=account)
     updated = dict(ticker)
     if day_open is not None:
         updated["day_open"] = str(day_open)
@@ -149,7 +203,7 @@ async def market_tickers(
     if mode != "rolling_24h" and snapshot:
         enriched = await asyncio.gather(
             *(
-                _apply_session_change(runtime, code, data, account=account)
+                _apply_session_change(runtime, code, data, account=account, warm_only=True)
                 for code, data in snapshot.items()
             )
         )

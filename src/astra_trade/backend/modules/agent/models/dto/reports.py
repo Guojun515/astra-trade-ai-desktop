@@ -19,6 +19,7 @@ class ReportTaskCreateRequest(BaseModel):
     template_type: ReportTemplateType = "daily_review"
     cron_expr: str = Field(default="0 9 * * *", min_length=9, max_length=64)
     timezone: str = Field(default="Asia/Shanghai", max_length=64)
+    model_id: str = Field(default="", max_length=64)
     scope: dict[str, Any] = Field(default_factory=dict)
     prompt_override: str = Field(default="", max_length=8000)
     channels: list[str] = Field(default_factory=lambda: ["web"])
@@ -32,6 +33,7 @@ class ReportTaskUpdateRequest(BaseModel):
     template_type: ReportTemplateType | None = None
     cron_expr: str | None = Field(default=None, min_length=9, max_length=64)
     timezone: str | None = Field(default=None, max_length=64)
+    model_id: str | None = Field(default=None, max_length=64)
     scope: dict[str, Any] | None = None
     prompt_override: str | None = Field(default=None, max_length=8000)
     channels: list[str] | None = None
@@ -46,6 +48,7 @@ class ReportTaskDTO(BaseModel):
     template_type: str
     cron_expr: str
     timezone: str
+    model_id: str = ""
     scope: dict[str, Any] = Field(default_factory=dict)
     prompt_override: str = ""
     channels: list[str] = Field(default_factory=list)
@@ -107,6 +110,17 @@ class ProposalDecisionRequest(BaseModel):
     reason: str = Field(default="report_confirm", max_length=256)
 
 
+class ReportVariableDTO(BaseModel):
+    """报告提示词可插入参数元数据。"""
+
+    key: str
+    placeholder: str
+    label: str
+    group: str
+    description: str = ""
+    value_type: str = "string"
+
+
 __all__ = [
     "ProposalDTO",
     "ProposalDecisionRequest",
@@ -117,4 +131,5 @@ __all__ = [
     "ReportTaskDTO",
     "ReportTaskUpdateRequest",
     "ReportTemplateType",
+    "ReportVariableDTO",
 ]

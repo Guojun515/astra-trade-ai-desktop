@@ -1157,6 +1157,15 @@ def test_describe_http_error_keeps_short_detail() -> None:
     assert len(noisy) < 200
     assert noisy.endswith("…）")
 
+    with_param = describe_http_error(
+        400,
+        '{"error":{"code":"400","message":"Param Incorrect",'
+        '"param":"max_tokens is too large: 1000000. This model supports at most 131072"}}',
+    )
+    assert "Param Incorrect" in with_param
+    assert "max_tokens is too large: 1000000" in with_param
+    assert "131072" in with_param
+
 
 class FailingWorkflow:
     """始终失败的模型工作流。"""

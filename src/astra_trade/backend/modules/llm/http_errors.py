@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-_DETAIL_LIMIT = 80
+_DETAIL_LIMIT = 140
 
 
 def describe_http_error(status: int, body: str) -> str:
@@ -63,24 +63,34 @@ def _error_detail(body: str) -> str:
 
 
 def _pick_detail(data: Any) -> str:
-    """按常见错误结构挑出可读字段。"""
+    """按常见错误结构挑出可读字段（含 ``param`` 以便定位参数错误）。"""
     if isinstance(data, str):
         return data
     if not isinstance(data, dict):
         return ""
+    param_text = data.get("param")
+    top_param = param_text.strip() if isinstance(param_text, str) else ""
     for key in ("detail", "message", "reason", "error_description"):
         value = data.get(key)
         if isinstance(value, str) and value.strip():
-            return value
+            msg = value.strip()
+            return f"{msg}: {top_param}" if top_param and top_param not in msg else msg
     error = data.get("error")
     if isinstance(error, str):
-        return error
+        return f"{error}: {top_param}" if top_param and top_param not in error else error
     if isinstance(error, dict):
+        err_param_raw = error.get("param")
+        err_param = (
+            err_param_raw.strip() if isinstance(err_param_raw, str) and err_param_raw.strip() else ""
+        ) or top_param
         for key in ("message", "detail", "reason", "type"):
             value = error.get(key)
             if isinstance(value, str) and value.strip():
-                return value
-    return ""
+                msg = value.strip()
+                return f"{msg}: {err_param}" if err_param and err_param not in msg else msg
+        if err_param:
+            return err_param
+    return top_param
 
 
 def _shorten(text: str, limit: int = _DETAIL_LIMIT) -> str:

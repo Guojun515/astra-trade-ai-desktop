@@ -7,15 +7,18 @@
 from __future__ import annotations
 
 import contextlib
+import dataclasses
+import json
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
-from datetime import UTC, datetime
+from datetime import UTC, datetime, tzinfo
 from typing import Any
 from zoneinfo import ZoneInfo
 
 import structlog
 from croniter import croniter
 
+from astra_trade.backend.modules.agent.prompts import PromptRegistry
 from astra_trade.backend.modules.agent.repository import GateRepository, ReportRepository
 from astra_trade.common.utils.time import utc_now_ms
 
@@ -23,6 +26,81 @@ logger = structlog.get_logger(__name__)
 
 VALID_TEMPLATE_TYPES = frozenset(
     {"daily_review", "factor_health", "param_audit", "risk_anomaly", "custom"}
+)
+
+REPORT_PLACEHOLDER_SPECS: tuple[dict[str, str], ...] = (
+    {
+        "key": "fact_snapshot",
+        "placeholder": "${fact_snapshot}",
+        "label": "完整事实快照",
+        "group": "整包快照",
+        "description": "一次插入全部已计算的事实快照 JSON（推荐默认使用）",
+        "value_type": "json",
+    },
+    {
+        "key": "template_type",
+        "placeholder": "${template_type}",
+        "label": "报告模板类型",
+        "group": "基础上下文",
+        "description": "当前定时任务的模板标识（如 daily_review / custom）",
+        "value_type": "string",
+    },
+    {
+        "key": "generated_at",
+        "placeholder": "${generated_at}",
+        "label": "报告生成时间",
+        "group": "基础上下文",
+        "description": "按任务时区（UTC+8 / UTC）格式化的可读时间",
+        "value_type": "string",
+    },
+    {
+        "key": "scope",
+        "placeholder": "${scope}",
+        "label": "账户作用域",
+        "group": "基础上下文",
+        "description": "当前任务绑定的交易所 ID 与账户 ID（JSON）",
+        "value_type": "json",
+    },
+    {
+        "key": "recent_signals_count",
+        "placeholder": "${recent_signals_count}",
+        "label": "近期信号样本数",
+        "group": "信号与绩效",
+        "description": "近期统计窗口内读取到的机会信号总条数",
+        "value_type": "number",
+    },
+    {
+        "key": "signals_performance_4h",
+        "placeholder": "${signals_performance_4h}",
+        "label": "4 小时绩效汇总",
+        "group": "信号与绩效",
+        "description": "4h 持有窗口的信号胜率、样本量与期望 R（JSON）",
+        "value_type": "json",
+    },
+    {
+        "key": "signals_performance_24h",
+        "placeholder": "${signals_performance_24h}",
+        "label": "24 小时绩效汇总",
+        "group": "信号与绩效",
+        "description": "24h 持有窗口的信号胜率、样本量与期望 R（JSON）",
+        "value_type": "json",
+    },
+    {
+        "key": "gate_reject_funnel",
+        "placeholder": "${gate_reject_funnel}",
+        "label": "闸门拦截漏斗",
+        "group": "闸门与配置",
+        "description": "近期各入场闸门的拦截原因与次数分布（JSON）",
+        "value_type": "json",
+    },
+    {
+        "key": "gate_configs",
+        "placeholder": "${gate_configs}",
+        "label": "闸门当前配置",
+        "group": "闸门与配置",
+        "description": "当前账户 13 项入场闸门的开关与私有参数快照（JSON）",
+        "value_type": "json",
+    },
 )
 
 
@@ -115,7 +193,12 @@ async def build_fact_snapshot(
     return snapshot
 
 
-def _render_fallback_markdown(template_type: str, snapshot: Mapping[str, Any]) -> str:
+def _render_fallback_markdown(
+    template_type: str,
+    snapshot: Mapping[str, Any],
+    *,
+    reason: str = "",
+) -> str:
     """无可用 LLM 或离线测试时生成结构化事实 Markdown 摘要（零幻觉）。"""
     lines = [
         f"## 报告摘要（模板：`{template_type}`）",
@@ -130,8 +213,178 @@ def _render_fallback_markdown(template_type: str, snapshot: Mapping[str, Any]) -
     if isinstance(perf, Mapping) and perf:
         lines.append(f"- 24h 绩效快照：`{perf}`")
     lines.append("")
-    lines.append("> 注：当前未注入 LLM 解释器，以上内容为确定性事实快照汇总。")
+    if reason:
+        lines.append(f"> 注：LLM 解读回退为事实快照汇总（原因：{reason}）。")
+    else:
+        lines.append("> 注：当前未注入 LLM 解释器，以上内容为确定性事实快照汇总。")
     return "\n".join(lines)
+
+
+def _format_snapshot_time(ts_ms: Any, timezone: str = "Asia/Shanghai") -> str:
+    """将 UTC 毫秒时间戳按任务时区格式化为可读字符串。"""
+    tz: tzinfo
+    try:
+        tz = ZoneInfo(str(timezone or "Asia/Shanghai").strip())
+    except Exception:
+        tz = UTC
+    try:
+        ms = int(ts_ms)
+    except (TypeError, ValueError):
+        return "暂无数据"
+    return datetime.fromtimestamp(ms / 1000.0, tz=tz).strftime("%Y-%m-%d %H:%M:%S %Z")
+
+
+def _format_placeholder_value(key: str, snapshot: Mapping[str, Any], timezone: str) -> str:
+    """将单个占位符渲染为可嵌入提示词的文本值。"""
+    if key == "fact_snapshot":
+        return json.dumps(dict(snapshot), ensure_ascii=False, indent=2, default=str)
+    if key == "generated_at":
+        return _format_snapshot_time(snapshot.get("generated_at_ms"), timezone)
+    if key not in snapshot or snapshot[key] is None:
+        return "暂无数据"
+    val = snapshot[key]
+    if isinstance(val, (Mapping, list)):
+        return json.dumps(val, ensure_ascii=False, indent=2, default=str)
+    return str(val)
+
+
+def _resolve_report_prompt(
+    template_type: str,
+    snapshot: Mapping[str, Any],
+    prompt_override: str,
+    *,
+    timezone: str = "Asia/Shanghai",
+) -> str:
+    """渲染报告提示词；精确替换已选占位符，仅在未包含任何已知占位符时追加整包快照。"""
+    body = str(prompt_override or "").strip()
+    if not body:
+        try:
+            section = PromptRegistry().get(f"report.{template_type}")
+            body = section.template
+        except Exception:
+            body = (
+                "你是 AstraTrade 量化分析助手。请仅依据下方事实快照输出简洁专业的中文 "
+                "Markdown 报告，严禁编造未出现的数值。\n\n事实快照：\n${fact_snapshot}"
+            )
+    replaced_any = False
+    rendered = body
+    for spec in REPORT_PLACEHOLDER_SPECS:
+        token = spec["placeholder"]
+        if token in rendered:
+            val_text = _format_placeholder_value(spec["key"], snapshot, timezone)
+            rendered = rendered.replace(token, val_text)
+            replaced_any = True
+    if replaced_any:
+        return rendered
+    snap_json = json.dumps(dict(snapshot), ensure_ascii=False, indent=2, default=str)
+    return f"{rendered}\n\n事实快照（JSON，严禁编造数字）：\n{snap_json}"
+
+
+def build_default_llm_summarizer(
+    runtime: Any,
+) -> (
+    Callable[..., Awaitable[tuple[str, list[dict[str, Any]], str, int]]]
+    | None
+):
+    """基于运行时配置的默认模型构造报告解读器；无可用模型或异常时安全回退事实摘要。"""
+    if runtime is None:
+        return None
+    prov_repo = getattr(runtime, "provider_repository", None)
+    model_repo = getattr(runtime, "model_repository", None)
+    if prov_repo is None or model_repo is None:
+        return None
+
+    async def _summarize(
+        template_type: str,
+        snapshot: Mapping[str, Any],
+        prompt_override: str,
+        timezone: str = "Asia/Shanghai",
+        model_id: str = "",
+    ) -> tuple[str, list[dict[str, Any]], str, int]:
+        rendered_prompt = _resolve_report_prompt(
+            template_type, snapshot, prompt_override, timezone=timezone
+        )
+        try:
+            from astra_trade.backend.modules.llm.adapters import create_llm_client
+
+            providers = await prov_repo.list(include_secret=True)
+            models = await model_repo.list()
+            prov_map = {p.provider_id: p for p in providers if p.enabled}
+            usable = [m for m in models if m.enabled and m.provider_id in prov_map]
+            if not usable:
+                return (
+                    _render_fallback_markdown(
+                        template_type, snapshot, reason="无已启用供应商及模型"
+                    ),
+                    [],
+                    "fact_snapshot",
+                    0,
+                )
+            wanted_id = str(model_id or "").strip()
+            if wanted_id:
+                chosen = next((m for m in usable if m.model_id == wanted_id), None)
+                if chosen is None:
+                    return (
+                        _render_fallback_markdown(
+                            template_type,
+                            snapshot,
+                            reason=f"指定模型不可用或所属供应商未启用: {wanted_id}",
+                        ),
+                        [],
+                        "fact_snapshot",
+                        0,
+                    )
+                selected_model = chosen
+            else:
+                selected_model = next((m for m in usable if m.is_default), usable[0])
+            raw_provider = prov_map[selected_model.provider_id]
+            report_timeout = max(120.0, float(getattr(raw_provider, "timeout_seconds", 30.0) or 30.0))
+            provider_for_report: Any = (
+                dataclasses.replace(raw_provider, timeout_seconds=report_timeout)
+                if dataclasses.is_dataclass(raw_provider) and not isinstance(raw_provider, type)
+                else raw_provider
+            )
+            client = create_llm_client(provider_for_report, selected_model)
+            messages = [
+                {
+                    "role": "system",
+                    "content": (
+                        "你是 AstraTrade 量化分析与报告助手（仅只读解读与建议，严禁声称已修改"
+                        "线上配置或执行下单；严禁编造事实快照中不存在的数字）。"
+                    ),
+                },
+                {"role": "user", "content": rendered_prompt},
+            ]
+            max_tok = min(8192, int(getattr(selected_model, "max_tokens", 4096) or 4096))
+            resp = await client.complete(
+                messages,
+                temperature=0.2,
+                max_tokens=max_tok,
+                response_format=False,
+            )
+            tokens = int(getattr(resp, "prompt_tokens", 0) or 0) + int(
+                getattr(resp, "completion_tokens", 0) or 0
+            )
+            content = str(getattr(resp, "content", "") or "").strip()
+            if not content:
+                return (
+                    _render_fallback_markdown(template_type, snapshot, reason="模型返回空正文"),
+                    [],
+                    "fact_snapshot",
+                    0,
+                )
+            model_name = str(getattr(resp, "model", "") or selected_model.model_name)
+            return content, [], model_name, tokens
+        except Exception as exc:
+            logger.warning("report.llm_summarize_fallback", template=template_type, error=str(exc))
+            return (
+                _render_fallback_markdown(template_type, snapshot, reason=str(exc)),
+                [],
+                "fact_snapshot",
+                0,
+            )
+
+    return _summarize
 
 
 class ReportService:
@@ -142,27 +395,52 @@ class ReportService:
         repository: ReportRepository,
         *,
         runtime: Any = None,
-        llm_summarizer: Callable[
-            [str, Mapping[str, Any], str], Awaitable[tuple[str, list[dict[str, Any]], str, int]]
-        ]
+        llm_summarizer: Callable[..., Awaitable[tuple[str, list[dict[str, Any]], str, int]]]
         | None = None,
         webhook_notifier: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
     ) -> None:
         """绑定报告仓储、运行时、可选 LLM 解读器与可选通知回调。"""
         self._repo = repository
         self._runtime = runtime
-        self._llm_summarizer = llm_summarizer
+        self._uses_default_summarizer = llm_summarizer is None
+        self._llm_summarizer = (
+            llm_summarizer if llm_summarizer is not None else build_default_llm_summarizer(runtime)
+        )
         self._webhook_notifier = webhook_notifier
 
     async def list_tasks(self) -> list[dict[str, Any]]:
         """列出全部报告任务。"""
         return await self._repo.list_tasks()
 
+    async def _validate_model_id(self, model_id: str) -> str:
+        """校验任务指定的模型是否存在且所属供应商已启用；空串表示跟随默认模型。"""
+        mid = str(model_id or "").strip()
+        if not mid or self._runtime is None:
+            return mid
+        prov_repo = getattr(self._runtime, "provider_repository", None)
+        model_repo = getattr(self._runtime, "model_repository", None)
+        if prov_repo is None or model_repo is None:
+            return mid
+        providers = await prov_repo.list(include_secret=False)
+        enabled_prov_ids = {p.provider_id for p in providers if p.enabled}
+        models = await model_repo.list()
+        target = next((m for m in models if m.model_id == mid), None)
+        if target is None:
+            raise ReportValidationError(f"指定模型不存在: {mid}")
+        if not target.enabled:
+            raise ReportValidationError(f"指定模型已停用，不能绑定定时任务: {target.model_name}")
+        if target.provider_id not in enabled_prov_ids:
+            raise ReportValidationError(
+                f"指定模型所属供应商未启用，不能绑定定时任务: {target.model_name}"
+            )
+        return mid
+
     async def create_task(self, payload: Mapping[str, Any]) -> dict[str, Any]:
         """创建报告任务并计算首次 ``next_run_at_ms``。"""
         tpl = str(payload.get("template_type") or "daily_review").strip()
         if tpl not in VALID_TEMPLATE_TYPES:
             raise ReportValidationError(f"不支持的报告模板: {tpl}")
+        model_id = await self._validate_model_id(str(payload.get("model_id") or ""))
         cron_expr = str(payload.get("cron_expr") or "0 9 * * *").strip()
         tz = str(payload.get("timezone") or "Asia/Shanghai").strip()
         enabled = bool(payload.get("enabled", True))
@@ -173,6 +451,7 @@ class ReportService:
                 **payload,
                 "task_id": task_id,
                 "template_type": tpl,
+                "model_id": model_id,
                 "cron_expr": cron_expr,
                 "timezone": tz,
                 "enabled": enabled,
@@ -189,6 +468,8 @@ class ReportService:
         tpl = str(merged.get("template_type") or "daily_review")
         if tpl not in VALID_TEMPLATE_TYPES:
             raise ReportValidationError(f"不支持的报告模板: {tpl}")
+        if "model_id" in payload and payload["model_id"] is not None:
+            merged["model_id"] = await self._validate_model_id(str(payload["model_id"]))
         next_ms = (
             compute_next_run_ms(str(merged["cron_expr"]), str(merged["timezone"]))
             if bool(merged.get("enabled", True))
@@ -246,11 +527,20 @@ class ReportService:
             model_name = ""
             tokens_used = 0
             if self._llm_summarizer is not None:
-                summary_md, proposals, model_name, tokens_used = await self._llm_summarizer(
-                    str(task["template_type"]),
-                    snapshot,
-                    str(task.get("prompt_override") or ""),
-                )
+                if self._uses_default_summarizer:
+                    summary_md, proposals, model_name, tokens_used = await self._llm_summarizer(
+                        str(task["template_type"]),
+                        snapshot,
+                        str(task.get("prompt_override") or ""),
+                        str(task.get("timezone") or "Asia/Shanghai"),
+                        str(task.get("model_id") or ""),
+                    )
+                else:
+                    summary_md, proposals, model_name, tokens_used = await self._llm_summarizer(
+                        str(task["template_type"]),
+                        snapshot,
+                        str(task.get("prompt_override") or ""),
+                    )
             else:
                 summary_md = _render_fallback_markdown(str(task["template_type"]), snapshot)
 
@@ -325,6 +615,7 @@ def build_report_repository(agent_runtime: Any) -> ReportRepository | None:
 
 
 __all__ = [
+    "REPORT_PLACEHOLDER_SPECS",
     "VALID_TEMPLATE_TYPES",
     "ReportNotFoundError",
     "ReportService",

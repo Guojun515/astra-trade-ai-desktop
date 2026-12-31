@@ -179,6 +179,7 @@ def test_gateway_route_snapshot() -> None:
         ("/api/reports/tasks/{task_id}", "DELETE"),
         ("/api/reports/tasks/{task_id}", "PUT"),
         ("/api/reports/tasks/{task_id}/run", "POST"),
+        ("/api/reports/variables", "GET"),
         ("/api/risk/config", "GET"),
         ("/api/risk/config", "PUT"),
         ("/api/risk/kill-switch", "POST"),

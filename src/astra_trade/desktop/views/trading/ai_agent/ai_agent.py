@@ -51,6 +51,11 @@ from astra_trade.desktop.utils.labels import (
     code_label,
 )
 from astra_trade.desktop.views.base import BasePage
+from astra_trade.desktop.views.trading.ai_agent.scheduled_tasks import (
+    TEMPLATE_LABELS,
+    ScheduledTaskDialog,
+    ScheduledTaskView,
+)
 
 _PAGE_SIZE = 20
 _MAX_LOADED_DECISIONS = 100
@@ -437,7 +442,7 @@ class AiAgentPage(BasePage):
         """创建 AI Agent 工作台页面。"""
         super().__init__(
             "AI Agent",
-            "自动化研判监控流与 AI 决策工作台。",
+            "定时任务、报告提案审批与 AI 对话工作台。",
             context,
             parent,
         )
@@ -468,8 +473,13 @@ class AiAgentPage(BasePage):
         self._active_chat_run_id: str = ""
         self._chat_select_seq: int = 0
         self._pending_chat_attachments: list[dict[str, str]] = []
-        self._auto_section_expanded: bool = True
-        self._chat_section_expanded: bool = True
+        self._auto_section_expanded: bool = False
+        self._chat_section_expanded: bool = False
+        self._report_tasks: list[dict[str, Any]] = []
+        self._task_items: dict[str, MasterListItem] = {}
+        self._active_task_id: str = ""
+        self._running_report_tasks: set[str] = set()
+        self._task_runs_cache: dict[str, list[dict[str, Any]]] = {}
         self._chat_client: ChatApiClient | None = None
         self._chat_ws: ChatWebSocketThread | None = None
         if context.token:
@@ -524,39 +534,48 @@ class AiAgentPage(BasePage):
         self.sidebar_search.textChanged.connect(self._filter_sidebar)
         self.history_panel.add_widget(self.sidebar_search)
 
-        self.auto_section_toggle = QPushButton("▾ 工作流 (1)", self.history_panel)
+        # 定时任务分区（替代旧「自动研判分析流」，每个 report_task 独立一项）
+        task_header = QHBoxLayout()
+        task_header.setContentsMargins(0, 0, 0, 0)
+        task_header.setSpacing(4)
+        self.auto_section_toggle = QPushButton("▸ 定时任务 (0)", self.history_panel)
         self.auto_section_toggle.setObjectName("SidebarSectionToggle")
         self.auto_section_toggle.setFixedHeight(24)
         self.auto_section_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
         self.auto_section_toggle.clicked.connect(self._toggle_auto_section)
-        self.history_panel.add_widget(self.auto_section_toggle)
+        self.new_task_button = QPushButton("+ 新建任务", self.history_panel)
+        self.new_task_button.setObjectName("SidebarNewChatBtn")
+        self.new_task_button.setFixedHeight(24)
+        self.new_task_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.new_task_button.clicked.connect(self._create_report_task)
+        task_header.addWidget(self.auto_section_toggle, 1)
+        task_header.addWidget(self.new_task_button, 0)
+        self.history_panel.add_layout(task_header)
 
         self.auto_scroll = QScrollArea(self.history_panel)
         self.auto_scroll.setWidgetResizable(True)
         self.auto_scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.auto_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.auto_scroll.setFixedHeight(68)
+        self.auto_scroll.setMaximumHeight(220)
         auto_container = QWidget(self.auto_scroll)
         self._automation_list_layout = QVBoxLayout(auto_container)
         self._automation_list_layout.setContentsMargins(0, 2, 0, 2)
         self._automation_list_layout.setSpacing(4)
+        # 保留隐藏占位项以兼容内部状态更新；界面上不再展示旧「自动研判分析流」。
         self.stream_item = MasterListItem(
-            "auto-stream", "自动研判分析流", auto_container, compact_chips=True
+            "auto-stream", "定时任务", auto_container, compact_chips=True
         )
-        self.stream_item.set_selected(True)
-        self.stream_item.set_status("• 等待同步", "neutral")
-        self.stream_item.set_chips([("等待首次研判", "neutral")])
-        self.stream_item.clicked.connect(lambda _key: self._select_auto_stream())
-        self._automation_list_layout.addWidget(self.stream_item)
+        self.stream_item.hide()
         self._automation_list_layout.addStretch(1)
         self.auto_scroll.setWidget(auto_container)
+        self.auto_scroll.hide()
         self.history_panel.add_widget(self.auto_scroll, 0)
 
         # 对话会话分区（可折叠，右侧保留 + 新对话）
         chat_header = QHBoxLayout()
         chat_header.setContentsMargins(0, 4, 0, 0)
         chat_header.setSpacing(4)
-        self.chat_section_toggle = QPushButton("▾ 对话 (0)", self.history_panel)
+        self.chat_section_toggle = QPushButton("▸ 对话 (0)", self.history_panel)
         self.chat_section_toggle.setObjectName("SidebarSectionToggle")
         self.chat_section_toggle.setFixedHeight(24)
         self.chat_section_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -580,9 +599,10 @@ class AiAgentPage(BasePage):
         self._chat_list_layout.setSpacing(4)
         self._chat_list_layout.addStretch(1)
         self.chat_scroll.setWidget(self._chat_container)
+        self.chat_scroll.hide()
         self.history_panel.add_widget(self.chat_scroll, 1)
         self._sidebar_bottom_spacer = QWidget(self.history_panel)
-        self._sidebar_bottom_spacer.hide()
+        self._sidebar_bottom_spacer.show()
         self.history_panel.add_widget(self._sidebar_bottom_spacer, 1)
         self.workspace_splitter.addWidget(self.history_panel)
 
@@ -738,6 +758,21 @@ class AiAgentPage(BasePage):
         auto_layout.addWidget(self.new_results_button)
 
         self.workspace_stack = QStackedWidget(self.workspace_card)
+        self.automation_view.hide()
+        self.scheduled_task_view = ScheduledTaskView(self.workspace_card)
+        self.scheduled_task_view.run_requested.connect(self._run_report_task_now)
+        self.scheduled_task_view.edit_requested.connect(self._edit_report_task)
+        self.scheduled_task_view.delete_requested.connect(self._delete_report_task)
+        self.scheduled_task_view.toggle_enabled_requested.connect(
+            self._toggle_report_task_enabled
+        )
+        self.scheduled_task_view.proposal_decision_requested.connect(
+            self._decide_report_proposal
+        )
+        self.scheduled_task_view.proposal_rollback_requested.connect(
+            self._rollback_report_proposal
+        )
+        self.workspace_stack.addWidget(self.scheduled_task_view)
         self.workspace_stack.addWidget(self.automation_view)
         self.chat_view = ChatView(self.workspace_card)
         self.chat_view.send_requested.connect(self._send_chat_message)
@@ -883,15 +918,16 @@ class AiAgentPage(BasePage):
 
         self._sync_stream_item()
         self._sync_filter_options()
+        self._refresh_report_tasks()
         self._refresh_chat_sessions()
         self._render_messages(scroll_to_bottom=True)
 
     def _toggle_auto_section(self) -> None:
-        """折叠或展开左侧「工作流」分组。"""
+        """折叠或展开左侧「定时任务」分组。"""
         self._auto_section_expanded = not self._auto_section_expanded
         self.auto_scroll.setVisible(self._auto_section_expanded)
         prefix = "▾" if self._auto_section_expanded else "▸"
-        self.auto_section_toggle.setText(f"{prefix} 工作流 (1)")
+        self.auto_section_toggle.setText(f"{prefix} 定时任务 ({len(self._report_tasks)})")
 
     def _toggle_chat_section(self) -> None:
         """折叠或展开左侧「对话」分组。"""
@@ -902,14 +938,281 @@ class AiAgentPage(BasePage):
         self.chat_section_toggle.setText(f"{prefix} 对话 ({len(self._chat_sessions)})")
 
     def _select_auto_stream(self) -> None:
-        """切回自动研判分析流视图。"""
+        """切换到当前选中的「定时任务」视图（已下线旧自动研判分析流）。"""
         self._active_chat_session_id = ""
-        self.stream_item.set_selected(True)
         for item in self._chat_items.values():
             item.set_selected(False)
         if self._chat_ws is not None:
             self._chat_ws.stop()
-        self.workspace_stack.setCurrentWidget(self.automation_view)
+        if self._active_task_id and self._active_task_id in self._task_items:
+            self._select_report_task(self._active_task_id)
+        elif self._report_tasks:
+            self._select_report_task(str(self._report_tasks[0]["task_id"]))
+        else:
+            self.scheduled_task_view.set_task(None)
+            self.workspace_stack.setCurrentWidget(self.scheduled_task_view)
+
+    def _refresh_report_tasks(self, *, select_task_id: str = "", select_run_id: str = "") -> None:
+        """从后台拉取 ``report_task`` 列表并刷新左侧「定时任务」分组。"""
+        if self.context.client is None:
+            return
+        with contextlib.suppress(Exception):
+            self._report_tasks = self.context.client.report_tasks()
+        self._rebuild_task_list()
+        target_id = select_task_id or self._active_task_id
+        if target_id and any(str(t.get("task_id")) == target_id for t in self._report_tasks):
+            if not self._active_chat_session_id:
+                self._select_report_task(target_id, select_run_id=select_run_id)
+        elif self._report_tasks and not self._active_chat_session_id:
+            self._select_report_task(str(self._report_tasks[0]["task_id"]))
+        elif not self._active_chat_session_id:
+            self._active_task_id = ""
+            self.scheduled_task_view.set_task(None)
+            self.workspace_stack.setCurrentWidget(self.scheduled_task_view)
+
+    def _rebuild_task_list(self) -> None:
+        """重绘左侧「定时任务」独立列表项（无数据时自动收起，有数据时展开）。"""
+        for item in self._task_items.values():
+            self._automation_list_layout.removeWidget(item)
+            item.deleteLater()
+        self._task_items.clear()
+        if not self._report_tasks:
+            self._auto_section_expanded = False
+        elif not self._task_items and not self._auto_section_expanded:
+            self._auto_section_expanded = True
+        self.auto_scroll.setVisible(self._auto_section_expanded)
+        prefix = "▾" if self._auto_section_expanded else "▸"
+        self.auto_section_toggle.setText(f"{prefix} 定时任务 ({len(self._report_tasks)})")
+
+        container = self.auto_scroll.widget()
+        if container is None:
+            return
+        insert_idx = 0
+        for task in self._report_tasks:
+            tid = str(task.get("task_id") or "")
+            if not tid:
+                continue
+            name = str(task.get("name") or "未命名任务")
+            tpl = str(task.get("template_type") or "daily_review")
+            enabled = bool(task.get("enabled", True))
+            cron_expr = str(task.get("cron_expr") or "")
+            item = MasterListItem(tid, name, container, compact_chips=True)
+            item.set_status("• 启用" if enabled else "• 停用", "success" if enabled else "neutral")
+            item.set_chips([(TEMPLATE_LABELS.get(tpl, tpl), "neutral"), (cron_expr, "neutral")])
+            item.set_selected(tid == self._active_task_id and not self._active_chat_session_id)
+            item.clicked.connect(lambda key: self._select_report_task(str(key)))
+            self._automation_list_layout.insertWidget(insert_idx, item)
+            self._task_items[tid] = item
+            insert_idx += 1
+
+    def _select_report_task(self, task_id: str, *, select_run_id: str = "") -> None:
+        """切换并加载指定定时任务的报告执行历史。"""
+        self._active_task_id = task_id
+        self._active_chat_session_id = ""
+        for item in self._chat_items.values():
+            item.set_selected(False)
+        for tid, item in self._task_items.items():
+            item.set_selected(tid == task_id)
+        if self._chat_ws is not None:
+            self._chat_ws.stop()
+        self.workspace_stack.setCurrentWidget(self.scheduled_task_view)
+
+        task = next((t for t in self._report_tasks if str(t.get("task_id")) == task_id), None)
+        runs: list[dict[str, Any]] = []
+        if self.context.client is not None and task is not None:
+            with contextlib.suppress(Exception):
+                runs = self.context.client.report_runs(task_id=task_id, limit=50)
+                self._task_runs_cache[task_id] = runs
+        self.scheduled_task_view.set_task(
+            task, runs, select_run_id=select_run_id, models=self._models
+        )
+        self.scheduled_task_view.set_running(task_id in self._running_report_tasks)
+
+    def _fetch_report_variables(self) -> list[dict[str, Any]] | None:
+        """拉取后台报告参数元数据；未连接或旧后台时返回 ``None`` 以便弹窗兜底。"""
+        if self.context.client is None:
+            return None
+        try:
+            items = self.context.client.report_variables()
+            return items if items else None
+        except Exception:
+            return None
+
+    def _create_report_task(self) -> None:
+        """打开新建定时任务弹窗并提交至后台。"""
+        if self.context.client is None:
+            return
+        dlg = ScheduledTaskDialog(
+            self,
+            variables=self._fetch_report_variables(),
+            models=self._models,
+        )
+        if dlg.exec() != dlg.DialogCode.Accepted:
+            return
+        try:
+            created = self.context.client.create_report_task(dlg.payload())
+        except Exception as exc:
+            show_toast(
+                self, f"创建定时任务失败：{exc}", self.context.theme.tokens, level="error"
+            )
+            return
+        show_toast(self, "定时任务已创建", self.context.theme.tokens, level="success")
+        self._auto_section_expanded = True
+        self._refresh_report_tasks(select_task_id=str(created.get("task_id") or ""))
+
+    def _edit_report_task(self, task_id: str) -> None:
+        """编辑指定定时任务。"""
+        if self.context.client is None:
+            return
+        task = next((t for t in self._report_tasks if str(t.get("task_id")) == task_id), None)
+        if task is None:
+            return
+        dlg = ScheduledTaskDialog(
+            self,
+            task=task,
+            variables=self._fetch_report_variables(),
+            models=self._models,
+        )
+        if dlg.exec() != dlg.DialogCode.Accepted:
+            return
+        try:
+            self.context.client.update_report_task(task_id, dlg.payload())
+        except Exception as exc:
+            show_toast(
+                self, f"更新定时任务失败：{exc}", self.context.theme.tokens, level="error"
+            )
+            return
+        show_toast(self, "定时任务已更新", self.context.theme.tokens, level="success")
+        self._refresh_report_tasks(select_task_id=task_id)
+
+    def _toggle_report_task_enabled(self, task_id: str, enabled: bool) -> None:
+        """启停单个定时任务。"""
+        if self.context.client is None:
+            return
+        try:
+            self.context.client.update_report_task(task_id, {"enabled": enabled})
+        except Exception as exc:
+            show_toast(self, f"切换状态失败：{exc}", self.context.theme.tokens, level="error")
+            return
+        self._refresh_report_tasks(select_task_id=task_id)
+
+    def _delete_report_task(self, task_id: str) -> None:
+        """确认后删除指定定时任务。"""
+        if self.context.client is None:
+            return
+        ans = QMessageBox.question(
+            self,
+            "删除定时任务",
+            "确定删除该定时任务吗？",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if ans != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            self.context.client.delete_report_task(task_id)
+        except Exception as exc:
+            show_toast(
+                self, f"删除定时任务失败：{exc}", self.context.theme.tokens, level="error"
+            )
+            return
+        show_toast(self, "定时任务已删除", self.context.theme.tokens, level="success")
+        self._active_task_id = ""
+        self._refresh_report_tasks()
+
+    def _run_report_task_now(self, task_id: str) -> None:
+        """异步立即触发一次定时报告任务，并展示 loading 状态避免界面卡死。"""
+        if self.context.client is None or task_id in self._running_report_tasks:
+            return
+        self._running_report_tasks.add(task_id)
+        if self._active_task_id == task_id:
+            self.scheduled_task_view.set_running(True)
+
+        def _done(result: Any) -> None:
+            self._running_report_tasks.discard(task_id)
+            run = result if isinstance(result, dict) else {}
+            if self._active_task_id == task_id:
+                self.scheduled_task_view.set_running(False)
+                self._select_report_task(task_id, select_run_id=str(run.get("run_id") or ""))
+            if str(run.get("model") or "") == "fact_snapshot":
+                show_toast(
+                    self,
+                    "LLM 调用失败，已回退为事实快照摘要",
+                    self.context.theme.tokens,
+                    level="warning",
+                )
+            else:
+                show_toast(self, "报告已生成", self.context.theme.tokens, level="success")
+
+        def _failed(message: str) -> None:
+            self._running_report_tasks.discard(task_id)
+            if self._active_task_id == task_id:
+                self.scheduled_task_view.set_running(False)
+            show_toast(
+                self,
+                f"执行报告任务失败：{message}",
+                self.context.theme.tokens,
+                level="error",
+            )
+
+        self.context.fetch_async(
+            lambda client: client.run_report_task(task_id),
+            _done,
+            _failed,
+        )
+
+    def _decide_report_proposal(self, run_id: str, proposal_id: str, action: str) -> None:
+        """人工确认应用或拒绝单条报告提案。"""
+        if self.context.client is None:
+            return
+        label = "确认应用" if action == "apply" else "拒绝"
+        ans = QMessageBox.question(
+            self,
+            f"{label}提案",
+            f"确定{label}该提案吗？应用后将立即写库并留存可回滚审计记录。",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if ans != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            self.context.client.decide_report_proposal(
+                run_id,
+                proposal_id,
+                action=action,
+                exchange_id=self.context.exchange_id or None,
+                target_account_id=self.context.account_id or None,
+            )
+        except Exception as exc:
+            show_toast(
+                self, f"{label}提案失败：{exc}", self.context.theme.tokens, level="error"
+            )
+            return
+        show_toast(self, f"提案已{label}", self.context.theme.tokens, level="success")
+        self._select_report_task(self._active_task_id, select_run_id=run_id)
+
+    def _rollback_report_proposal(self, run_id: str, proposal_id: str) -> None:
+        """一键回滚已应用的报告提案。"""
+        if self.context.client is None:
+            return
+        ans = QMessageBox.question(
+            self,
+            "回滚提案",
+            "确定将配置回滚至该提案应用前的快照吗？",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if ans != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            self.context.client.rollback_report_proposal(run_id, proposal_id)
+        except Exception as exc:
+            show_toast(
+                self, f"回滚提案失败：{exc}", self.context.theme.tokens, level="error"
+            )
+            return
+        show_toast(self, "提案已回滚", self.context.theme.tokens, level="success")
+        self._select_report_task(self._active_task_id, select_run_id=run_id)
 
     def _refresh_chat_extensions(self) -> None:
         """拉取已安装的 Skill 与 MCP 插件列表供输入框选择。"""
@@ -961,6 +1264,12 @@ class AiAgentPage(BasePage):
             idx = max(0, self._chat_list_layout.count() - 1)
             self._chat_list_layout.insertWidget(idx, item)
             self._chat_items[sid] = item
+        if not self._chat_sessions:
+            self._chat_section_expanded = False
+        elif not self._chat_section_expanded:
+            self._chat_section_expanded = True
+        self.chat_scroll.setVisible(self._chat_section_expanded)
+        self._sidebar_bottom_spacer.setVisible(not self._chat_section_expanded)
         prefix = "▾" if self._chat_section_expanded else "▸"
         self.chat_section_toggle.setText(f"{prefix} 对话 ({len(self._chat_sessions)})")
 
@@ -985,6 +1294,7 @@ class AiAgentPage(BasePage):
             return
         sid = str(created.get("session_id") or "")
         self._chat_sessions.insert(0, created)
+        self._chat_section_expanded = True
         self._rebuild_chat_list()
         if sid:
             self._select_chat_session(sid)
@@ -995,7 +1305,8 @@ class AiAgentPage(BasePage):
         self._pending_chat_attachments = []
         self._chat_select_seq += 1
         seq = self._chat_select_seq
-        self.stream_item.set_selected(False)
+        for item in self._task_items.values():
+            item.set_selected(False)
         for sid, item in self._chat_items.items():
             item.set_selected(sid == session_id)
         self.workspace_stack.setCurrentWidget(self.chat_view)
@@ -1426,14 +1737,20 @@ class AiAgentPage(BasePage):
             self._refresh_chat_sessions()
 
     def _filter_sidebar(self, query: str) -> None:
-        """按关键字过滤左侧自动化任务项与对话会话。"""
+        """按关键字过滤左侧定时任务与对话会话。"""
         needle = query.strip().lower()
         if not needle:
-            self.stream_item.show()
+            for item in self._task_items.values():
+                item.show()
             for item in self._chat_items.values():
                 item.show()
             return
-        self.stream_item.setVisible("自动研判分析流自动化".lower().find(needle) >= 0)
+        for task in self._report_tasks:
+            tid = str(task.get("task_id") or "")
+            item = self._task_items.get(tid)
+            if item is not None:
+                title = str(task.get("name") or "").lower()
+                item.setVisible(needle in title)
         for sess in self._chat_sessions:
             sid = str(sess.get("session_id") or "")
             item = self._chat_items.get(sid)
@@ -1766,9 +2083,14 @@ class AiAgentPage(BasePage):
         """同步当前生效默认模型展示（仅回显）。"""
         active_model = str(self._agent_status.get("model") or "").strip()
         if not active_model:
-            default_item = next((m for m in self._models if m.get("is_default")), None)
-            if default_item is None and self._models:
-                default_item = self._models[0]
+            usable_models = [
+                m
+                for m in self._models
+                if m.get("enabled", True) and m.get("provider_enabled", True)
+            ]
+            default_item = next((m for m in usable_models if m.get("is_default")), None)
+            if default_item is None and usable_models:
+                default_item = usable_models[0]
             if default_item is not None:
                 active_model = str(
                     default_item.get("label") or default_item.get("model_name") or ""

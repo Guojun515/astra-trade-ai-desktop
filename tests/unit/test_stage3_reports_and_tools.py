@@ -21,8 +21,11 @@ from astra_trade.backend.modules.agent.chat.service.proposal_service import (
     validate_proposal_security,
 )
 from astra_trade.backend.modules.agent.chat.service.report_service import (
+    REPORT_PLACEHOLDER_SPECS,
     ReportService,
     ReportValidationError,
+    _resolve_report_prompt,
+    build_default_llm_summarizer,
     compute_next_run_ms,
 )
 from astra_trade.backend.modules.agent.models.entity import (  # noqa: F401
@@ -255,10 +258,122 @@ async def test_reports_api_proposal_apply_and_rollback(monkeypatch: pytest.Monke
         deleted = await client.delete(f"/api/reports/tasks/{task_id}", headers=HEADERS)
         assert deleted.status_code == 200
 
+        vars_resp = await client.get("/api/reports/variables", headers=HEADERS)
+        assert vars_resp.status_code == 200
+        var_items = vars_resp.json()
+        assert len(var_items) == len(REPORT_PLACEHOLDER_SPECS)
+        var_keys = {item["key"] for item in var_items}
+        assert {"fact_snapshot", "generated_at", "gate_reject_funnel", "gate_configs"} <= var_keys
+
     # 确保 ReportService 直接运行正常
     svc = ReportService(report_repo, runtime=agent_rt)
     assert await svc.list_tasks() == []
     await engine.dispose()
+
+
+def test_resolve_report_prompt_exact_placeholders_and_fallback() -> None:
+    """验证单字段占位符精确替换（不重复追加整包快照）及无占位符时兜底追加。"""
+    snapshot = {
+        "template_type": "custom",
+        "generated_at_ms": 1_700_000_000_000,
+        "scope": {"exchange_id": 1, "account_id": 2},
+        "recent_signals_count": 42,
+        "signals_performance_24h": {"count": 10, "avg_r": 0.25},
+        "gate_reject_funnel": {"G3_NET_RR": 5},
+    }
+    rendered = _resolve_report_prompt(
+        "custom",
+        snapshot,
+        "时间：${generated_at}\n样本数：${recent_signals_count}\n拦截：${gate_reject_funnel}",
+        timezone="Asia/Shanghai",
+    )
+    assert "2023-11-15" in rendered
+    assert "样本数：42" in rendered
+    assert '"G3_NET_RR": 5' in rendered
+    assert "事实快照（JSON，严禁编造数字）" not in rendered
+    assert "signals_performance_24h" not in rendered
+
+    utc_rendered = _resolve_report_prompt("custom", snapshot, "时间：${generated_at}", timezone="UTC")
+    assert "2023-11-14" in utc_rendered
+    assert "UTC" in utc_rendered
+
+    fallback = _resolve_report_prompt("custom", snapshot, "请帮我总结一下。", timezone="UTC")
+    assert "事实快照（JSON，严禁编造数字）" in fallback
+    assert '"recent_signals_count": 42' in fallback
+
+
+@pytest.mark.asyncio
+async def test_default_llm_summarizer_uses_adapters_and_disables_json_mode(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """验证默认报告解读器正确从 llm.adapters 导入并以 response_format=False 请求 Markdown。"""
+    from types import SimpleNamespace
+
+    import astra_trade.backend.modules.llm.adapters as llm_adapters
+
+    captured: dict[str, Any] = {}
+
+    class _FakeClient:
+        async def complete(self, messages: Any, **kwargs: Any) -> Any:
+            captured["messages"] = messages
+            captured["kwargs"] = kwargs
+            return SimpleNamespace(
+                content="## 参数审计报告\n\n一切正常。",
+                model="test-model",
+                prompt_tokens=120,
+                completion_tokens=45,
+            )
+
+    monkeypatch.setattr(llm_adapters, "create_llm_client", lambda _p, _m: _FakeClient())
+
+    class _ProvRepo:
+        async def list(self, *, include_secret: bool = False) -> list[Any]:
+            _ = include_secret
+            return [SimpleNamespace(provider_id="p1", enabled=True)]
+
+    class _ModelRepo:
+        async def list(self) -> list[Any]:
+            return [
+                SimpleNamespace(
+                    model_id="m1",
+                    provider_id="p1",
+                    model_name="test-model",
+                    enabled=True,
+                    is_default=True,
+                    max_tokens=16384,
+                )
+            ]
+
+    runtime = SimpleNamespace(provider_repository=_ProvRepo(), model_repository=_ModelRepo())
+    summarizer = build_default_llm_summarizer(runtime)
+    assert summarizer is not None
+
+    md, proposals, model_name, tokens = await summarizer(
+        "param_audit", {"recent_signals_count": 100}, "样本数：${recent_signals_count}", "UTC"
+    )
+    assert "参数审计报告" in md
+    assert proposals == []
+    assert model_name == "test-model"
+    assert tokens == 165
+    assert captured["kwargs"]["response_format"] is False
+    assert captured["kwargs"]["max_tokens"] == 8192
+    assert "样本数：100" in captured["messages"][1]["content"]
+
+    # 指定不存在/不可用模型时应明确回退且不得静默换用默认模型
+    fb_md, _, fb_model, _ = await summarizer(
+        "param_audit", {"recent_signals_count": 100}, "测试", "UTC", "m_missing"
+    )
+    assert fb_model == "fact_snapshot"
+    assert "指定模型不可用" in fb_md
+
+
+def test_openai_client_formats_empty_timeout_exception() -> None:
+    """httpx.ReadTimeout 空消息时应输出可读超时说明而非空白。"""
+    from astra_trade.backend.modules.llm.adapters.openai_client import _format_httpx_error
+
+    msg = _format_httpx_error(httpx.ReadTimeout(""))
+    assert "请求超时" in msg
+    assert "ReadTimeout" in msg
 
 
 @pytest.mark.asyncio

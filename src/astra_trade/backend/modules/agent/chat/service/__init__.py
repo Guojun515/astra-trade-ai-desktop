@@ -58,6 +58,9 @@ if TYPE_CHECKING:
         rollback_proposal as rollback_proposal,
     )
     from astra_trade.backend.modules.agent.chat.service.report_service import (
+        REPORT_PLACEHOLDER_SPECS as REPORT_PLACEHOLDER_SPECS,
+    )
+    from astra_trade.backend.modules.agent.chat.service.report_service import (
         ReportNotFoundError as ReportNotFoundError,
     )
     from astra_trade.backend.modules.agent.chat.service.report_service import (
@@ -91,6 +94,7 @@ _EXPORT_MODULES: dict[str, str] = {
     "PermissionDecision": "astra_trade.backend.modules.agent.chat.service.permission_service",
     "PermissionMode": "astra_trade.backend.modules.agent.chat.service.permission_service",
     "ProposalError": "astra_trade.backend.modules.agent.chat.service.proposal_service",
+    "REPORT_PLACEHOLDER_SPECS": "astra_trade.backend.modules.agent.chat.service.report_service",
     "ReportNotFoundError": "astra_trade.backend.modules.agent.chat.service.report_service",
     "ReportService": "astra_trade.backend.modules.agent.chat.service.report_service",
     "ReportValidationError": "astra_trade.backend.modules.agent.chat.service.report_service",
@@ -120,6 +124,7 @@ def __getattr__(name: str) -> Any:
 
 
 __all__ = [
+    "REPORT_PLACEHOLDER_SPECS",
     "ActionRecord",
     "ActionStateError",
     "ChatActionManager",

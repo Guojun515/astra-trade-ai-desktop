@@ -49,6 +49,9 @@ if TYPE_CHECKING:
     from astra_trade.backend.modules.agent.models.dto.reports import (
         ReportTaskUpdateRequest as ReportTaskUpdateRequest,
     )
+    from astra_trade.backend.modules.agent.models.dto.reports import (
+        ReportVariableDTO as ReportVariableDTO,
+    )
 
 _EXPORT_MODULES: dict[str, str] = {
     "ChatAttachmentRecord": "astra_trade.backend.modules.agent.models.dto.chat",
@@ -68,6 +71,7 @@ _EXPORT_MODULES: dict[str, str] = {
     "ReportTaskCreateRequest": "astra_trade.backend.modules.agent.models.dto.reports",
     "ReportTaskDTO": "astra_trade.backend.modules.agent.models.dto.reports",
     "ReportTaskUpdateRequest": "astra_trade.backend.modules.agent.models.dto.reports",
+    "ReportVariableDTO": "astra_trade.backend.modules.agent.models.dto.reports",
 }
 
 
@@ -97,4 +101,5 @@ __all__ = [
     "ReportTaskCreateRequest",
     "ReportTaskDTO",
     "ReportTaskUpdateRequest",
+    "ReportVariableDTO",
 ]

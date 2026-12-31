@@ -26,6 +26,14 @@ from astra_trade.common.utils.ids import new_id
 logger = structlog.get_logger(__name__)
 
 
+def _format_httpx_error(exc: httpx.HTTPError) -> str:
+    """将 httpx 异常格式化为可读文本（避免 ``ReadTimeout()`` 的空消息）。"""
+    detail = str(exc).strip()
+    if isinstance(exc, httpx.TimeoutException):
+        return f"请求超时（{exc.__class__.__name__}{f': {detail}' if detail else ''}）"
+    return detail or exc.__class__.__name__
+
+
 class OpenAIClient:
     """OpenAI Chat Completions 协议客户端实现。
 
@@ -114,7 +122,7 @@ class OpenAIClient:
                         headers={"Authorization": f"Bearer {self.api_key}"},
                     )
         except httpx.HTTPError as exc:
-            raise LlmUnavailable(f"LLM 请求失败: {exc}") from exc
+            raise LlmUnavailable(f"LLM 请求失败: {_format_httpx_error(exc)}") from exc
         latency_ms = int((time.perf_counter() - started) * 1000)
         if response.status_code >= 400:
             # 完整响应体只进日志：网关上常带 attempts/uid/账号名等内部诊断，
@@ -369,7 +377,7 @@ class OpenAIChatClient:
                         headers=headers,
                     )
         except httpx.HTTPError as exc:
-            raise LlmUnavailable(f"LLM 请求失败: {exc}") from exc
+            raise LlmUnavailable(f"LLM 请求失败: {_format_httpx_error(exc)}") from exc
         if response.status_code >= 400:
             raise LlmUnavailable(describe_http_error(response.status_code, response.text))
         try:
@@ -512,7 +520,7 @@ class OpenAIChatClient:
                             continue
                         yield event
         except httpx.HTTPError as exc:
-            raise LlmUnavailable(f"LLM 流式请求失败: {exc}") from exc
+            raise LlmUnavailable(f"LLM 流式请求失败: {_format_httpx_error(exc)}") from exc
 
         for idx in sorted(tool_buffers):
             buf = tool_buffers[idx]

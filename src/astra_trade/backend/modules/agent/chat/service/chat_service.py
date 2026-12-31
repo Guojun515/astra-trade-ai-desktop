@@ -1024,22 +1024,47 @@ class ChatRuntime:
     async def _resolve_model_and_client(
         self, preferred_model_id: str = ""
     ) -> tuple[AIModelConfig, ChatLlmClient]:
-        model: AIModelConfig | None = None
+        providers = {
+            p.provider_id: p for p in await self._providers.list(include_secret=True) if p.enabled
+        }
         if preferred_model_id:
-            model = await self._models.get(preferred_model_id)
-        if model is None:
-            bindings = {b.task: b.model_id for b in await self._bindings.list()}
-            chat_model_id = bindings.get(TASK_CHAT, "")
-            if chat_model_id:
-                model = await self._models.get(chat_model_id)
-        if model is None:
-            model = await self._models.get_default()
-        if model is None:
-            raise RuntimeError("尚未配置可用的 AI 模型，请在 Agent 配置中添加供应商与模型")
-        provider = await self._providers.get(model.provider_id, include_secret=True)
-        if provider is None:
-            raise RuntimeError(f"模型所属供应商不存在: {model.provider_id}")
-        return model, self._client_factory(provider, model)
+            preferred = await self._models.get(preferred_model_id)
+            if preferred is not None:
+                if not preferred.enabled:
+                    raise RuntimeError(f"所选模型已停用: {preferred.model_name}")
+                prov = providers.get(preferred.provider_id)
+                if prov is None:
+                    raise RuntimeError(
+                        f"所选模型所属供应商未启用，无法使用: {preferred.model_name}"
+                    )
+                return preferred, self._client_factory(prov, preferred)
+
+        candidates: list[AIModelConfig] = []
+        bindings = {b.task: b.model_id for b in await self._bindings.list()}
+        chat_model_id = bindings.get(TASK_CHAT, "")
+        if chat_model_id:
+            bound = await self._models.get(chat_model_id)
+            if bound is not None:
+                candidates.append(bound)
+        default_model = await self._models.get_default()
+        if default_model is not None:
+            candidates.append(default_model)
+        candidates.extend(await self._models.list())
+
+        seen: set[str] = set()
+        for model in candidates:
+            if model.model_id in seen:
+                continue
+            seen.add(model.model_id)
+            if not model.enabled:
+                continue
+            prov = providers.get(model.provider_id)
+            if prov is None:
+                continue
+            return model, self._client_factory(prov, model)
+        raise RuntimeError(
+            "尚未配置可用的 AI 模型（请确保至少有一个已启用供应商及其下已启用模型）"
+        )
 
     def _build_tool_service(
         self,

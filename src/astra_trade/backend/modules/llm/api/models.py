@@ -59,6 +59,8 @@ def build_models_router(ctx: GatewayContext, app: FastAPI) -> APIRouter:
         """设置默认模型。"""
         try:
             payload = await _service.set_default_ai_model(model_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         await reload_llm_runtimes(ctx)

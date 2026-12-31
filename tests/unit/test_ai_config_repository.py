@@ -429,3 +429,47 @@ def test_bind_ai_task_api_returns_400_for_disabled_model_without_reloading(
 
     assert response.status_code == 400
     assert "模型未启用" in response.json()["detail"]
+
+
+@pytest.mark.asyncio
+async def test_disabled_provider_model_cannot_be_default(tmp_path: Path) -> None:
+    """所属供应商未启用时，set_default 与 save(is_default=True) 都必须拒绝。"""
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    from astra_trade.backend.infra.db import Base
+    from astra_trade.backend.modules.llm.repository.llm_repository import (
+        AIModelRepository,
+        AIProviderRepository,
+    )
+
+    engine = create_async_engine(f"sqlite+aiosqlite:///{(tmp_path / 'test.db').as_posix()}")
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    sf = async_sessionmaker(engine, expire_on_commit=False)
+    prov_repo = AIProviderRepository(sf)
+    model_repo = AIModelRepository(sf)
+
+    disabled_prov = await prov_repo.save(
+        name="OffProvider",
+        provider_type="openai_compatible",
+        base_url="http://127.0.0.1:9999/v1",
+        api_key="sk-test",
+        enabled=False,
+    )
+    model = await model_repo.save(
+        provider_id=disabled_prov.provider_id,
+        model_name="off-model",
+        enabled=True,
+        is_default=False,
+    )
+    with pytest.raises(ValueError, match="供应商未启用"):
+        await model_repo.set_default(model.model_id)
+    with pytest.raises(ValueError, match="供应商未启用"):
+        await model_repo.save(
+            model_id=model.model_id,
+            provider_id=disabled_prov.provider_id,
+            model_name="off-model",
+            enabled=True,
+            is_default=True,
+        )
+    await engine.dispose()

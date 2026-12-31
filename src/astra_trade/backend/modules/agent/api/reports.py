@@ -14,6 +14,7 @@ from astra_trade.backend.infra.http import (
     require_auth,
 )
 from astra_trade.backend.modules.agent.chat.service import (
+    REPORT_PLACEHOLDER_SPECS,
     ProposalError,
     ReportNotFoundError,
     ReportService,
@@ -28,6 +29,7 @@ from astra_trade.backend.modules.agent.models.dto import (
     ReportTaskCreateRequest,
     ReportTaskDTO,
     ReportTaskUpdateRequest,
+    ReportVariableDTO,
 )
 
 router = APIRouter(prefix="/api/reports", tags=["reports"], dependencies=[Depends(require_auth)])
@@ -52,6 +54,12 @@ def get_report_service(
     """构造 ``ReportService`` 实例。"""
     agent_rt = getattr(request.app.state, "agent_runtime", None)
     return ReportService(repo, runtime=agent_rt)  # type: ignore[arg-type]
+
+
+@router.get("/variables", response_model=list[ReportVariableDTO])
+async def list_report_variables() -> list[ReportVariableDTO]:
+    """列出报告提示词支持的全部可插入参数（单一事实源）。"""
+    return [ReportVariableDTO.model_validate(spec) for spec in REPORT_PLACEHOLDER_SPECS]
 
 
 @router.get("/tasks", response_model=list[ReportTaskDTO])

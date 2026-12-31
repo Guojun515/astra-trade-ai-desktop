@@ -8,11 +8,11 @@ from PySide6.QtCore import QSize, Qt
 from PySide6.QtWidgets import (
     QCheckBox,
     QDoubleSpinBox,
-    QGridLayout,
     QHBoxLayout,
     QLabel,
     QPushButton,
     QSpinBox,
+    QVBoxLayout,
     QWidget,
 )
 
@@ -31,6 +31,7 @@ from astra_trade.desktop.views.config.agent_config.advanced_gates_dialog import 
     GATE_LABELS,
     SETUP_OPTIONS,
 )
+from astra_trade.desktop.views.config.signal_config.gate_row_card import GateRowCard
 
 _PROFILE_TIMEFRAMES: dict[str, tuple[str, str, str]] = {
     "intraday": ("4h", "1h", "15m"),
@@ -314,10 +315,10 @@ class SignalConfigPage(BasePage):
         self.setups_panel.add_layout(setup_row)
         self.content.addWidget(self.setups_panel)
 
-        # 卡片 3：13 项硬性入场闸门
+        # 卡片 3：13 项硬性入场闸门（策略管理风格复合行卡片列表，按 #1..#13 排序）
         self.gates_panel = Panel(
             "硬性入场闸门（G0–G12）",
-            "勾选即在扫描初筛与下单前复检生效；建议默认开启 G0/G1/G2/G3/G4/G5/G6/G9/G11 防追高与防报复。",
+            "按重要程度 #1..#13 排序（P0 资金红线 → P1 成本期望 → P2 入场质量 → P3 环境与打分）；支持行内编辑私有参数与单条恢复默认，公共全局参数只读。",
             self,
         )
         gates_toolbar = QHBoxLayout()
@@ -331,7 +332,7 @@ class SignalConfigPage(BasePage):
         select_all_btn.setObjectName("Ghost")
         select_all_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         select_all_btn.clicked.connect(lambda: self._set_all_gates(True))
-        self.gate_params_btn = QPushButton("闸门明细与私有参数 (#1~#13)", self.gates_panel)
+        self.gate_params_btn = QPushButton("弹窗总览 (#1~#13)", self.gates_panel)
         self.gate_params_btn.setObjectName("Ghost")
         self.gate_params_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.gate_params_btn.clicked.connect(self._open_gate_rules_dialog)
@@ -341,17 +342,30 @@ class SignalConfigPage(BasePage):
         gates_toolbar.addStretch(1)
         self.gates_panel.add_layout(gates_toolbar)
 
-        gate_grid = QGridLayout()
-        gate_grid.setContentsMargins(0, 4, 0, 4)
-        gate_grid.setHorizontalSpacing(24)
-        gate_grid.setVerticalSpacing(10)
         self.gate_boxes: dict[str, QCheckBox] = {}
-        for idx, (code, label) in enumerate(GATE_LABELS):
-            cb = QCheckBox(label, self.gates_panel)
-            cb.toggled.connect(self._mark_dirty)
-            self.gate_boxes[code] = cb
-            gate_grid.addWidget(cb, idx // 3, idx % 3)
-        self.gates_panel.add_layout(gate_grid)
+        self._gate_cards: dict[str, GateRowCard] = {}
+        self._gates_data: list[dict[str, Any]] = []
+        self.gate_list_container = QWidget(self.gates_panel)
+        self._gate_list_layout = QVBoxLayout(self.gate_list_container)
+        self._gate_list_layout.setContentsMargins(0, 4, 0, 4)
+        self._gate_list_layout.setSpacing(8)
+        # 初始使用本地元数据构建占位行，拉取服务端 /api/agent/gates 后原位刷新为完整参数卡片
+        self._rebuild_gate_cards(
+            [
+                {
+                    "gate_code": code,
+                    "priority_order": idx + 1,
+                    "tier": "P3",
+                    "name": label.split(" ", 1)[1] if " " in label else label,
+                    "description": "",
+                    "enabled": code in DEFAULT_ENABLED_GATE_CODES,
+                    "params": [],
+                    "shared_globals": [],
+                }
+                for idx, (code, label) in enumerate(GATE_LABELS)
+            ]
+        )
+        self.gates_panel.add_widget(self.gate_list_container)
         self.content.addWidget(self.gates_panel)
         self.content.addStretch(1)
 
@@ -476,6 +490,66 @@ class SignalConfigPage(BasePage):
         self._dirty = True
         self.status_hint.setText("有未保存的修改：自动刷新不会覆盖表单，点击「保存信号配置」生效")
 
+    def _rebuild_gate_cards(self, items: list[dict[str, Any]]) -> None:
+        """按 ``priority_order`` 重绘策略管理风格的闸门复合行卡片列表。"""
+        while self._gate_list_layout.count():
+            child = self._gate_list_layout.takeAt(0)
+            w = child.widget()
+            if w is not None:
+                w.deleteLater()
+        self._gate_cards.clear()
+        self.gate_boxes.clear()
+        ordered = sorted(
+            items,
+            key=lambda x: (int(x.get("priority_order") or 999), str(x.get("gate_code") or "")),
+        )
+        self._gates_data = list(ordered)
+        tokens = self.context.theme.tokens
+        for item in ordered:
+            card = GateRowCard(item, tokens, self.gate_list_container)
+            card.toggled.connect(lambda _c, _e: self._mark_dirty())
+            card.save_requested.connect(self._save_single_gate)
+            card.reset_requested.connect(self._reset_single_gate)
+            self._gate_list_layout.addWidget(card)
+            self._gate_cards[card.gate_code] = card
+            self.gate_boxes[card.gate_code] = card.checkbox
+
+    def _save_single_gate(self, gate_code: str, payload: dict[str, Any]) -> None:
+        """保存单条闸门的启停与私有参数至独立 ``gate_config`` 表。"""
+        if self.context.client is None:
+            return
+        ex_id = int(self.context.exchange_id) or None
+        acc_id = int(self.context.account_id) or None
+        try:
+            updated = self.context.client.update_gate(
+                gate_code, payload, exchange_id=ex_id, account_id=acc_id
+            )
+        except Exception as exc:
+            show_toast(self, f"保存闸门失败: {exc}", self.context.theme.tokens, level="error")
+            return
+        card = self._gate_cards.get(gate_code)
+        if card is not None and isinstance(updated, dict):
+            card.apply_item(updated)
+        show_toast(self, f"已保存闸门 {gate_code}", self.context.theme.tokens, level="success")
+
+    def _reset_single_gate(self, gate_code: str) -> None:
+        """将单条闸门恢复出厂默认并刷新卡片。"""
+        if self.context.client is None:
+            return
+        ex_id = int(self.context.exchange_id) or None
+        acc_id = int(self.context.account_id) or None
+        try:
+            updated = self.context.client.reset_gate(
+                gate_code, exchange_id=ex_id, account_id=acc_id
+            )
+        except Exception as exc:
+            show_toast(self, f"恢复默认失败: {exc}", self.context.theme.tokens, level="error")
+            return
+        card = self._gate_cards.get(gate_code)
+        if card is not None and isinstance(updated, dict):
+            card.apply_item(updated)
+        show_toast(self, f"已恢复闸门 {gate_code} 默认值", self.context.theme.tokens, level="success")
+
     def _apply_recommended_gates(self) -> None:
         recommended = set(DEFAULT_ENABLED_GATE_CODES)
         for code, cb in self.gate_boxes.items():
@@ -492,7 +566,7 @@ class SignalConfigPage(BasePage):
         self.refresh(force=True)
 
     def fetch_data(self, client: BackendApiClient) -> dict[str, Any]:
-        """按当前账户作用域读取 ``setup_config`` 与交易方案列表。"""
+        """按当前账户作用域读取 ``setup_config``、交易方案列表与 13 项独立闸门。"""
         ex_id = int(self.context.exchange_id) or None
         acc_id = int(self.context.account_id) or None
         cfg = client.setup_config(exchange_id=ex_id, account_id=acc_id)
@@ -500,12 +574,18 @@ class SignalConfigPage(BasePage):
             profiles = client.trading_profiles(account_id=acc_id)
         except Exception:
             profiles = {"items": [], "matched_profile_id": None}
-        return {"config": cfg, "profiles": profiles}
+        try:
+            gates_resp = client.gates(exchange_id=ex_id, account_id=acc_id)
+            gates_items = list(gates_resp.get("items") or []) if isinstance(gates_resp, dict) else []
+        except Exception:
+            gates_items = []
+        return {"config": cfg, "profiles": profiles, "gates": gates_items}
 
     def apply_data(self, data: Any) -> None:
-        """回填信号配置表单与交易方案条；有未保存修改时保留用户当前编辑。"""
+        """回填信号配置表单、交易方案条与策略风格闸门卡片列表。"""
         if not isinstance(data, dict):
             return
+        gates_items: list[dict[str, Any]] = []
         if "config" in data and isinstance(data["config"], dict):
             cfg = data["config"]
             profiles = data.get("profiles")
@@ -518,6 +598,9 @@ class SignalConfigPage(BasePage):
                     cycle = str(sp.get("scan_profile") or "") if isinstance(sp, dict) else ""
                     if cycle and item.get("is_builtin"):
                         self._profiles_by_cycle[cycle] = item
+            raw_gates = data.get("gates")
+            if isinstance(raw_gates, list):
+                gates_items = [g for g in raw_gates if isinstance(g, dict)]
         else:
             cfg = data
         self._config = dict(cfg)
@@ -526,6 +609,12 @@ class SignalConfigPage(BasePage):
         badge_text, badge_tone = _MODE_BADGE.get(mode, (mode, "neutral"))
         self.mode_badge.set_status(badge_text, badge_tone)
         if not self._dirty:
+            if gates_items:
+                self._applying = True
+                try:
+                    self._rebuild_gate_cards(gates_items)
+                finally:
+                    self._applying = False
             self._apply_form(cfg)
 
     def _collect_setup_style_params(self) -> dict[str, Any]:

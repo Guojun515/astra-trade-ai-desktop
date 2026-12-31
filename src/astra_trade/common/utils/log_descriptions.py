@@ -95,6 +95,7 @@ EVENT_DESCRIPTIONS: dict[str, str] = {
     "chat.checkpointer_ready": "对话状态持久化检查点已就绪",
     "chat.config_change_audit_skipped": "对话调整配置的变更审计记录写入失败，配置修改本身已生效",
     "chat.emit_subscriber_failed": "向订阅客户端推送对话流式事件失败",
+    "chat.empty_reply": "模型未返回正文或工具调用，已向前端输出诊断提示",
     "chat.memories_invalid_json": "持久化的对话记忆数据不是有效 JSON，本次忽略旧记忆内容",
     "chat.memories_load_failed": "从持久化存储加载对话记忆失败",
     "chat.memories_migrate_failed": "迁移旧版默认对话记忆内容失败",
@@ -212,6 +213,7 @@ EVENT_DESCRIPTIONS: dict[str, str] = {
     "chat.trading_profile_match_skipped": "匹配交易周期方案时已跳过",
     "http.request": "已完成一次 HTTP 接口请求处理",
     "http.unhandled_exception": "HTTP 接口处理过程中发生未捕获异常",
+    "report.llm_summarize_fallback": "定时报告调用默认模型失败，已回退为确定性事实快照摘要",
     # 信号扫描、调度与信号效果跟踪
     "scanner.benchmark_kline_unavailable": "扫描信号时读取基准币种 K 线失败，本次跳过基准特征",
     "scanner.derivatives_unavailable": "扫描信号时读取衍生品指标失败，本次不使用该项特征",

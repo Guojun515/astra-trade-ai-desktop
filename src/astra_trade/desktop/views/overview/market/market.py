@@ -75,7 +75,7 @@ _HTX_PERIODS: dict[str, str] = {
 _MAX_BARS = 1000
 _HISTORY_HOURS = 30 * 24
 # 列表行情与历史 K 线由后端向交易所拉取，超时需覆盖后台服务 -> 交易运行时的拉取耗时。
-_TICKERS_TIMEOUT = 6.0
+_TICKERS_TIMEOUT = 15.0
 _KLINE_TIMEOUT = 20.0
 # K 线历史变化慢，不必每次定时刷新都重拉；超过该间隔才重新请求。
 _KLINE_REFRESH_MS = 60_000

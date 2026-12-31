@@ -30,6 +30,7 @@ def task_to_dict(row: ReportTaskRow) -> dict[str, Any]:
         "template_type": row.template_type,
         "cron_expr": row.cron_expr,
         "timezone": row.timezone,
+        "model_id": row.model_id or "",
         "scope": _load_json(row.scope_json, {}),
         "prompt_override": row.prompt_override,
         "channels": _load_json(row.channels_json, ["web"]),
@@ -124,6 +125,7 @@ class ReportRepository(BaseRepository[ReportTaskRow]):
                     template_type=str(payload.get("template_type") or "daily_review"),
                     cron_expr=str(payload.get("cron_expr") or "0 9 * * *"),
                     timezone=str(payload.get("timezone") or "Asia/Shanghai"),
+                    model_id=str(payload.get("model_id") or "").strip(),
                     scope_json=json.dumps(dict(payload.get("scope") or {}), ensure_ascii=False),
                     prompt_override=str(payload.get("prompt_override") or ""),
                     channels_json=json.dumps(
@@ -137,9 +139,16 @@ class ReportRepository(BaseRepository[ReportTaskRow]):
                 )
                 session.add(row)
             else:
-                for col in ("name", "template_type", "cron_expr", "timezone", "prompt_override"):
+                for col in (
+                    "name",
+                    "template_type",
+                    "cron_expr",
+                    "timezone",
+                    "model_id",
+                    "prompt_override",
+                ):
                     if col in payload and payload[col] is not None:
-                        setattr(row, col, str(payload[col]))
+                        setattr(row, col, str(payload[col]).strip() if col == "model_id" else str(payload[col]))
                 if "scope" in payload and payload["scope"] is not None:
                     row.scope_json = json.dumps(dict(payload["scope"]), ensure_ascii=False)
                 if "channels" in payload and payload["channels"] is not None:

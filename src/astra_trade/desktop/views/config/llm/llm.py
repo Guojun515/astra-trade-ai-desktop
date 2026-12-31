@@ -322,11 +322,13 @@ class LlmPage(BasePage):
                     self.models_table,
                 ),
             )
+            provider = self._selected_provider()
+            provider_enabled = bool(provider.get("enabled", True)) if provider else False
             actions = [
                 InlineAction("编辑", key="edit"),
                 InlineAction("测试", key="test"),
             ]
-            if not item.get("is_default"):
+            if not item.get("is_default") and provider_enabled:
                 actions.append(InlineAction("设为默认", key="default"))
             actions.append(InlineAction("删除", key="delete", tone="danger"))
             cell = InlineActionsCell(actions, self.models_table)
