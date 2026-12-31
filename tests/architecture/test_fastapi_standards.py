@@ -18,28 +18,14 @@ API_ROOT = BACKEND_ROOT / "modules"
 
 # ---------- 存量白名单（每完成一个规范化阶段，从这里移除对应条目） ----------
 
-LEGACY_FACTORY_ROUTER_FILES: frozenset[str] = frozenset(
-    {
-        "modules/agent/api/auto.py",
-        "modules/agent/api/chat.py",
-        "modules/agent/api/prompts.py",
-        "modules/system/api/websocket.py",
-    }
-)
+LEGACY_FACTORY_ROUTER_FILES: frozenset[str] = frozenset()
 
-LEGACY_HTTP_EXCEPTION_FILES: frozenset[str] = frozenset(
-    {
-        "modules/agent/api/auto.py",
-        "modules/agent/api/chat.py",
-        "modules/agent/api/prompts.py",
-    }
-)
+LEGACY_HTTP_EXCEPTION_FILES: frozenset[str] = frozenset()
 
 LEGACY_API_INFRA_DB_FILES: frozenset[str] = frozenset()
 
 LEGACY_MYPY_DISABLE_FILES: frozenset[str] = frozenset(
     {
-        "modules/agent/api/chat.py",
         "modules/agent/auto/service/agent_api_service.py",
         "modules/agent/auto/service/context_builder.py",
         "modules/agent/auto/service/decision_executor.py",
@@ -48,19 +34,9 @@ LEGACY_MYPY_DISABLE_FILES: frozenset[str] = frozenset(
     }
 )
 
-LEGACY_MISSING_RESPONSE_MODEL_COUNTS: dict[str, int] = {
-    "modules/agent/api/auto.py": 11,
-    "modules/agent/api/chat.py": 28,
-    "modules/agent/api/prompts.py": 4,
-    "modules/agent/api/tools.py": 8,
-}
+LEGACY_MISSING_RESPONSE_MODEL_COUNTS: dict[str, int] = {}
 
-LEGACY_RAW_DICT_BODY_COUNTS: dict[str, int] = {
-    "modules/agent/api/auto.py": 2,
-    "modules/agent/api/chat.py": 13,
-    "modules/agent/api/prompts.py": 2,
-    "modules/agent/api/tools.py": 2,
-}
+LEGACY_RAW_DICT_BODY_COUNTS: dict[str, int] = {}
 
 
 def _iter_backend_files() -> list[tuple[str, str]]:

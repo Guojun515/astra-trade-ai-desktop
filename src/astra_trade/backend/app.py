@@ -19,7 +19,6 @@ from fastapi import FastAPI
 
 from astra_trade import __version__
 from astra_trade.backend.bootstrap import BackendBootstrap
-from astra_trade.backend.infra.context import GatewayContext
 from astra_trade.backend.infra.events import EventHub
 from astra_trade.backend.infra.http import (
     AuthProvider,
@@ -28,10 +27,10 @@ from astra_trade.backend.infra.http import (
     register_exception_handlers,
 )
 from astra_trade.backend.modules.agent.api import (
-    build_auto_gateway_router,
-    build_chat_router,
-    build_prompts_router,
+    auto_router,
+    chat_router,
     gates_router,
+    prompts_router,
     reports_router,
     tools_router,
 )
@@ -60,10 +59,10 @@ from astra_trade.backend.modules.market.api import (
     tickers_router,
 )
 from astra_trade.backend.modules.system.api import (
-    build_status_ws_router,
     health_router,
     lifecycle_router,
     settings_router,
+    status_ws_router,
     system_router,
 )
 from astra_trade.backend.modules.trading import service as _trading_service
@@ -181,28 +180,6 @@ def create_app(
             reset_agent_scanner_cache = candidate
 
     hub = EventHub()
-    ctx = GatewayContext(
-        settings=settings,
-        manager=manager,
-        token=token,
-        worker_runtime=worker_runtime,
-        agent_runtime=agent_runtime,
-        intel_runtime=intel_runtime,
-        chat_runtime=chat_runtime,
-        hub=hub,
-        market_relay=market_relay,
-        prompt_provider=prompt_provider,
-        agent_token_summary=_agent_token_summary,
-        agent_model_calls=_agent_model_calls,
-        market_history_pruner=_prune_market_history,
-        worker_cleanup=worker_cleanup,
-        set_kline_session_mode=set_kline_session_mode,
-        reset_agent_scanner_cache=reset_agent_scanner_cache,
-        test_exchange=test_exchange,
-        list_leverage=list_leverage,
-        save_leverage=save_leverage,
-        sync_leverage=sync_leverage,
-    )
     manager.set_listener(hub.publish)
 
     @asynccontextmanager
@@ -254,12 +231,12 @@ def create_app(
     register_exception_handlers(app)
     attach_http_middlewares(app, settings)
 
-    # 标准化静态路由（基于 app.state + Depends()）
+    # 全部业务与 WebSocket 路由均已完成静态 APIRouter + app.state + Depends() 标准化。
     app.include_router(health_router)
     app.include_router(lifecycle_router)
     app.include_router(system_router)
     app.include_router(settings_router)
-    app.include_router(build_status_ws_router(ctx, app))
+    app.include_router(status_ws_router)
     app.include_router(dashboard_router)
     app.include_router(orders_router)
     app.include_router(strategies_router)
@@ -267,6 +244,9 @@ def create_app(
     app.include_router(gates_router)
     app.include_router(reports_router)
     app.include_router(tools_router)
+    app.include_router(auto_router)
+    app.include_router(prompts_router)
+    app.include_router(chat_router)
     app.include_router(providers_router)
     app.include_router(models_router)
     app.include_router(tasks_router)
@@ -282,13 +262,5 @@ def create_app(
     app.include_router(derivatives_router)
     app.include_router(quotes_router)
     app.include_router(market_ws_router)
-
-    # 其余尚未迁移的模块路由暂沿用旧工厂挂载，后续分批迁为静态 APIRouter + Depends()。
-    for builder in (
-        build_auto_gateway_router,
-        build_chat_router,
-        build_prompts_router,
-    ):
-        app.include_router(builder(ctx, app))
 
     return app
