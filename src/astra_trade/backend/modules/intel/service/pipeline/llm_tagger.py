@@ -19,6 +19,8 @@ from astra_trade.common.utils.time import utc_now_ms
 logger = structlog.get_logger(__name__)
 
 _BATCH_SIZE = 20
+_MAX_TAGGING_TOKENS = 512
+_BODY_EXCERPT_LIMIT = 300
 _TASK_CODE = "sentiment_analysis"
 ModelCallAudit = Callable[[dict[str, Any]], Awaitable[None]]
 
@@ -58,8 +60,9 @@ class LlmTagger:
         composer: Any = None,
         daily_token_limit: int = 200_000,
         on_model_call: ModelCallAudit | None = None,
+        enabled: bool = True,
     ) -> None:
-        """初始化批量打标器（``client=None`` 时自动跳过，仅保留规则打分）。"""
+        """初始化批量打标器（``client=None`` 或 ``enabled=False`` 时自动跳过，仅保留规则打分）。"""
         self._repo = intel_repository
         self._client = client
         self._model_id = model_id
@@ -68,6 +71,7 @@ class LlmTagger:
         self._composer = self._provider
         self._daily_token_limit = max(0, int(daily_token_limit))
         self._on_model_call = on_model_call
+        self._enabled = bool(enabled)
         self._daily_date = ""
         self._daily_tokens = 0
 
@@ -99,7 +103,8 @@ class LlmTagger:
                 "item_count": item_count,
                 "messages": messages,
                 "temperature": 0.1,
-                "max_tokens": 4096,
+                "max_tokens": _MAX_TAGGING_TOKENS,
+                "reasoning_effort": "none",
             },
             "response": response_text,
             "prompt_tokens": int(prompt_tokens or 0),
@@ -134,7 +139,7 @@ class LlmTagger:
         item_ids: list[str] | tuple[str, ...] | None = None,
     ) -> int:
         """读取尚未精标的条目（可选限定本次新入库 ``item_ids``），批量调用模型打标。"""
-        if self._client is None:
+        if not self._enabled or self._client is None:
             return 0
         if not self._within_token_budget():
             logger.info("intel.llm_tagger_budget_exhausted", used=self._daily_tokens)
@@ -150,7 +155,9 @@ class LlmTagger:
 
         blocks: list[str] = []
         for item in pending:
-            body_excerpt = str(item.get("raw_content") or item.get("title") or "")[:600]
+            body_excerpt = str(item.get("raw_content") or item.get("title") or "")[
+                :_BODY_EXCERPT_LIMIT
+            ]
             blocks.append(
                 f'<external_news id="{item["item_id"]}">\n'
                 f"标题: {item['title']}\n"
@@ -168,7 +175,8 @@ class LlmTagger:
             resp = await self._client.complete(
                 messages,
                 temperature=0.1,
-                max_tokens=4096,
+                max_tokens=_MAX_TAGGING_TOKENS,
+                reasoning_effort="none",
             )
         except Exception as exc:
             err_msg = str(exc) or type(exc).__name__
@@ -222,7 +230,14 @@ class LlmTagger:
                 if isinstance(raw_syms, list)
                 else by_id[item_id]["symbols"]
             )
-            ai_summary = str(entry.get("ai_summary") or by_id[item_id]["ai_summary"])[:150]
+            raw_summary = entry.get("ai_summary")
+            ai_summary = (
+                str(raw_summary).strip()[:150]
+                if isinstance(raw_summary, str) and raw_summary.strip()
+                else str(by_id[item_id].get("ai_summary") or by_id[item_id].get("title") or "")[
+                    :150
+                ]
+            )
             await self._repo.update_item_tagging(
                 item_id,
                 sentiment=sentiment,

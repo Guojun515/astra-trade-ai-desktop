@@ -84,6 +84,7 @@ class IntelRuntime:
         self._llm_tagger = LlmTagger(
             self.intel_repository,
             prompt_provider=self._prompt_provider,
+            enabled=self.settings.intel_llm_tagging_enabled,
         )
         self._narrative_gen = NarrativeGenerator(
             prompt_provider=self._prompt_provider,
@@ -290,8 +291,8 @@ class IntelRuntime:
             new_ids = await self.intel_repository.insert_items(tagged)
             new_set = set(new_ids)
             if new_ids:
-                # 0.2.3 事件驱动降费：仅对本次新入库且规则初筛 importance >= 4 的突发事件调用 LLM 打标。
-                await self._llm_tagger.tag_pending(min_importance=4, item_ids=new_ids)
+                # 规则初筛 importance >= 4 立即触发异动检测与 G8_NEWS_COOL 冷却；
+                # LLM 精标改为在 run_aggregate_loop 中每 5 分钟批量执行，避免单条频繁调用。
                 recent = await self.intel_repository.list_news(min_importance=4, limit=10)
                 inserted_items = [item for item in recent if item["item_id"] in new_set]
                 await self._detector.evaluate_and_trigger(
@@ -343,10 +344,11 @@ class IntelRuntime:
                 await scheduler.stop_all()
 
     async def run_aggregate_loop(self, stop_event: asyncio.Event) -> None:
-        """每 5 分钟聚合各监控币种的 ``sentiment_snapshot``。"""
+        """每 5 分钟批量精标高重要度快讯并聚合各监控币种的 ``sentiment_snapshot``。"""
         while not stop_event.is_set():
             if self._ready:
                 try:
+                    await self._llm_tagger.tag_pending(min_importance=4)
                     watched = await self._watched_symbols()
                     if self._scheduler is not None:
                         self.freshness = self._scheduler.freshness_map()

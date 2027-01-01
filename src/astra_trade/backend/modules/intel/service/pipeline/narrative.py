@@ -84,7 +84,7 @@ class NarrativeGenerator:
         latency_ms: int = 0,
         status: str = "ok",
         error: str = "",
-        max_tokens: int = 4096,
+        max_tokens: int = 512,
     ) -> None:
         """记录舆情态势总结模型调用审计；写库失败只记告警，不阻断主流程。"""
         if self._on_model_call is None:
@@ -101,6 +101,7 @@ class NarrativeGenerator:
                 "messages": messages,
                 "temperature": 0.2,
                 "max_tokens": max_tokens,
+                "reasoning_effort": "none",
             },
             "response": response_text,
             "prompt_tokens": int(prompt_tokens or 0),
@@ -164,9 +165,8 @@ class NarrativeGenerator:
         )
         messages = [{"role": "user", "content": composed.content}]
         exec_id = new_id("itl")
-        # 简报要求纯文本，不能启用默认 json_object 响应格式；推理模型首轮 4096
-        # 可能被 reasoning_content 耗尽，遇到空正文时提高到 8192 补试一次。
-        for attempt_max_tokens, retry_on_empty in ((4096, True), (8192, False)):
+        # 简报要求纯文本（80–120 字），关闭推理思考并将输出上限压至 512（空正文时扩到 1024 补试一次）。
+        for attempt_max_tokens, retry_on_empty in ((512, True), (1024, False)):
             started_ms = utc_now_ms()
             try:
                 resp = await self._client.complete(
@@ -174,6 +174,7 @@ class NarrativeGenerator:
                     temperature=0.2,
                     max_tokens=attempt_max_tokens,
                     response_format=False,
+                    reasoning_effort="none",
                 )
             except Exception as exc:
                 err_msg = str(exc) or type(exc).__name__

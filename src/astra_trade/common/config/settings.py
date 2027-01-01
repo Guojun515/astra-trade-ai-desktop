@@ -73,6 +73,7 @@ class Settings(BaseSettings):
     intel_enabled: bool = (
         True  # 是否启用舆情模块（默认开启，可通过 ASTRA_INTEL_ENABLED=false 关闭）
     )
+    intel_llm_tagging_enabled: bool = True  # 是否启用高重要度新闻 LLM 批量精标（可通过 ASTRA_INTEL_LLM_TAGGING_ENABLED=false 关闭）
     backend_start_timeout_seconds: float = 20.0  # Launcher 等待后台服务启动上限
 
     # ---------- HTX 交易所配置（非敏感连接参数）----------

@@ -128,6 +128,8 @@ async def test_llm_tagger_batch_and_token_budget(tmp_path: Path) -> None:
         updated = await tagger.tag_pending(min_importance=2)
         assert updated == 1
         assert fake_client.calls == 1
+        assert fake_client.kwargs[0]["max_tokens"] == 512
+        assert fake_client.kwargs[0]["reasoning_effort"] == "none"
 
         detail = await repo.get_news_detail("n1")
         assert detail is not None
@@ -138,12 +140,17 @@ async def test_llm_tagger_batch_and_token_budget(tmp_path: Path) -> None:
         updated2 = await tagger.tag_pending(min_importance=2)
         assert updated2 == 0
         assert fake_client.calls == 1
+
+        # enabled=False 时即使配额充足也直接跳过。
+        disabled_tagger = LlmTagger(repo, client=fake_client, daily_token_limit=0, enabled=False)
+        assert await disabled_tagger.tag_pending(min_importance=2) == 0
+        assert fake_client.calls == 1
     finally:
         await engine.dispose()
 
 
 async def test_narrative_empty_content_retries_with_larger_budget() -> None:
-    """推理模型首轮 4096 耗尽输出预算时提高到 8192 重试，审计记录真实 Token。"""
+    """简报首轮 512 耗尽输出预算时提高到 1024 重试（关闭思考），审计记录真实 Token。"""
     from astra_trade.backend.modules.llm.errors import LlmInvalidResponse
 
     class _RetryClient:
@@ -162,12 +169,13 @@ async def test_narrative_empty_content_retries_with_larger_budget() -> None:
             **extra: Any,
         ) -> ModelResponse:
             assert response_format is False
+            assert extra.get("reasoning_effort") == "none"
             self.max_tokens_seen.append(max_tokens)
             if len(self.max_tokens_seen) == 1:
                 raise LlmInvalidResponse(
-                    "LLM 响应缺少 content（finish_reason=length，completion_tokens=4096）",
+                    "LLM 响应缺少 content（finish_reason=length，completion_tokens=512）",
                     prompt_tokens=180,
-                    completion_tokens=4096,
+                    completion_tokens=512,
                     model=self.model,
                 )
             return ModelResponse(
@@ -193,14 +201,14 @@ async def test_narrative_empty_content_retries_with_larger_budget() -> None:
 
     assert called is True
     assert "避险情绪" in text
-    assert client.max_tokens_seen == [4096, 8192]
+    assert client.max_tokens_seen == [512, 1024]
     assert len(audits) == 2
     assert audits[0]["status"] == "error"
     assert audits[0]["prompt_tokens"] == 180
-    assert audits[0]["completion_tokens"] == 4096
-    assert audits[0]["request"]["max_tokens"] == 4096
+    assert audits[0]["completion_tokens"] == 512
+    assert audits[0]["request"]["max_tokens"] == 512
     assert audits[1]["status"] == "ok"
-    assert audits[1]["request"]["max_tokens"] == 8192
+    assert audits[1]["request"]["max_tokens"] == 1024
 
 
 async def test_narrative_dirty_flag_and_aggregator(tmp_path: Path) -> None:
@@ -220,7 +228,8 @@ async def test_narrative_dirty_flag_and_aggregator(tmp_path: Path) -> None:
     assert called1 is True
     assert fake_client.calls == 1
     assert fake_client.kwargs[0]["response_format"] is False
-    assert fake_client.kwargs[0]["max_tokens"] == 4096
+    assert fake_client.kwargs[0]["max_tokens"] == 512
+    assert fake_client.kwargs[0]["reasoning_effort"] == "none"
 
     # 输入完全不变：直接复用，零模型调用。
     text2, fp2, called2 = await gen.generate_if_dirty(
