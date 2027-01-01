@@ -1242,3 +1242,78 @@ def test_base_page_scope_callback_sees_fresh_availability() -> None:
     page.deleteLater()
     context.close()
     app.processEvents()
+
+
+def test_stylesheet_styles_date_and_time_edits() -> None:
+    """时间/日期输入控件必须纳入 QSS，避免深色主题下出现白底浅字。"""
+    for tokens in (DARK_TOKENS, LIGHT_TOKENS):
+        qss = build_stylesheet(tokens)
+        for widget in ("QTimeEdit", "QDateEdit", "QDateTimeEdit"):
+            assert widget in qss
+            assert f"{widget}:hover" in qss
+            assert f"{widget}:focus" in qss
+            assert f"{widget}:disabled" in qss
+            assert f"{widget}::up-button" in qss
+            assert f"{widget}::down-button" in qss
+            assert f"{widget}::up-arrow" in qss
+            assert f"{widget}::down-arrow" in qss
+
+
+@pytest.mark.skipif(
+    importlib.util.find_spec("PySide6") is None,
+    reason="未安装 PySide6（uv sync --extra ui）",
+)
+def test_dialog_syncs_dark_title_bar_on_show_and_theme_switch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """顶层对话框在显示时和主题切换时都应同步原生标题栏明暗。"""
+    from PySide6.QtWidgets import QApplication, QDialog
+
+    from astra_trade.desktop.layouts.main_window import create_main_window
+    from astra_trade.desktop.stores.context import DesktopContext
+    from astra_trade.desktop.styles import app_icon
+
+    calls: list[tuple[object, bool]] = []
+    monkeypatch.setattr(
+        app_icon,
+        "set_title_bar_dark",
+        lambda win, dark: calls.append((win, dark)) or True,
+    )
+
+    app = QApplication.instance() or QApplication([])
+    context = DesktopContext()
+    context.token = ""
+    context.client = None
+    window = create_main_window(context)
+    window.show()
+    context.theme.apply(app)
+    app.processEvents()
+
+    # 切到深色后打开挂在已样式主窗口下的对话框。
+    context.theme.set_theme(ThemeName.DARK, app=app)
+    app.processEvents()
+    calls.clear()
+
+    dialog = QDialog(window)
+    dialog.show()
+    app.processEvents()
+    assert (dialog, True) in calls
+
+    # 对话框保持打开时切回浅色，标题栏也应同步恢复浅色。
+    calls.clear()
+    context.theme.set_theme(ThemeName.LIGHT, app=app)
+    app.processEvents()
+    assert (dialog, False) in calls
+
+    dialog.close()
+    dialog.deleteLater()
+    if getattr(window, "_ws_thread", None) is not None:
+        window._ws_thread.stop()
+    window._context.close()
+    window._quitting = True
+    window.close()
+    window.deleteLater()
+    from PySide6.QtCore import QCoreApplication, QEvent
+
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    app.processEvents()

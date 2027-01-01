@@ -16,9 +16,10 @@ def create_main_window(context: DesktopContext | None = None) -> Any:
     Returns:
         配置好导航、状态栏、页面栈与托盘的 Qt 主窗口。
     """
-    from PySide6.QtCore import QEvent, QObject, QTimer
+    from PySide6.QtCore import QEvent, QObject, Qt, QTimer
     from PySide6.QtWidgets import (
         QApplication,
+        QDialog,
         QHBoxLayout,
         QMainWindow,
         QStackedWidget,
@@ -316,9 +317,13 @@ def create_main_window(context: DesktopContext | None = None) -> Any:
             return False
 
         def _style_top_level(self, widget: Any) -> None:
-            """只处理独立窗口；挂在页面下的弹窗已自动继承页面样式。"""
+            """同步顶层对话框标题栏明暗，并给无已样式祖先的独立窗口套用 QSS。"""
             if not widget.isWindow() or isinstance(widget, QMainWindow):
                 return
+            if isinstance(widget, QDialog) and not (
+                widget.windowFlags() & Qt.WindowType.FramelessWindowHint
+            ):
+                set_title_bar_dark(widget, ui.theme.theme is ThemeName.DARK)
             qss = current_stylesheet()
             if not qss:
                 return
@@ -784,8 +789,18 @@ def create_main_window(context: DesktopContext | None = None) -> Any:
         apply_container_palette(new_tokens)
         sidebar.apply_theme(new_tokens)
         topbar.apply_theme(new_tokens)
-        # QSS 管不到 DWM 绘制的标题栏，需单独切换明暗。
-        set_title_bar_dark(window, getattr(new_tokens, "name", "") == "dark")
+        # QSS 管不到 DWM 绘制的标题栏，需单独切换明暗（含已打开的顶层对话框）。
+        is_dark = getattr(new_tokens, "name", "") == "dark"
+        set_title_bar_dark(window, is_dark)
+        app = QApplication.instance()
+        if app is not None:
+            for top in app.topLevelWidgets():
+                if (
+                    isinstance(top, QDialog)
+                    and top.isVisible()
+                    and not (top.windowFlags() & Qt.WindowType.FramelessWindowHint)
+                ):
+                    set_title_bar_dark(top, is_dark)
 
     ui.theme.add_listener(apply_theme)
 
