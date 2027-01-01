@@ -159,7 +159,7 @@ async def test_setup_config_and_factor_report(
     """验证扫盘配置默认波段影子模式、可自定义更新与因子报告写入。"""
     repo = SignalRepository(session_factory)
     cfg = await repo.get_setup_config()
-    assert cfg["mode"] == "shadow"
+    assert cfg["mode"] == "off"
     assert cfg["scan_profile"] == "swing"
     assert cfg["trigger_timeframe"] == "1h"
 
@@ -171,12 +171,21 @@ async def test_setup_config_and_factor_report(
             "structure_timeframe": "1h",
             "trigger_timeframe": "15m",
             "min_score": 65,
+            "symbols": ["btc-usdt", "ETH-USDT", "BTC-USDT"],
             "symbol_overrides": {"DOGE-USDT": {"scan_profile": "intraday"}},
         }
     )
     assert updated["mode"] == "live"
     assert updated["trigger_timeframe"] == "15m"
+    assert updated["symbols"] == ["BTC-USDT", "ETH-USDT"]
     assert updated["symbol_overrides"]["DOGE-USDT"]["scan_profile"] == "intraday"
+
+    await repo.update_setup_config(
+        {"symbols": ["ETH-USDT", "SOL-USDT"]},
+        exchange_id=1,
+        account_id=2,
+    )
+    assert await repo.list_watched_symbols() == ["BTC-USDT", "ETH-USDT", "SOL-USDT"]
 
     await repo.add_factor_report(
         {
@@ -213,6 +222,8 @@ def test_alembic_upgrade_and_downgrade_swing_signals(
             assert "risk_per_trade_pct" not in risk_cols
             direct_cols = {col["name"] for col in insp.get_columns("strategy_direct_config")}
             assert {"entry_type", "entry_price", "stop_loss_price", "signal_id"} <= direct_cols
+            setup_cols = {col["name"] for col in insp.get_columns("setup_config")}
+            assert "symbols_json" in setup_cols
         finally:
             engine.dispose()
 

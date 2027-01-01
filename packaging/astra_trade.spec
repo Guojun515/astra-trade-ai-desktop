@@ -35,6 +35,7 @@ hiddenimports = collect_submodules("astra_trade") + collect_submodules("talib") 
     "uvicorn.lifespan.on",
     "aiosqlite",
     "sqlalchemy.dialects.sqlite.aiosqlite",
+    "croniter",
     # 对话模式（chat extra，可选依赖按需打包）
     "trafilatura",
     "pypdf",

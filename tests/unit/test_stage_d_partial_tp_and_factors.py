@@ -9,18 +9,17 @@ from typing import Any
 
 import httpx
 import numpy as np
+import pytest
 from fastapi import FastAPI
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from astra_trade.backend.infra.context import GatewayContext
-from astra_trade.backend.infra.events import EventHub
-from astra_trade.backend.modules.agent.api import build_auto_gateway_router
+from astra_trade.backend.infra.http import TokenAuthProvider, register_exception_handlers
+from astra_trade.backend.modules.agent.api import auto_router
 from astra_trade.backend.modules.agent.repository.agent_repository import AgentRepository
 from astra_trade.backend.modules.agent.repository.signal_repository import SignalRepository
 from astra_trade.backend.modules.trading.job.stop_loss_monitor import StopLossMonitor
 from astra_trade.backend.modules.trading.repository.risk_repository import RiskRepository
 from astra_trade.backend.modules.trading.service.risk_service import RiskManager
-from astra_trade.common.config import Settings
 from astra_trade.common.domain.risk import RiskConfig
 from astra_trade.common.domain.trading import PositionSide, PositionSnapshot
 from astra_trade.common.utils.token import TOKEN_HEADER
@@ -187,6 +186,10 @@ async def test_stop_loss_monitor_single_lot_t1_moves_to_breakeven_without_partia
     assert updated.take_profit_price == Decimal("110")
 
 
+@pytest.mark.skipif(
+    importlib.util.find_spec("pyarrow") is None,
+    reason="未安装 pyarrow（uv sync --extra research）",
+)
 def test_factor_ic_evaluation_detects_predictive_factor() -> None:
     """验证因子 IC / RankIC / 5 分位收益差能准确识别正相关因子。"""
     mod = _load_evaluate_factors()
@@ -234,15 +237,11 @@ async def test_agent_http_signal_and_setup_config_endpoints(
         }
     )
 
-    ctx = GatewayContext(
-        settings=Settings(),
-        manager=None,
-        token="secret-tok",
-        agent_runtime=rt,
-        hub=EventHub(),
-    )
     app = FastAPI()
-    app.include_router(build_auto_gateway_router(ctx, app))
+    register_exception_handlers(app)
+    app.state.agent_runtime = rt
+    app.state.auth_provider = TokenAuthProvider("secret-tok")
+    app.include_router(auto_router)
     transport = httpx.ASGITransport(app=app)
     headers = {TOKEN_HEADER: "secret-tok"}
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
@@ -261,7 +260,7 @@ async def test_agent_http_signal_and_setup_config_endpoints(
 
         r_cfg = await client.get("/api/agent/setup-config", headers=headers)
         assert r_cfg.status_code == 200
-        assert r_cfg.json()["mode"] == "shadow"
+        assert r_cfg.json()["mode"] == "off"
 
         r_upd = await client.put(
             "/api/agent/setup-config",

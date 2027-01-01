@@ -14,7 +14,6 @@ from astra_trade.common.domain.risk import (
     ProtectionSource,
     ProtectionStatus,
     RiskConfig,
-    RiskConfigError,
     RiskRecordType,
     TakeProfitMode,
 )
@@ -272,55 +271,6 @@ async def test_limits_leverage_order_position_and_margin(
     )
     assert low_margin.approved is False
     assert "保证金" in low_margin.reason
-
-
-async def test_reverse_probe_config_round_trip(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    """反向研判配置可落库并回读。"""
-    repository = RiskRepository(session_factory)
-    saved = await repository.save_config(
-        RiskConfig(
-            enable_trading=True,
-            reverse_probe_enabled=True,
-            reverse_min_confidence=Decimal("0.75"),
-            reverse_cooldown_seconds=600,
-        )
-    )
-
-    assert saved.reverse_probe_enabled is True
-    assert saved.reverse_min_confidence == Decimal("0.75")
-    assert saved.reverse_cooldown_seconds == 600
-
-    loaded = await repository.get_config()
-    assert loaded.reverse_probe_enabled is True
-    assert loaded.reverse_min_confidence == Decimal("0.75")
-    assert loaded.reverse_cooldown_seconds == 600
-
-
-def test_reverse_probe_config_mapping_and_validation() -> None:
-    """反向研判字段支持字典往返，越界值被拒绝。"""
-    config = RiskConfig.from_mapping(
-        {
-            "reverse_probe_enabled": "true",
-            "reverse_min_confidence": "0.8",
-            "reverse_cooldown_seconds": "120",
-        }
-    )
-
-    assert config.reverse_probe_enabled is True
-    assert config.reverse_min_confidence == Decimal("0.8")
-    assert config.reverse_cooldown_seconds == 120
-
-    payload = config.to_dict()
-    assert payload["reverse_probe_enabled"] is True
-    assert payload["reverse_min_confidence"] == "0.8"
-    assert payload["reverse_cooldown_seconds"] == 120
-
-    with pytest.raises(RiskConfigError):
-        RiskConfig(reverse_min_confidence=Decimal("1.5"))
-    with pytest.raises(RiskConfigError):
-        RiskConfig(reverse_cooldown_seconds=-1)
 
 
 async def test_symbol_override_applies_to_same_symbol_only(

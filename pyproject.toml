@@ -1,6 +1,6 @@
 [project]
 name = "astra-trade-ai"
-version = "0.2.2"
+version = "0.2.3"
 description = "AstraTrade AI — local AI automated trading system"
 license = "Apache-2.0"
 readme = "README.md"
@@ -8,6 +8,7 @@ requires-python = ">=3.11,<3.12"
 dependencies = [
   "aiosqlite>=0.22.1",
   "alembic>=1.20.1",
+  "croniter>=3.0.0",
   "cryptography>=51.0.1",
   "fastapi>=0.165.2",
   "greenlet>=3.4.0",
@@ -45,6 +46,12 @@ chat = [
 factors = [
   "pandas>=2.2.0",
 ]
+research = [
+  "polars>=1.0.0",
+  "pyarrow>=17.0.0",
+  "duckdb>=1.1.0",
+  "scipy>=1.14.0",
+]
 
 [dependency-groups]
 dev = [
@@ -52,6 +59,7 @@ dev = [
   "pyinstaller>=6.22.3",
   "pytest>=9.2.0",
   "pytest-asyncio>=1.5.0",
+  "pytest-cov>=6.0.0",
   "ruff>=0.17.6",
 ]
 
@@ -105,7 +113,7 @@ show_error_codes = true
 plugins = ["pydantic.mypy"]
 
 [[tool.mypy.overrides]]
-module = ["PySide6.*", "shiboken6.*", "alembic.*", "langgraph.*", "pyqtgraph.*", "talib", "talib.*", "pandas", "openpyxl", "reportlab.*", "xhtml2pdf"]
+module = ["PySide6.*", "shiboken6.*", "alembic.*", "langgraph.*", "pyqtgraph.*", "talib", "talib.*", "pandas", "openpyxl", "reportlab.*", "xhtml2pdf", "croniter", "croniter.*", "polars", "polars.*", "pyarrow", "pyarrow.*", "duckdb", "duckdb.*", "scipy", "scipy.*"]
 ignore_missing_imports = true
 
 # PySide6 在无 UI 依赖的开发环境中不可用；这些模块由可选 UI 冒烟测试覆盖。
@@ -114,6 +122,12 @@ module = [
   "astra_trade.desktop.views.*",
   "astra_trade.desktop.components.*",
   "astra_trade.desktop.layouts.*",
+  "astra_trade.desktop.utils.wheel_guard",
+  "astra_trade.desktop.styles.app_icon",
+  "astra_trade.desktop.api.status_ws",
+  "astra_trade.desktop.api.market_ws",
+  "astra_trade.desktop.api.chat_ws",
+  "astra_trade.desktop.api.api_task",
   "astra_trade.desktop.main",
 ]
 ignore_errors = true
@@ -124,6 +138,9 @@ testpaths = ["tests"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 addopts = "-ra --strict-markers"
+markers = [
+  "gui: requires PySide6 / desktop GUI environment",
+]
 
 [tool.coverage.run]
 source = ["astra_trade"]

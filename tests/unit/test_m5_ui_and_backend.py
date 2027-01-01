@@ -46,9 +46,9 @@ class _MockAgentRuntime:
 @pytest.fixture()
 def backend_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """构建带独立临时 SQLite 的 后台服务 TestClient。"""
-    db_path = tmp_path / "m5_sup.db"
     monkeypatch.setenv("ASTRA_MASTER_KEY", "test-master-key-m5-32bytes-padding!!")
-    monkeypatch.setenv("ASTRA_DATABASE_PATH", str(db_path))
+    monkeypatch.setenv("ASTRA_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("ASTRA_DATABASE_FILENAME", "m5_sup.db")
     get_settings.cache_clear()
     asyncio.run(dispose_engine())
 
@@ -76,13 +76,13 @@ def test_backend_prompts_crud_and_preview(backend_client: TestClient) -> None:
     assert resp.status_code == 200
     items = resp.json()
     keys = {item["key"]: item for item in items}
-    assert "decision.safety" in keys
-    assert keys["decision.safety"]["locked"] is True
-    assert "decision.role" in keys
+    assert "chat.safety" in keys
+    assert keys["chat.safety"]["locked"] is True
+    assert "report.daily_review" in keys
 
     # 锁定段不可覆盖
     locked_resp = backend_client.put(
-        "/api/agent/prompts/decision.safety",
+        "/api/agent/prompts/chat.safety",
         headers=HEADERS,
         json={"content": "hacked", "mode": "replace"},
     )
@@ -90,29 +90,29 @@ def test_backend_prompts_crud_and_preview(backend_client: TestClient) -> None:
 
     # 可编辑段保存 + 预览 + 重置
     save_resp = backend_client.put(
-        "/api/agent/prompts/decision.role",
+        "/api/agent/prompts/report.daily_review",
         headers=HEADERS,
-        json={"content": "你是谨慎的量化交易员。", "mode": "replace"},
+        json={"content": "你是谨慎的量化复盘分析师。${fact_snapshot}", "mode": "replace"},
     )
     assert save_resp.status_code == 200
-    assert "你是谨慎的量化交易员。" in save_resp.json()["rendered_content"]
+    assert "你是谨慎的量化复盘分析师。" in save_resp.json()["rendered_content"]
 
     preview_resp = backend_client.post(
         "/api/agent/prompts/preview",
         headers=HEADERS,
-        json={"target": "agent.decision", "reason": "scheduled", "trade_mode": "AUTO"},
+        json={"target": "report.generator", "reason": "scheduled", "trade_mode": "AUTO"},
     )
     assert preview_resp.status_code == 200
-    assert "你是谨慎的量化交易员。" in preview_resp.json()["content"]
+    assert "你是谨慎的量化复盘分析师。" in preview_resp.json()["content"]
 
-    reset_resp = backend_client.delete("/api/agent/prompts/decision.role", headers=HEADERS)
+    reset_resp = backend_client.delete("/api/agent/prompts/report.daily_review", headers=HEADERS)
     assert reset_resp.status_code == 200
     assert reset_resp.json()["reset"] is True
 
 
 def test_backend_tools_and_intel_degradation(backend_client: TestClient) -> None:
     """工具目录由 agent 模块统一提供；Intel 离线时快照优雅降级且数据源密钥脱敏。"""
-    tools_resp = backend_client.get("/api/agent/tools", headers=HEADERS)
+    tools_resp = backend_client.get("/api/tools", headers=HEADERS)
     assert tools_resp.status_code == 200
     tools_data = tools_resp.json()
     assert tools_data["services"]["agent"] == "online"
@@ -172,7 +172,11 @@ def test_agent_config_four_tabs_and_sentiment_tab() -> None:
 
     config_group = dict(Sidebar.GROUPS)["配置"]
     assert "sentiment_config" in config_group
-    assert config_group.index("agent_config") < config_group.index("sentiment_config") < config_group.index("signal_config")
+    assert (
+        config_group.index("agent_config")
+        < config_group.index("sentiment_config")
+        < config_group.index("signal_config")
+    )
 
     page = SentimentConfigPage(context)
     assert page.account_scoped is False
@@ -244,7 +248,7 @@ def test_market_page_sentiment_badges_and_panel_linkage() -> None:
     reason="未安装 PySide6（uv sync --extra ui）",
 )
 def test_agent_config_fetch_apply_and_prompt_titles() -> None:
-    """AgentConfigPage.fetch_data/apply_data 正确回填监控交易对与任务绑定，且提示词标题支持换行不截断。"""
+    """AgentConfigPage.fetch_data/apply_data 正确回填任务绑定且不再包含已迁出/失效项，提示词标题支持换行不截断。"""
     from PySide6.QtWidgets import QApplication
 
     from astra_trade.desktop.stores.context import DesktopContext
@@ -266,15 +270,6 @@ def test_agent_config_fetch_apply_and_prompt_titles() -> None:
         def ai_models(self) -> list[dict[str, Any]]:
             return [{"model_id": "m1", "label": "GPT-4o"}]
 
-        def exchanges(self) -> list[dict[str, Any]]:
-            return [
-                {
-                    "exchange_id": 1,
-                    "is_default": True,
-                    "symbols": ["BTC-USDT", "ETH-USDT", "SOL-USDT"],
-                }
-            ]
-
         def intel_sources(self) -> list[dict[str, Any]]:
             raise RuntimeError("intel offline")
 
@@ -286,8 +281,11 @@ def test_agent_config_fetch_apply_and_prompt_titles() -> None:
     data = page.fetch_data(_FakeClient())  # type: ignore[arg-type]
     page.apply_data(data)
 
-    assert page.symbols_input.values() == ["BTC-USDT", "ETH-USDT"]
-    assert page.symbol_combo.count() == 3
+    assert not hasattr(page, "schedule_panel")
+    assert not hasattr(page, "symbols_input")
+    assert not hasattr(page, "interval_seconds")
+    assert not hasattr(page, "enabled_toggle")
+    assert not hasattr(page, "trade_mode")
     assert "decision" in page._task_combos
     for item in page._prompt_items.values():
         assert item.title_label.wordWrap() is True
@@ -313,7 +311,12 @@ def test_agent_config_task_binding_only_lists_enabled_models() -> None:
     page._models = [
         {"model_id": "m_enabled", "label": "启用模型", "enabled": True, "provider_enabled": True},
         {"model_id": "m_disabled", "label": "停用模型", "enabled": False, "provider_enabled": True},
-        {"model_id": "m_prov_off", "label": "供应商停用模型", "enabled": True, "provider_enabled": False},
+        {
+            "model_id": "m_prov_off",
+            "label": "供应商停用模型",
+            "enabled": True,
+            "provider_enabled": False,
+        },
     ]
 
     page._render_tasks()
@@ -322,45 +325,6 @@ def test_agent_config_task_binding_only_lists_enabled_models() -> None:
     options = [combo.itemData(i) for i in range(combo.count())]
     assert options == ["", "m_enabled"]
     assert combo.currentIndex() == 0
-    page.close()
-
-
-@pytest.mark.skipif(
-    importlib.util.find_spec("PySide6") is None,
-    reason="未安装 PySide6（uv sync --extra ui）",
-)
-def test_agent_config_trade_mode_applies_uppercase_and_lowercase() -> None:
-    """AgentConfigPage 正确回填后端大写 trade_mode（DIRECT/GRID/AUTO）并保持选中项一致。"""
-    from PySide6.QtWidgets import QApplication
-
-    from astra_trade.desktop.stores.context import DesktopContext
-    from astra_trade.desktop.views.config.agent_config.agent_config import AgentConfigPage
-
-    QApplication.instance() or QApplication([])
-    page = AgentConfigPage(DesktopContext())
-    for raw_mode, expected in (
-        ("DIRECT", "DIRECT"),
-        ("GRID", "GRID"),
-        ("direct", "DIRECT"),
-        ("AUTO", "AUTO"),
-    ):
-        page.apply_data(
-            {
-                "agent_config": {
-                    "enabled": True,
-                    "interval_seconds": 180,
-                    "trade_mode": raw_mode,
-                    "max_tool_calls": 20,
-                    "symbols": ["BTC-USDT"],
-                },
-                "tasks": [],
-                "models": [],
-                "exchanges": [{"exchange_id": 1, "is_default": True, "symbols": ["BTC-USDT"]}],
-                "intel_sources": [],
-                "prompts": [],
-            }
-        )
-        assert page.trade_mode.currentData() == expected
     page.close()
 
 

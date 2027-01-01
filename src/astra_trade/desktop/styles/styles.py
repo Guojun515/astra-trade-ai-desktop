@@ -594,14 +594,14 @@ QPushButton#ChipToggle:checked {{
 }}
 
 /* ---------------------------------------------------------------- 输入 */
-QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox {{
+QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QTimeEdit, QDateEdit, QDateTimeEdit {{
     background-color: {tokens.surface_alt};
     border: 1px solid {tokens.border};
     border-radius: 8px;
     padding: 6px 10px;
     min-height: 20px;
 }}
-QLineEdit, QSpinBox, QDoubleSpinBox {{
+QLineEdit, QSpinBox, QDoubleSpinBox, QTimeEdit, QDateEdit, QDateTimeEdit {{
     selection-background-color: {tokens.accent};
     selection-color: {tokens.on_accent};
 }}
@@ -625,14 +625,17 @@ QComboBox {{
     selection-background-color: {tokens.accent_soft};
     selection-color: {tokens.accent};
 }}
-QLineEdit:hover, QComboBox:hover, QSpinBox:hover, QDoubleSpinBox:hover {{
+QLineEdit:hover, QComboBox:hover, QSpinBox:hover, QDoubleSpinBox:hover,
+QTimeEdit:hover, QDateEdit:hover, QDateTimeEdit:hover {{
     border-color: {tokens.border_strong};
 }}
-QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus {{
+QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus,
+QTimeEdit:focus, QDateEdit:focus, QDateTimeEdit:focus {{
     background-color: {tokens.surface};
     border-color: {tokens.accent};
 }}
-QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled {{
+QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled,
+QTimeEdit:disabled, QDateEdit:disabled, QDateTimeEdit:disabled {{
     color: {tokens.muted};
     background-color: {tokens.surface_alt};
 }}
@@ -646,7 +649,8 @@ QComboBox::down-arrow {{
     width: 11px;
     height: 11px;
 }}
-QSpinBox::up-button, QDoubleSpinBox::up-button {{
+QSpinBox::up-button, QDoubleSpinBox::up-button,
+QTimeEdit::up-button, QDateEdit::up-button, QDateTimeEdit::up-button {{
     subcontrol-origin: border;
     subcontrol-position: top right;
     width: 22px;
@@ -654,7 +658,8 @@ QSpinBox::up-button, QDoubleSpinBox::up-button {{
     border-left: 1px solid {tokens.border};
     border-top-right-radius: 8px;
 }}
-QSpinBox::down-button, QDoubleSpinBox::down-button {{
+QSpinBox::down-button, QDoubleSpinBox::down-button,
+QTimeEdit::down-button, QDateEdit::down-button, QDateTimeEdit::down-button {{
     subcontrol-origin: border;
     subcontrol-position: bottom right;
     width: 22px;
@@ -663,15 +668,19 @@ QSpinBox::down-button, QDoubleSpinBox::down-button {{
     border-bottom-right-radius: 8px;
 }}
 QSpinBox::up-button:hover, QDoubleSpinBox::up-button:hover,
-QSpinBox::down-button:hover, QDoubleSpinBox::down-button:hover {{
+QTimeEdit::up-button:hover, QDateEdit::up-button:hover, QDateTimeEdit::up-button:hover,
+QSpinBox::down-button:hover, QDoubleSpinBox::down-button:hover,
+QTimeEdit::down-button:hover, QDateEdit::down-button:hover, QDateTimeEdit::down-button:hover {{
     background-color: {tokens.elevated};
 }}
-QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {{
+QSpinBox::up-arrow, QDoubleSpinBox::up-arrow,
+QTimeEdit::up-arrow, QDateEdit::up-arrow, QDateTimeEdit::up-arrow {{
     image: url({arrow_up});
     width: 9px;
     height: 9px;
 }}
-QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {{
+QSpinBox::down-arrow, QDoubleSpinBox::down-arrow,
+QTimeEdit::down-arrow, QDateEdit::down-arrow, QDateTimeEdit::down-arrow {{
     image: url({arrow_down});
     width: 9px;
     height: 9px;

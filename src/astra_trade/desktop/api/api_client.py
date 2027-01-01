@@ -636,7 +636,7 @@ class BackendApiClient:
         return _as_list(self._get_json("/api/agent/signals", **params))
 
     def signal_detail(self, signal_id: str) -> dict[str, Any]:
-        """读取单条信号详情（含 12 项闸门与结果追踪）。"""
+        """读取单条信号详情（含 13 项闸门与结果追踪）。"""
         payload = self._get_json(f"/api/agent/signals/{signal_id}")
         return payload if isinstance(payload, dict) else {}
 
@@ -684,6 +684,124 @@ class BackendApiClient:
         if account_id and account_id > 0:
             params["account_id"] = int(account_id)
         result = self._put_json("/api/agent/setup-config", payload, params=params or None)
+        return result if isinstance(result, dict) else {}
+
+    def gates(
+        self,
+        *,
+        exchange_id: int | None = None,
+        account_id: int | None = None,
+    ) -> dict[str, Any]:
+        """读取按重要程度排序（#1..#13）的独立入场闸门配置列表。"""
+        params: dict[str, Any] = {}
+        if exchange_id and exchange_id > 0:
+            params["exchange_id"] = int(exchange_id)
+        if account_id and account_id > 0:
+            params["account_id"] = int(account_id)
+        payload = self._get_json("/api/agent/gates", **params)
+        return payload if isinstance(payload, dict) else {}
+
+    def update_gate(
+        self,
+        gate_code: str,
+        payload: dict[str, Any],
+        *,
+        exchange_id: int | None = None,
+        account_id: int | None = None,
+    ) -> dict[str, Any]:
+        """更新单条闸门的启停、排序或私有参数（禁止包含公共全局参数）。"""
+        params: dict[str, Any] = {}
+        if exchange_id and exchange_id > 0:
+            params["exchange_id"] = int(exchange_id)
+        if account_id and account_id > 0:
+            params["account_id"] = int(account_id)
+        result = self._put_json(f"/api/agent/gates/{gate_code}", payload, params=params or None)
+        return result if isinstance(result, dict) else {}
+
+    def reset_gate(
+        self,
+        gate_code: str,
+        *,
+        exchange_id: int | None = None,
+        account_id: int | None = None,
+    ) -> dict[str, Any]:
+        """将单条闸门恢复为出厂默认值。"""
+        params: dict[str, Any] = {}
+        if exchange_id and exchange_id > 0:
+            params["exchange_id"] = int(exchange_id)
+        if account_id and account_id > 0:
+            params["account_id"] = int(account_id)
+        result = self._post_json(f"/api/agent/gates/{gate_code}/reset", {}, params=params or None)
+        return result if isinstance(result, dict) else {}
+
+    def report_variables(self) -> list[dict[str, Any]]:
+        """列出报告提示词支持的全部可插入参数元数据。"""
+        return _as_list(self._get_json("/api/reports/variables"))
+
+    def report_tasks(self) -> list[dict[str, Any]]:
+        """列出全部定时报告任务。"""
+        return _as_list(self._get_json("/api/reports/tasks"))
+
+    def create_report_task(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """创建定时报告任务。"""
+        result = self._post_json("/api/reports/tasks", payload)
+        return result if isinstance(result, dict) else {}
+
+    def update_report_task(self, task_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """更新定时报告任务。"""
+        result = self._put_json(f"/api/reports/tasks/{task_id}", payload)
+        return result if isinstance(result, dict) else {}
+
+    def delete_report_task(self, task_id: str) -> dict[str, Any]:
+        """删除定时报告任务。"""
+        result = self._delete_json(f"/api/reports/tasks/{task_id}")
+        return result if isinstance(result, dict) else {}
+
+    def run_report_task(self, task_id: str) -> dict[str, Any]:
+        """立即手动执行一次定时报告任务（放宽超时以匹配后台 LLM 解读）。"""
+        result = self._post_json(f"/api/reports/tasks/{task_id}/run", {}, timeout=150.0)
+        return result if isinstance(result, dict) else {}
+
+    def report_runs(
+        self,
+        *,
+        task_id: str | None = None,
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        """查询报告执行历史（可按任务筛选）。"""
+        params: dict[str, Any] = {"limit": int(limit)}
+        if task_id:
+            params["task_id"] = task_id
+        return _as_list(self._get_json("/api/reports/runs", **params))
+
+    def decide_report_proposal(
+        self,
+        run_id: str,
+        proposal_id: str,
+        *,
+        action: str,
+        exchange_id: int | None = None,
+        target_account_id: int | None = None,
+        reason: str = "",
+    ) -> dict[str, Any]:
+        """人工确认应用或拒绝单条报告提案。"""
+        body: dict[str, Any] = {"action": action, "reason": reason}
+        if exchange_id is not None and exchange_id > 0:
+            body["exchange_id"] = int(exchange_id)
+        if target_account_id is not None and target_account_id > 0:
+            body["target_account_id"] = int(target_account_id)
+        result = self._post_json(
+            f"/api/reports/runs/{run_id}/proposals/{proposal_id}/decision",
+            body,
+        )
+        return result if isinstance(result, dict) else {}
+
+    def rollback_report_proposal(self, run_id: str, proposal_id: str) -> dict[str, Any]:
+        """一键回滚已应用的报告提案。"""
+        result = self._post_json(
+            f"/api/reports/runs/{run_id}/proposals/{proposal_id}/rollback",
+            {},
+        )
         return result if isinstance(result, dict) else {}
 
     def exchanges(self) -> list[dict[str, Any]]:
@@ -831,7 +949,7 @@ class BackendApiClient:
 
     def agent_tools(self) -> dict[str, Any]:
         """动态获取各后台服务上报的工具清单。"""
-        payload = self._get_json("/api/agent/tools")
+        payload = self._get_json("/api/tools")
         return payload if isinstance(payload, dict) else {}
 
     def intel_sources(self) -> list[dict[str, Any]]:

@@ -134,9 +134,10 @@ def test_sentiment_prompts_compose_when_present_and_triggered() -> None:
         variables={"tool_specs": "[]"},
     )
     keys = {item["key"] for item in composed.versions}
-    assert "capability.sentiment" in keys
-    assert "scenario.sentiment_event" in keys
-    assert "严禁以「舆情利好/利空」为由取消、放宽强制止损" in composed.content
+    # 0.2.3 已移除主路径旧交易决策提示词（含 capability.sentiment / scenario.sentiment_event）。
+    assert "capability.sentiment" not in keys
+    assert "scenario.sentiment_event" not in keys
+    assert composed.content == ""
 
 
 async def test_agent_execution_persists_sentiment_refs_snapshot(

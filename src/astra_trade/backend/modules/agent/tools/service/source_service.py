@@ -29,7 +29,7 @@ class ToolSourceService:
             "kind": "builtin",
             "trust": "builtin",
             "enabled": True,
-            "enabled_for": ["auto", "chat"],
+            "enabled_for": ["chat", "report"],
             "tool_count": len(descriptors),
             "description_hash": fingerprint,
         }

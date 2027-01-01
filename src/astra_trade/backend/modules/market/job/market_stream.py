@@ -85,6 +85,14 @@ class MarketStreamHub:
         self._pending_trades: dict[str, list[dict[str, Any]]] = defaultdict(list)
         # 周期滚动时定型的旧 K 线（closed=True），随下一次冲洗发布并落库。
         self._closed_bars: list[dict[str, Any]] = []
+        # 未收盘 K 线落库微批缓冲（1s 聚合刷写，降低高频写锁争抢）。
+        self._sink_buffer: dict[tuple[str, str, int], dict[str, Any]] = {}
+        self._last_sink_flush_monotonic: float = 0.0
+        self._sink_flush_interval: float = 1.0
+        # K 线闭合事件监听器（供 BarCloseScheduler 即时唤醒扫盘）。
+        self._bar_closed_listeners: list[Callable[[dict[str, Any]], Any]] = []
+        # ticker 更新事件监听器（供 StopLossMonitor 即时唤醒检查）。
+        self._ticker_listeners: list[Callable[[str, dict[str, Any]], Any]] = []
 
         # 下游订阅队列与生命周期任务。
         self._subscribers: set[asyncio.Queue[dict[str, Any]]] = set()
@@ -116,7 +124,7 @@ class MarketStreamHub:
         self._started = True
 
     async def stop(self) -> None:
-        """停止任务并断开交易所连接。"""
+        """停止任务、刷写待落库 K 线并断开交易所连接。"""
         self._started = False
         self._closed.set()
         if self._client is not None:
@@ -129,6 +137,16 @@ class MarketStreamHub:
         self._consume_task = None
         self._flush_task = None
         self._fallback_task = None
+        # 停机前强制冲洗剩余队列中的已收盘与形成中 K 线，防止丢失。
+        self._flush_once(force_sink=True)
+        pending = list(self._background_tasks)
+        if pending:
+            with suppress(TimeoutError):
+                await asyncio.wait_for(
+                    asyncio.gather(*pending, return_exceptions=True),
+                    timeout=5.0,
+                )
+        self._background_tasks.clear()
         self._client = None
         self.connected = False
 
@@ -153,6 +171,26 @@ class MarketStreamHub:
     def unsubscribe(self, queue: asyncio.Queue[dict[str, Any]]) -> None:
         """移除下游订阅队列。"""
         self._subscribers.discard(queue)
+
+    def add_bar_closed_listener(self, callback: Callable[[dict[str, Any]], Any]) -> None:
+        """注册 K 线闭合回调（接收已定型 ``closed=True`` 的 K 线字典）。"""
+        if callback not in self._bar_closed_listeners:
+            self._bar_closed_listeners.append(callback)
+
+    def remove_bar_closed_listener(self, callback: Callable[[dict[str, Any]], Any]) -> None:
+        """移除 K 线闭合回调。"""
+        with suppress(ValueError):
+            self._bar_closed_listeners.remove(callback)
+
+    def add_ticker_listener(self, callback: Callable[[str, dict[str, Any]], Any]) -> None:
+        """注册 ticker 实时更新回调（参数：``symbol, ticker_dict``）。"""
+        if callback not in self._ticker_listeners:
+            self._ticker_listeners.append(callback)
+
+    def remove_ticker_listener(self, callback: Callable[[str, dict[str, Any]], Any]) -> None:
+        """移除 ticker 实时更新回调。"""
+        with suppress(ValueError):
+            self._ticker_listeners.remove(callback)
 
     # ------------------------------------------------------------------
     # 引用计数订阅（由 Worker API 层透传 UI 兴趣）
@@ -515,30 +553,49 @@ class MarketStreamHub:
                 pass
             self._flush_once()
 
-    def _flush_once(self) -> None:
-        """冲洗一次聚合窗口。"""
+    def _flush_once(self, *, force_sink: bool = False) -> None:
+        """冲洗一次聚合窗口（WS 推送保持低延迟，未收盘落库按 1s 微批合并）。"""
         for symbol in self._dirty_tickers:
             ticker = self.tickers.get(symbol)
             if ticker is not None:
                 self._publish({"channel": "ticker", "data": ticker, "ts": ticker["timestamp_ms"]})
+                for listener in list(self._ticker_listeners):
+                    with suppress(Exception):
+                        listener(symbol, ticker)
         self._dirty_tickers.clear()
 
         closed_bars = self._closed_bars
         self._closed_bars = []
         for bar in closed_bars:
             self._publish({"channel": "kline", "data": bar, "ts": bar["open_time_ms"]})
+            for bar_listener in list(self._bar_closed_listeners):
+                with suppress(Exception):
+                    bar_listener(bar)
         for key in self._dirty_klines:
             kline = self.klines.get(key)
             if kline is not None:
                 self._publish({"channel": "kline", "data": kline, "ts": kline["open_time_ms"]})
-        if (closed_bars or self._dirty_klines) and self.kline_sink is not None:
-            bars = closed_bars + [
-                dict(self.klines[key]) for key in self._dirty_klines if key in self.klines
-            ]
-            task = asyncio.create_task(self._safe_sink(bars))
-            self._background_tasks.add(task)
-            task.add_done_callback(self._background_tasks.discard)
+                if self.kline_sink is not None:
+                    buf_key = (key[0], key[1], int(kline["open_time_ms"]))
+                    self._sink_buffer[buf_key] = dict(kline)
         self._dirty_klines.clear()
+
+        if self.kline_sink is not None and (closed_bars or self._sink_buffer):
+            now_mono = asyncio.get_running_loop().time()
+            should_flush_sink = (
+                force_sink
+                or bool(closed_bars)
+                or (now_mono - self._last_sink_flush_monotonic >= self._sink_flush_interval)
+            )
+            if should_flush_sink:
+                bars_to_sink = list(closed_bars)
+                for buffered in self._sink_buffer.values():
+                    bars_to_sink.append(buffered)
+                self._sink_buffer.clear()
+                self._last_sink_flush_monotonic = now_mono
+                task = asyncio.create_task(self._safe_sink(bars_to_sink))
+                self._background_tasks.add(task)
+                task.add_done_callback(self._background_tasks.discard)
 
         for symbol in self._dirty_depths:
             depth = self.depths.get(symbol)
@@ -633,12 +690,18 @@ class MarketStreamHub:
             await self._client.unsubscribe_trades(symbol)
 
     async def _safe_sink(self, bars: list[dict[str, Any]]) -> None:
-        """把 K 线交给落库出口；失败不影响推送链路。"""
+        """把 K 线交给落库出口；异常记录告警日志但不中断推送链路。"""
         sink = self.kline_sink
         if sink is None:
             return
-        with suppress(Exception):
+        try:
             await sink(bars)
+        except Exception as exc:
+            logger.warning(
+                "market_stream.kline_sink_failed",
+                bar_count=len(bars),
+                error=str(exc) or type(exc).__name__,
+            )
 
     @staticmethod
     async def _swallow_unsub(coroutine: Awaitable[None]) -> None:

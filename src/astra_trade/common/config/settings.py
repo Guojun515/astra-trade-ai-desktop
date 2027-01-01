@@ -62,6 +62,12 @@ class Settings(BaseSettings):
     # ---------- 本地 API 配置（单后台服务使用）----------
     api_host: str = "127.0.0.1"  # 仅监听本机，禁止外部访问
     api_port: int = 8765
+    # 是否启用 Swagger/ReDoc/OpenAPI 文档；None 表示仅开发态自动开启。
+    enable_docs: bool | None = None
+    # 允许的 CORS 源列表（逗号分隔）；为空表示不启用跨域中间件（推荐走同源反代）。
+    cors_origins: str = ""
+    # 是否输出结构化 HTTP 访问日志。
+    enable_access_log: bool = True
 
     # ---------- 启动器与模块开关配置 ----------
     intel_enabled: bool = (
@@ -104,6 +110,18 @@ class Settings(BaseSettings):
         if self.log_console is not None:
             return self.log_console
         return self.environment == "development" and not bool(getattr(sys, "frozen", False))
+
+    @property
+    def docs_enabled(self) -> bool:
+        """是否开启 FastAPI `/docs`、`/redoc` 与 `/openapi.json`。"""
+        if self.enable_docs is not None:
+            return self.enable_docs
+        return self.environment == "development"
+
+    @property
+    def cors_origin_list(self) -> list[str]:
+        """解析允许的 CORS 源列表。"""
+        return [item.strip() for item in self.cors_origins.split(",") if item.strip()]
 
     @property
     def database_path(self) -> Path:

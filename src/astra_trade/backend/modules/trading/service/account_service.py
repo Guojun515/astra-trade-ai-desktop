@@ -47,6 +47,28 @@ class AccountManager:
             )
         return account
 
+    async def apply(
+        self,
+        account: AccountSnapshot,
+        *,
+        persist: bool = False,
+        record_event: bool = False,
+    ) -> AccountSnapshot:
+        """直接应用账户余额快照（供私有 WebSocket 推送使用）。"""
+        self._latest = account
+        if persist:
+            await self._repository.add_account_snapshot(account)
+        if record_event:
+            await self._repository.append_event(
+                TradeEventType.ACCOUNT_UPDATED.value,
+                {
+                    "currency": account.currency,
+                    "equity": str(account.equity),
+                    "available": str(account.available),
+                },
+            )
+        return account
+
     async def latest(self) -> AccountSnapshot | None:
         """读取最近一次账户快照；优先返回内存中的最新值。"""
         if self._latest is not None:

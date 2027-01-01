@@ -9,10 +9,9 @@ from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import delete, desc, func, select, update
-from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from astra_trade.backend.infra.db import BaseRepository
+from astra_trade.backend.infra.db import BaseRepository, upsert_rows
 from astra_trade.backend.modules.intel.models.entity import (
     IntelFetchLog,
     IntelSentimentItem,
@@ -89,19 +88,25 @@ class IntelRepository(BaseRepository[IntelSentimentItem]):
         return inserted_ids
 
     async def list_unscored_items(
-        self, *, min_importance: int = 2, limit: int = 20
+        self,
+        *,
+        min_importance: int = 2,
+        limit: int = 20,
+        item_ids: Sequence[str] | None = None,
     ) -> list[dict[str, Any]]:
-        """读取仍为规则初评、尚未经 LLM 精标的新闻条目。"""
+        """读取仍为规则初评、尚未经 LLM 精标的新闻条目（可选限定本次新入库 ID）。"""
+        if item_ids is not None and not item_ids:
+            return []
+        stmt = select(IntelSentimentItem).where(
+            IntelSentimentItem.scored_by == "rule",
+            IntelSentimentItem.importance >= min_importance,
+        )
+        if item_ids is not None:
+            stmt = stmt.where(IntelSentimentItem.item_id.in_(list(item_ids)))
         async with self._session_factory() as session:
             rows = list(
                 await session.scalars(
-                    select(IntelSentimentItem)
-                    .where(
-                        IntelSentimentItem.scored_by == "rule",
-                        IntelSentimentItem.importance >= min_importance,
-                    )
-                    .order_by(desc(IntelSentimentItem.published_at_ms))
-                    .limit(limit)
+                    stmt.order_by(desc(IntelSentimentItem.published_at_ms)).limit(limit)
                 )
             )
             return [self._item_summary_dict(row, include_raw=True) for row in rows]
@@ -192,13 +197,14 @@ class IntelRepository(BaseRepository[IntelSentimentItem]):
             }
             for item in rows
         ]
-        stmt = sqlite_insert(IntelSentimentMetric).values(payload)
-        stmt = stmt.on_conflict_do_update(
-            index_elements=["source_id", "symbol", "metric", "period", "ts_ms"],
-            set_={"value_text": stmt.excluded.value_text},
-        )
         async with self._session_factory() as session:
-            await session.execute(stmt)
+            await upsert_rows(
+                session,
+                IntelSentimentMetric,
+                payload,
+                index_elements=["source_id", "symbol", "metric", "period", "ts_ms"],
+                update_fields=["value_text"],
+            )
             await session.commit()
         return len(payload)
 
@@ -242,31 +248,33 @@ class IntelRepository(BaseRepository[IntelSentimentItem]):
         freshness: Mapping[str, str],
     ) -> None:
         """幂等保存某币种的聚合舆情快照。"""
-        stmt = sqlite_insert(IntelSentimentSnapshot).values(
-            symbol=symbol,
-            window_end_ms=window_end_ms,
-            composite_score=str(clean_decimal(Decimal(str(composite_score)))),
-            label=label,
-            narrative=narrative,
-            data_fingerprint=data_fingerprint,
-            components_json=json.dumps(dict(components), ensure_ascii=False, default=str),
-            top_event_ids_json=json.dumps(list(top_event_ids), ensure_ascii=False),
-            freshness_json=json.dumps(dict(freshness), ensure_ascii=False),
-        )
-        stmt = stmt.on_conflict_do_update(
-            index_elements=["symbol", "window_end_ms"],
-            set_={
-                "composite_score": stmt.excluded.composite_score,
-                "label": stmt.excluded.label,
-                "narrative": stmt.excluded.narrative,
-                "data_fingerprint": stmt.excluded.data_fingerprint,
-                "components_json": stmt.excluded.components_json,
-                "top_event_ids_json": stmt.excluded.top_event_ids_json,
-                "freshness_json": stmt.excluded.freshness_json,
-            },
-        )
+        row_data = {
+            "symbol": symbol,
+            "window_end_ms": window_end_ms,
+            "composite_score": str(clean_decimal(Decimal(str(composite_score)))),
+            "label": label,
+            "narrative": narrative,
+            "data_fingerprint": data_fingerprint,
+            "components_json": json.dumps(dict(components), ensure_ascii=False, default=str),
+            "top_event_ids_json": json.dumps(list(top_event_ids), ensure_ascii=False),
+            "freshness_json": json.dumps(dict(freshness), ensure_ascii=False),
+        }
         async with self._session_factory() as session:
-            await session.execute(stmt)
+            await upsert_rows(
+                session,
+                IntelSentimentSnapshot,
+                [row_data],
+                index_elements=["symbol", "window_end_ms"],
+                update_fields=[
+                    "composite_score",
+                    "label",
+                    "narrative",
+                    "data_fingerprint",
+                    "components_json",
+                    "top_event_ids_json",
+                    "freshness_json",
+                ],
+            )
             await session.commit()
 
     async def latest_snapshot(self, symbol: str) -> dict[str, Any] | None:

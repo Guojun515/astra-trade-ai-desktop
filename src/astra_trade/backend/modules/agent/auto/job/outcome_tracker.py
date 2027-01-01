@@ -1,6 +1,6 @@
 """信号事后走势反事实追踪器（OutcomeTracker）。
 
-对所有落库信号（含 ``gate_rejected``、``vetoed``、``shadow_logged`` 与 ``filled``）
+对所有落库信号（含 ``gate_rejected``、``vetoed``、``candidate`` 与 ``filled``）
 按悲观同根仲裁规则回填 ``4h / 24h / 72h`` 的 MFE/MAE 与模拟净 R，
 用于量化验证闸门是否过严以及 LLM 否决是否真正创造正增益。
 """

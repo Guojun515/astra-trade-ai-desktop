@@ -7,7 +7,7 @@ from astra_trade.backend.modules.agent.auto.service.capabilities.base import Cap
 TRADING_CAPABILITY = Capability(
     name="trading",
     service="worker",
-    trigger_reasons=("scheduled", "manual", "reverse_probe"),
+    trigger_reasons=("scheduled", "manual"),
 )
 
 __all__ = ["TRADING_CAPABILITY"]

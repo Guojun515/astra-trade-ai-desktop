@@ -40,10 +40,9 @@ SETUP_LABELS: dict[str, str] = {
 }
 
 STATUS_LABELS: dict[str, tuple[str, str]] = {
-    "shadow_logged": ("影子记录", "info"),
-    "candidate": ("待复核", "info"),
+    "candidate": ("待执行", "info"),
     "gate_rejected": ("闸门拦截", "warning"),
-    "vetoed": ("LLM 否决", "warning"),
+    "vetoed": ("历史否决", "warning"),
     "approved": ("已批准", "success"),
     "pending_entry": ("限价挂单中", "info"),
     "filled": ("已成交", "success"),
@@ -247,7 +246,7 @@ class SignalRowCard(QFrame):
         super().mousePressEvent(event)
 
     def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:
-        """双击整行打开 12 项闸门详情弹窗。"""
+        """双击整行打开 13 项闸门详情弹窗。"""
         if event.button() == Qt.MouseButton.LeftButton:
             self.detail_requested.emit(self._signal_id)
         super().mouseDoubleClickEvent(event)

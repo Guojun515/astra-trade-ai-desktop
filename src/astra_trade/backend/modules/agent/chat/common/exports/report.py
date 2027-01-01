@@ -539,7 +539,9 @@ def export_report(
             out_path.write_text(content.rstrip() + "\n", encoding="utf-8")
         elif normalized_fmt == "docx":
             if not custom_markdown:
-                raise ValueError("DOCX 自由版式请通过 markdown 参数提供正文（html 仅支持 html/pdf）")
+                raise ValueError(
+                    "DOCX 自由版式请通过 markdown 参数提供正文（html 仅支持 html/pdf）"
+                )
             _write_markdown_docx(out_path, custom_markdown, redact=redact)
         else:
             if custom_html:
@@ -548,9 +550,7 @@ def export_report(
                 )
             else:
                 fragment = _markdown_to_html_fragment(custom_markdown, redact=redact)
-                document_html = _custom_html_document(
-                    fragment, title=report_title, redact=redact
-                )
+                document_html = _custom_html_document(fragment, title=report_title, redact=redact)
             if normalized_fmt == "html":
                 out_path.write_text(document_html, encoding="utf-8")
             else:

@@ -83,7 +83,7 @@ def test_loading_overlay_colors_follow_theme_qss() -> None:
     dark_qss = build_stylesheet(DARK_TOKENS)
     light_qss = build_stylesheet(LIGHT_TOKENS)
     # 深色主题遮罩底色是深色 surface，而不是旧的固定白色。
-    assert "QWidget#LoadingOverlay {\n    background-color: rgba(17, 23, 31, 0.78);" in dark_qss
+    assert "QWidget#LoadingOverlay {\n    background-color: rgba(17, 18, 21, 0.78);" in dark_qss
     assert "rgba(255, 255, 255, 0.78)" in light_qss
     assert "QLabel#LoadingOverlayText" in dark_qss
     # 指示器主色同样由 QSS 下发，主题切换时无需逐页面手动同步。

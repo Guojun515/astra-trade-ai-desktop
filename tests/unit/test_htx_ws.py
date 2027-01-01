@@ -68,12 +68,15 @@ class FakeWebSocket:
             接收到的 JSON 文本或字节消息。
 
         Raises:
-            ConnectionError: 当接收次数超过 fail_recv 时模拟断线。
+            ConnectionError: 当接收次数超过 fail_recv 或收到断线信号时模拟断线。
         """
         self.recv_calls += 1
         if self.fail_recv is not None and self.recv_calls > self.fail_recv:
             raise ConnectionError("fake disconnect")
-        return await self.incoming.get()
+        item = await self.incoming.get()
+        if item == "__DISCONNECT__":
+            raise ConnectionError("fake disconnect")
+        return item
 
     async def close(self) -> None:
         """标记伪连接为已关闭。"""
@@ -475,7 +478,8 @@ async def test_trade_detail_not_swallowed_by_ticker_branch() -> None:
 
 async def test_unsubscribe_sends_unsub_and_updates_resubscribe_set() -> None:
     """验证退订发送 unsub 消息，且重连后不再重订阅已退订主题。"""
-    first = FakeWebSocket(fail_recv=0)
+    first_queue: asyncio.Queue[str | bytes] = asyncio.Queue()
+    first = FakeWebSocket(first_queue)
     second_queue: asyncio.Queue[str | bytes] = asyncio.Queue()
     second = FakeWebSocket(second_queue)
     factory = FakeFactory([first, second])
@@ -492,16 +496,24 @@ async def test_unsubscribe_sends_unsub_and_updates_resubscribe_set() -> None:
     await client.subscribe_kline("BTC-USDT", "1m")
     await client.start()
     try:
-        await wait_until(lambda: client.connected)
+        await client.wait_connected()
         await client.unsubscribe_ticker("BTC-USDT")
         await client.unsubscribe_depth("BTC-USDT")
         await wait_until(
-            lambda: any(item.get("unsub") == ticker_topic("BTC-USDT") for item in first.sent)
+            lambda: (
+                any(item.get("unsub") == ticker_topic("BTC-USDT") for item in first.sent)
+                and any(item.get("unsub") == depth_topic("BTC-USDT") for item in first.sent)
+            )
         )
-        assert any(item.get("unsub") == depth_topic("BTC-USDT") for item in first.sent)
-        # 断线重连后只恢复剩余订阅。
+        # 确认两条退订均已在首条连接发出后，再确定性触发断线重连。
+        first_queue.put_nowait("__DISCONNECT__")
         await wait_until(lambda: factory.calls >= 2)
-        await wait_until(lambda: client.connected)
+        await wait_until(
+            lambda: {
+                trade_topic("BTC-USDT"),
+                kline_topic("BTC-USDT", "1m"),
+            }.issubset({item.get("sub") for item in second.sent if "sub" in item})
+        )
         resubscribed = {item.get("sub") for item in second.sent if "sub" in item}
         assert resubscribed == {
             trade_topic("BTC-USDT"),

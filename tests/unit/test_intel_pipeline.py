@@ -45,9 +45,7 @@ class _FakeLlmClient:
         **extra: Any,
     ) -> ModelResponse:
         self.calls += 1
-        self.kwargs.append(
-            {"max_tokens": max_tokens, "response_format": response_format, **extra}
-        )
+        self.kwargs.append({"max_tokens": max_tokens, "response_format": response_format, **extra})
         return ModelResponse(
             content=self.reply_text,
             model="fake-tagger-model",

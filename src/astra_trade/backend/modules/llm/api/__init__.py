@@ -1,4 +1,4 @@
-"""模型服务模块 API 门面：导出各资源网关路由工厂。"""
+"""模型服务模块 API 门面：导出标准静态路由。"""
 
 from __future__ import annotations
 
@@ -6,43 +6,34 @@ import importlib
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from astra_trade.backend.modules.llm.api.config import (
-        build_config_router as build_config_router,
-    )
-    from astra_trade.backend.modules.llm.api.logs import (
-        build_logs_router as build_logs_router,
-    )
-    from astra_trade.backend.modules.llm.api.models import (
-        build_models_router as build_models_router,
-    )
-    from astra_trade.backend.modules.llm.api.providers import (
-        build_providers_router as build_providers_router,
-    )
-    from astra_trade.backend.modules.llm.api.tasks import (
-        build_tasks_router as build_tasks_router,
-    )
+    from astra_trade.backend.modules.llm.api.config import router as config_router
+    from astra_trade.backend.modules.llm.api.logs import router as logs_router
+    from astra_trade.backend.modules.llm.api.models import router as models_router
+    from astra_trade.backend.modules.llm.api.providers import router as providers_router
+    from astra_trade.backend.modules.llm.api.tasks import router as tasks_router
 
-_EXPORT_MODULES: dict[str, str] = {
-    "build_config_router": "astra_trade.backend.modules.llm.api.config",
-    "build_logs_router": "astra_trade.backend.modules.llm.api.logs",
-    "build_models_router": "astra_trade.backend.modules.llm.api.models",
-    "build_providers_router": "astra_trade.backend.modules.llm.api.providers",
-    "build_tasks_router": "astra_trade.backend.modules.llm.api.tasks",
+_EXPORT_MODULES: dict[str, tuple[str, str]] = {
+    "config_router": ("astra_trade.backend.modules.llm.api.config", "router"),
+    "logs_router": ("astra_trade.backend.modules.llm.api.logs", "router"),
+    "models_router": ("astra_trade.backend.modules.llm.api.models", "router"),
+    "providers_router": ("astra_trade.backend.modules.llm.api.providers", "router"),
+    "tasks_router": ("astra_trade.backend.modules.llm.api.tasks", "router"),
 }
 
 
 def __getattr__(name: str) -> Any:
     """按需懒加载门面导出，避免跨包循环导入。"""
-    source = _EXPORT_MODULES.get(name)
-    if source is None:
+    entry = _EXPORT_MODULES.get(name)
+    if entry is None:
         raise AttributeError(name)
-    return getattr(importlib.import_module(source), name)
+    module_name, attr_name = entry
+    return getattr(importlib.import_module(module_name), attr_name)
 
 
 __all__ = [
-    "build_config_router",
-    "build_logs_router",
-    "build_models_router",
-    "build_providers_router",
-    "build_tasks_router",
+    "config_router",
+    "logs_router",
+    "models_router",
+    "providers_router",
+    "tasks_router",
 ]

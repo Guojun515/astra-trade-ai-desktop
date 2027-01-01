@@ -259,9 +259,7 @@ def test_chat_view_streaming_cards_and_theme_switch() -> None:
     assert len(report_data["metrics"]) == 5
     report_card = MarketReportCard(report_data)
     section_labels = [
-        lbl
-        for lbl in report_card.findChildren(QLabel)
-        if lbl.objectName() == "ChatBody"
+        lbl for lbl in report_card.findChildren(QLabel) if lbl.objectName() == "ChatBody"
     ]
     assert section_labels
     assert all(lbl.textFormat() == Qt.TextFormat.RichText for lbl in section_labels)
@@ -463,6 +461,8 @@ def test_chat_bubble_markdown_follows_published_theme_not_palette() -> None:
     from astra_trade.desktop.styles.theme_manager import current_theme_tokens
 
     app = _ensure_app()
+    # 确保测试从浅色主题开始，避免受同进程前序深色用例残留状态影响。
+    ThemeManager(ThemeName.LIGHT).apply(app)
     dark_theme = ThemeManager(ThemeName.DARK)
     view = ChatView()
     try:
@@ -476,15 +476,13 @@ def test_chat_bubble_markdown_follows_published_theme_not_palette() -> None:
         dark_theme.set_theme(ThemeName.DARK, app=app)
         assert current_theme_tokens().name == "dark"
         view.apply_theme(dark_theme.tokens)
-        assert "#E6EDF3" in bubble.body_label.text()
+        assert dark_theme.tokens.text in bubble.body_label.text()
         assert "#1E293B" not in bubble.body_label.text()
 
         # 深色主题下新增消息（即使调色板仍为浅色）同样按深色渲染
-        new_bubble = view.append_message(
-            {"role": "assistant", "content": "## 新回复\n\n- 条目二"}
-        )
+        new_bubble = view.append_message({"role": "assistant", "content": "## 新回复\n\n- 条目二"})
         assert new_bubble.palette().color(QPalette.ColorRole.Window).lightness() >= 128
-        assert "#E6EDF3" in new_bubble.body_label.text()
+        assert dark_theme.tokens.text in new_bubble.body_label.text()
     finally:
         # 还原应用级主题发布状态，避免污染同进程其他用例
         ThemeManager(ThemeName.LIGHT).apply(app)
@@ -943,6 +941,7 @@ def test_message_bubble_markdown_copy_default_and_selection() -> None:
     """AI 回复完成后展示复制 MD 按钮：默认复制全部，弹窗内支持无选区复制全部与自由划选复制。"""
     from PySide6.QtGui import QTextCursor
     from PySide6.QtWidgets import QApplication
+
     from astra_trade.desktop.components.chat.message_bubble import MarkdownCopyDialog
 
     _ensure_app()
@@ -1043,4 +1042,34 @@ def test_model_dialog_and_chat_input_reasoning_effort() -> None:
     composer.set_selected_model("m_plain")
     assert composer.effort_combo.isHidden() is True
     assert composer.selected_reasoning_effort() == ""
+    composer.deleteLater()
+
+
+def test_chat_composer_hides_disabled_provider_models() -> None:
+    """所属供应商未启用的模型不可出现在对话模型下拉中，也不保留为当前选中项。"""
+    from astra_trade.desktop.components.chat.chat_input import ChatInput
+
+    _ensure_app()
+    composer = ChatInput()
+    composer.set_models(
+        [
+            {
+                "model_id": "m_ok",
+                "model_name": "ok-model",
+                "enabled": True,
+                "provider_enabled": True,
+            },
+            {
+                "model_id": "m_prov_off",
+                "model_name": "off-provider-model",
+                "enabled": True,
+                "provider_enabled": False,
+            },
+        ],
+        selected_id="m_prov_off",
+    )
+    ids = [composer.model_combo.itemData(i) for i in range(composer.model_combo.count())]
+    assert "m_ok" in ids
+    assert "m_prov_off" not in ids
+    assert composer.selected_model_id() == ""
     composer.deleteLater()

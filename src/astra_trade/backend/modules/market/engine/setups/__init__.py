@@ -1,4 +1,4 @@
-"""波段/多周期结构形态检测、共振打分与 12 项硬性入场闸门包。"""
+"""波段/多周期结构形态检测、共振打分与 13 项硬性入场闸门包。"""
 
 from collections.abc import Sequence
 
@@ -24,6 +24,18 @@ from astra_trade.backend.modules.market.engine.setups.gate import (
     evaluate_gate,
     resolve_candidate_conflicts,
 )
+from astra_trade.backend.modules.market.engine.setups.gate_specs import (
+    GATE_ORDER_BY_CODE,
+    GATE_RULE_SPECS,
+    GATE_SHARED_GLOBAL_KEYS,
+    GATE_SPEC_MAP,
+    ORDERED_GATE_CODES,
+    GateParamSpec,
+    GateRuleSpec,
+    default_gate_params,
+    get_gate_spec,
+    validate_gate_params,
+)
 from astra_trade.backend.modules.market.engine.setups.range_reversion import RangeReversionDetector
 from astra_trade.backend.modules.market.engine.setups.scorer import RuleScorer, Scorer, ScoreResult
 from astra_trade.backend.modules.market.engine.setups.trend_pullback import TrendPullbackDetector
@@ -45,13 +57,20 @@ def build_default_detectors(enabled: Sequence[str] | None = None) -> list[SetupD
 __all__ = [
     "ALL_GATE_CODES",
     "DEFAULT_ENABLED_GATES",
+    "GATE_ORDER_BY_CODE",
+    "GATE_RULE_SPECS",
+    "GATE_SHARED_GLOBAL_KEYS",
+    "GATE_SPEC_MAP",
+    "ORDERED_GATE_CODES",
     "SETUP_PRIORITY",
     "BreakoutRetestDetector",
     "Direction",
     "GateCheckItem",
     "GateConfig",
     "GateContext",
+    "GateParamSpec",
     "GateResult",
+    "GateRuleSpec",
     "RangeReversionDetector",
     "RuleScorer",
     "ScoreResult",
@@ -64,7 +83,10 @@ __all__ = [
     "align_tick",
     "build_default_detectors",
     "compute_net_rr",
+    "default_gate_params",
     "evaluate_gate",
+    "get_gate_spec",
     "resolve_candidate_conflicts",
     "to_dec",
+    "validate_gate_params",
 ]

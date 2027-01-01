@@ -15,7 +15,6 @@ from astra_trade.backend.modules.agent.auto.common import AgentAction, AgentDeci
 from astra_trade.backend.modules.agent.auto.service.context_builder import ContextBuilderMixin
 from astra_trade.backend.modules.agent.auto.service.decision_executor import DecisionExecutorMixin
 from astra_trade.backend.modules.agent.auto.service.result import AgentRunResult, _ModelUsage
-from astra_trade.backend.modules.agent.auto.service.reverse_probe import ReverseProbeMixin
 from astra_trade.backend.modules.agent.auto.workflow import WorkflowResult, WorkflowRunner
 from astra_trade.backend.modules.agent.common import (
     _ACTIVE_STRATEGY_STATUSES,
@@ -24,7 +23,6 @@ from astra_trade.backend.modules.agent.common import (
 )
 from astra_trade.backend.modules.agent.repository import AgentRepository
 from astra_trade.common.domain.agent import AgentTradeMode
-from astra_trade.common.utils.time import utc_now_ms
 
 if TYPE_CHECKING:
     from astra_trade.backend.modules.trading.service import TradingAccountService
@@ -37,7 +35,7 @@ def agent_repository() -> AgentRepository:
     return AgentRepository.default()
 
 
-class AgentService(ContextBuilderMixin, DecisionExecutorMixin, ReverseProbeMixin):
+class AgentService(ContextBuilderMixin, DecisionExecutorMixin):
     """Agent 分析与执行编排。"""
 
     def __init__(
@@ -140,7 +138,7 @@ class AgentService(ContextBuilderMixin, DecisionExecutorMixin, ReverseProbeMixin
 
         setup_mode = await self._setup_engine_mode()
         reason = str((trigger or {}).get("reason") or "scheduled").strip().lower()
-        if setup_mode in {"shadow", "live"}:
+        if setup_mode == "live":
             if reason == "sentiment_event" and self._scanner is not None:
                 raw_syms = (trigger or {}).get("symbols")
                 news_syms = (
@@ -280,7 +278,7 @@ class AgentService(ContextBuilderMixin, DecisionExecutorMixin, ReverseProbeMixin
                 exchange_id=int(scope["exchange_id"]),
                 account_id=int(scope["account_id"]),
             )
-            return str(cfg.get("mode") or "shadow").strip().lower()
+            return str(cfg.get("mode") or "off").strip().lower()
         except Exception as exc:
             logger.warning("agent.setup_config_unavailable", error=str(exc))
             return "off"
@@ -649,34 +647,6 @@ class AgentService(ContextBuilderMixin, DecisionExecutorMixin, ReverseProbeMixin
             "errors": sum(item.get("status") == "error" for item in items),
             "agent_monitored": sum(_agent_monitored(item) for item in items),
         }
-
-    async def run_loop(
-        self,
-        symbols: list[str],
-        *,
-        interval_seconds: float,
-        trade_mode: AgentTradeMode = AgentTradeMode.AUTO,
-        stop_event: asyncio.Event | None = None,
-    ) -> None:
-        """周期性运行，直到 stop_event 被设置。
-
-        与 ``AgentRuntime._loop`` 保持一致：按「固定节拍」调度，下一轮开始时刻
-        = 本轮开始时刻 + interval，等待时间扣掉本轮耗时，避免实际周期被
-        分析耗时撑大（配置 180 秒却每隔 200 秒以上才出结论）。
-        """
-        event = stop_event or asyncio.Event()
-        while not event.is_set():
-            cycle_started_ms = utc_now_ms()
-            await self.run_cycle(symbols, trade_mode=trade_mode)
-            delay = max(0.0, interval_seconds - (utc_now_ms() - cycle_started_ms) / 1000)
-            if delay <= 0:
-                # 本轮已超时：立即下一轮，但让出事件循环。
-                await asyncio.sleep(0)
-                continue
-            try:
-                await asyncio.wait_for(event.wait(), timeout=delay)
-            except TimeoutError:
-                continue
 
     async def _persist_tool_calls(self, execution_id: str, result: WorkflowResult) -> None:
         """持久化工作流中的工具调用。"""

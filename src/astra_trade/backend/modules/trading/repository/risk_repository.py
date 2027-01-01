@@ -62,13 +62,6 @@ def _to_config(row: RiskConfigRow) -> RiskConfig:
         take_profit=row.take_profit,
         enable_trading=row.enable_trading,
         global_stop=row.global_stop,
-        reverse_probe_enabled=bool(row.reverse_probe_enabled),
-        reverse_min_confidence=(
-            to_decimal(row.reverse_min_confidence)
-            if row.reverse_min_confidence is not None
-            else Decimal("0.6")
-        ),
-        reverse_cooldown_seconds=int(row.reverse_cooldown_seconds or 0),
         trailing_stop_enabled=(
             True if row.trailing_stop_enabled is None else bool(row.trailing_stop_enabled)
         ),
@@ -141,9 +134,7 @@ def _to_protection(row: RiskRecord) -> StopProtection | None:
         note=row.reason,
         initial_stop_loss_price=to_decimal(raw_init_stop) if raw_init_stop is not None else None,
         excursion=dict(raw_excursion) if isinstance(raw_excursion, dict) else None,
-        trailing_stop_enabled=(
-            bool(raw_trail_enabled) if raw_trail_enabled is not None else None
-        ),
+        trailing_stop_enabled=(bool(raw_trail_enabled) if raw_trail_enabled is not None else None),
         breakeven_trigger_atr=to_decimal(raw_be_trigger) if raw_be_trigger is not None else None,
         breakeven_fee_buffer=to_decimal(raw_be_buffer) if raw_be_buffer is not None else None,
         trailing_stop_atr=to_decimal(raw_trail_atr) if raw_trail_atr is not None else None,
@@ -202,9 +193,6 @@ class RiskRepository(BaseRepository[RiskRecord]):
             row.take_profit = config.take_profit
             row.enable_trading = config.enable_trading
             row.global_stop = config.global_stop
-            row.reverse_probe_enabled = config.reverse_probe_enabled
-            row.reverse_min_confidence = config.reverse_min_confidence
-            row.reverse_cooldown_seconds = config.reverse_cooldown_seconds
             row.trailing_stop_enabled = config.trailing_stop_enabled
             row.breakeven_trigger_atr = config.breakeven_trigger_atr
             row.breakeven_fee_buffer = config.breakeven_fee_buffer

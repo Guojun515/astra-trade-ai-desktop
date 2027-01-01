@@ -16,12 +16,12 @@ def test_light_tokens_follow_new_canvas_and_card() -> None:
     """验证第一阶段画布、卡片边框与行线 token。"""
     from astra_trade.desktop.styles.tokens import LIGHT_TOKENS
 
-    assert LIGHT_TOKENS.bg == "#F4F6FA"
+    assert LIGHT_TOKENS.bg == "#F6F9FC"
     assert LIGHT_TOKENS.surface == "#FFFFFF"
-    assert LIGHT_TOKENS.border == "#E2E8F0"
+    assert LIGHT_TOKENS.border == "#E3E8EE"
     assert LIGHT_TOKENS.row_line == "#F1F5F9"
-    assert LIGHT_TOKENS.up == "#D92D20"
-    assert LIGHT_TOKENS.down == "#12B76A"
+    assert LIGHT_TOKENS.up == "#EC3434"
+    assert LIGHT_TOKENS.down == "#00A854"
 
 
 def test_data_table_column_configuration_and_empty_state() -> None:
@@ -180,6 +180,7 @@ def test_empty_state_action_and_message() -> None:
 
 def test_form_label_mark_is_centered_and_theme_driven() -> None:
     """验证必填星号默认红色、中途非必填只置灰不隐藏，颜色走 QSS。"""
+    from PySide6.QtGui import QFontMetrics
     from PySide6.QtWidgets import QApplication, QFormLayout, QLineEdit
 
     from astra_trade.desktop.components.common.forms import REQUIRED_MARK, FormLabel, form_row
@@ -187,13 +188,17 @@ def test_form_label_mark_is_centered_and_theme_driven() -> None:
     from astra_trade.desktop.styles.tokens import DARK_TOKENS, LIGHT_TOKENS
 
     app = QApplication.instance() or QApplication([])
-    # U+2217（ASTERISK OPERATOR）字形本身垂直居中，U+002A 会明显偏上。
+    # U+2217（ASTERISK OPERATOR）字形本身垂直居中，U+002A 会明显偏上；
+    # 字体缺失该字形时组件应回退到 ASCII "*"。
     assert REQUIRED_MARK == "\u2217"
 
     label = FormLabel("API Key", required=True)
+    expected_mark = (
+        REQUIRED_MARK if QFontMetrics(label.mark.font()).inFontUcs4(ord(REQUIRED_MARK)) else "*"
+    )
     assert label.text() == "API Key"
     assert label.required is True
-    assert label.mark.text() == REQUIRED_MARK
+    assert label.mark.text() == expected_mark
     assert label.mark.objectName() == "FieldMark"
     assert label.mark.property("required") == "true"
     assert label.mark.isHidden() is False

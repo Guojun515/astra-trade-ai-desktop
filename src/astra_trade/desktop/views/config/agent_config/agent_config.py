@@ -20,8 +20,6 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from astra_trade.common.domain.agent import AgentTradeMode
-from astra_trade.common.utils.symbols import DEFAULT_EXCHANGE_SYMBOLS
 from astra_trade.desktop.api.api_client import BackendApiClient
 from astra_trade.desktop.api.chat_api import ChatApiClient
 from astra_trade.desktop.components.common.alert_banner import AlertBanner
@@ -33,7 +31,6 @@ from astra_trade.desktop.components.common.master_list import MasterListItem
 from astra_trade.desktop.components.common.panel import Panel
 from astra_trade.desktop.components.common.segmented_control import SegmentedControl
 from astra_trade.desktop.components.common.status_badge import StatusBadge
-from astra_trade.desktop.components.common.tag_input import TagInput
 from astra_trade.desktop.components.common.toast import show_toast
 from astra_trade.desktop.components.common.underline_tabs import UnderlineTabs
 from astra_trade.desktop.stores.context import DesktopContext
@@ -48,11 +45,6 @@ _TAB_NAMES = ("运行与绑定", "对话与记忆", "提示词与 Skill", "工�
 
 
 _AGENT_PROMPTS: tuple[tuple[str, str, str, str, str, str], ...] = ()
-_TRADE_MODES = (
-    (AgentTradeMode.AUTO.value, "自动选择"),
-    (AgentTradeMode.DIRECT.value, "直接交易"),
-    (AgentTradeMode.GRID.value, "网格交易"),
-)
 _MCP_TRANSPORT_LABELS = {
     "stdio": "本地命令（stdio）",
     "streamable_http": "远程 HTTP（Streamable）",
@@ -84,7 +76,7 @@ def _http_error_detail(exc: Exception) -> str:
 
 
 class AgentConfigPage(BasePage):
-    """Agent 底层能力配置：调度参数、任务模型绑定、Skill 模板与 MCP 工具。"""
+    """Agent 底层能力配置：任务模型绑定、对话与记忆、Skill 模板与 MCP 工具。"""
 
     account_scoped = False
 
@@ -92,23 +84,19 @@ class AgentConfigPage(BasePage):
         """创建 Agent 配置页面。"""
         super().__init__(
             "Agent 配置",
-            "管理调度参数、任务模型绑定、提示词与 Skill 及 MCP 工具。",
+            "管理任务模型绑定、对话与记忆、提示词与 Skill 及 MCP 工具。",
             context,
             parent,
         )
         tokens = context.theme.tokens
-        self._agent_config: dict[str, Any] = {}
         self._tasks: list[dict[str, Any]] = []
         self._models: list[dict[str, Any]] = []
         self._task_combos: dict[str, ComboBox] = {}
         self._prompt_items: dict[str, MasterListItem] = {}
-        self._available_symbols: list[str] = []
-        self._symbol_combo_items: list[str] | None = None
         self._applying = False
-        self._agent_dirty = False
         self._tasks_dirty = False
 
-        # 页头仅保留刷新：自动调度开关归位至「调度参数配置」卡片内 ----------------
+        # 页头保留刷新操作 --------------------------------------------------
         refresh = LoadingButton("刷新", self, color=tokens.muted)
         refresh.setCursor(Qt.CursorShape.PointingHandCursor)
         refresh.setIcon(make_icon("refresh", tokens.muted, size=15))
@@ -131,109 +119,13 @@ class AgentConfigPage(BasePage):
         self._sync_stack_size_policies(0)
 
     def _build_runtime_tab(self) -> None:
-        """构建页签 1：运行与绑定（调度参数 + 任务模型绑定）。"""
+        """构建页签 1：运行与绑定（任务模型绑定）。"""
         tab = QWidget(self.stack)
         layout = QVBoxLayout(tab)
         layout.setContentsMargins(0, 8, 0, 0)
         layout.setSpacing(14)
 
-        # 上卡：调度参数配置
-        self.schedule_panel = Panel(
-            "调度参数配置",
-            "控制自动分析开关、间隔、交易模式与监控币种",
-            tab,
-        )
-        auto_tip = (
-            "控制 Agent 后台定时自动分析循环（修改后点击「保存调度配置」生效）；"
-            "关闭时仍可在「AI Agent」页手动点击「立即分析」"
-        )
-        toggle_wrap = QWidget(self.schedule_panel)
-        toggle_layout = QHBoxLayout(toggle_wrap)
-        toggle_layout.setContentsMargins(0, 0, 0, 0)
-        toggle_layout.setSpacing(8)
-        auto_lbl = QLabel("自动调度", toggle_wrap)
-        auto_lbl.setObjectName("Muted")
-        auto_lbl.setToolTip(auto_tip)
-        self.enabled_toggle = ToggleSwitch(self.context.theme.tokens, toggle_wrap)
-        self.enabled_toggle.setToolTip(auto_tip)
-        self.enabled_toggle.toggled.connect(self._mark_agent_dirty)
-        toggle_layout.addWidget(auto_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
-        toggle_layout.addWidget(self.enabled_toggle, 0, Qt.AlignmentFlag.AlignVCenter)
-        self.schedule_panel.add_header_action(toggle_wrap)
-
-        grid = FieldGrid(columns=3, parent=self.schedule_panel)
-        self.interval_seconds = QSpinBox(self.schedule_panel)
-        self.interval_seconds.setRange(10, 86400)
-        self.interval_seconds.setValue(300)
-        self.interval_seconds.setSuffix(" 秒")
-        self.interval_seconds.setFixedHeight(36)
-        self.trade_mode = ComboBox(self.schedule_panel)
-        self.trade_mode.setFixedHeight(36)
-        for code, label in _TRADE_MODES:
-            self.trade_mode.addItem(label, code)
-        self.max_tool_calls = QSpinBox(self.schedule_panel)
-        self.max_tool_calls.setRange(1, 50)
-        self.max_tool_calls.setValue(8)
-        self.max_tool_calls.setSuffix(" 次")
-        self.max_tool_calls.setFixedHeight(36)
-        grid.add(Field("分析间隔", self.interval_seconds, width=0, parent=self.schedule_panel))
-        grid.add(Field("交易模式", self.trade_mode, width=0, parent=self.schedule_panel))
-        grid.add(
-            Field("每次调用工具上限", self.max_tool_calls, width=0, parent=self.schedule_panel)
-        )
-        self.schedule_panel.add_widget(grid)
-
-        symbol_editor = QWidget(self.schedule_panel)
-        symbol_layout = QVBoxLayout(symbol_editor)
-        symbol_layout.setContentsMargins(0, 0, 0, 0)
-        symbol_layout.setSpacing(6)
-        self.symbols_input = TagInput(
-            symbol_editor,
-            empty_text="尚未选择监控交易对，请从下方添加",
-            max_height=68,
-        )
-        self.symbols_input.setToolTip("Agent 每轮分析监控的交易对；点击胶囊可移除，保存配置后生效")
-        symbol_layout.addWidget(self.symbols_input)
-
-        symbol_row = QHBoxLayout()
-        symbol_row.setContentsMargins(0, 0, 0, 0)
-        symbol_row.setSpacing(8)
-        self.symbol_combo = ComboBox(symbol_editor)
-        self.symbol_combo.setMinimumWidth(200)
-        self.symbol_combo.setFixedHeight(36)
-        self.add_symbol_btn = QPushButton("添加", symbol_editor)
-        self.add_symbol_btn.setFixedHeight(36)
-        self.add_symbol_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.add_symbol_btn.clicked.connect(self._add_symbol)
-        self.add_all_symbols_btn = QPushButton("全部添加", symbol_editor)
-        self.add_all_symbols_btn.setObjectName("Ghost")
-        self.add_all_symbols_btn.setFixedHeight(36)
-        self.add_all_symbols_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.add_all_symbols_btn.clicked.connect(self._add_all_symbols)
-        symbol_row.addWidget(self.symbol_combo, 1)
-        symbol_row.addWidget(self.add_symbol_btn)
-        symbol_row.addWidget(self.add_all_symbols_btn)
-        symbol_layout.addLayout(symbol_row)
-        self.schedule_panel.add_widget(
-            Field("监控交易对", symbol_editor, width=0, parent=self.schedule_panel)
-        )
-
-        sched_footer = QHBoxLayout()
-        sched_footer.setContentsMargins(0, 0, 0, 0)
-        self.schedule_hint = QLabel("修改后点击保存立即生效", self.schedule_panel)
-        self.schedule_hint.setObjectName("Muted")
-        sched_footer.addWidget(self.schedule_hint, 1)
-        self.save_sched_btn = LoadingButton(
-            "保存调度配置", self.schedule_panel, color=self.context.theme.tokens.on_accent
-        )
-        self.save_sched_btn.setObjectName("Primary")
-        self.save_sched_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.save_sched_btn.clicked.connect(self.save_agent_config)
-        sched_footer.addWidget(self.save_sched_btn)
-        self.schedule_panel.add_layout(sched_footer)
-        layout.addWidget(self.schedule_panel)
-
-        # 下卡：任务模型绑定
+        # 任务模型绑定
         self.tasks_panel = Panel(
             "任务模型绑定",
             "为不同 Agent 阶段分配对应大模型，留空则回退全局默认模型",
@@ -274,10 +166,6 @@ class AgentConfigPage(BasePage):
         layout.addWidget(self.tasks_panel)
         layout.addStretch(1)
 
-        self.interval_seconds.valueChanged.connect(self._mark_agent_dirty)
-        self.trade_mode.currentIndexChanged.connect(self._mark_agent_dirty)
-        self.max_tool_calls.valueChanged.connect(self._mark_agent_dirty)
-        self.symbols_input.changed.connect(self._mark_agent_dirty)
         self.stack.addWidget(tab)
 
     def _build_chat_memory_tab(self) -> None:
@@ -971,13 +859,6 @@ class AgentConfigPage(BasePage):
             self.stack.setCurrentIndex(idx)
             self._sync_stack_size_policies(idx)
 
-    def _mark_agent_dirty(self, *_args: Any) -> None:
-        """标记调度表单未保存。"""
-        if self._applying:
-            return
-        self._agent_dirty = True
-        self.schedule_hint.setText("有未保存的修改，请点击「保存调度配置」")
-
     def _mark_tasks_dirty(self, *_args: Any) -> None:
         """标记任务绑定未保存。"""
         if self._applying:
@@ -986,7 +867,7 @@ class AgentConfigPage(BasePage):
         self.tasks_hint.setText("有未保存的绑定修改，请点击「保存绑定」")
 
     def fetch_data(self, client: BackendApiClient) -> dict[str, Any]:
-        """后台读取 Agent 配置、任务清单、可用模型与交易所可用币种。"""
+        """后台读取任务清单、可用模型与扩展资源。"""
         try:
             prompts = client.agent_prompts()
         except Exception:
@@ -1013,10 +894,8 @@ class AgentConfigPage(BasePage):
         except Exception:
             memories = []
         return {
-            "agent_config": client.agent_config(),
             "tasks": client.ai_tasks(),
             "models": client.ai_models(),
-            "exchanges": client.exchanges(),
             "prompts": prompts,
             "skills": skills,
             "tool_sources": tool_sources,
@@ -1025,19 +904,12 @@ class AgentConfigPage(BasePage):
         }
 
     def apply_data(self, data: Any) -> None:
-        """回填调度表单、可用币种下拉与任务模型绑定。"""
+        """回填任务模型绑定与扩展资源。"""
         if not isinstance(data, dict):
             return
-        cfg = data.get("agent_config")
-        self._agent_config = cfg if isinstance(cfg, dict) else {}
         self._tasks = [item for item in (data.get("tasks") or []) if isinstance(item, dict)]
         self._models = [item for item in (data.get("models") or []) if isinstance(item, dict)]
-        exchanges = [item for item in (data.get("exchanges") or []) if isinstance(item, dict)]
-        self._available_symbols = self._extract_available_symbols(exchanges)
-        self._sync_symbol_combo()
         self.no_model_banner.setVisible(len(self._models) == 0)
-        if not self._agent_dirty:
-            self._apply_agent_form()
         if not self._tasks_dirty:
             self._render_tasks()
         prompts = data.get("prompts")
@@ -1632,93 +1504,6 @@ class AgentConfigPage(BasePage):
         if self._current_prompt_key and self.prompt_editor.isReadOnly():
             self._select_prompt(self._current_prompt_key)
 
-    def _extract_available_symbols(self, exchanges: list[dict[str, Any]]) -> list[str]:
-        """从当前关联或默认交易所提取可选交易对，缺失时回退上下文或默认列表。"""
-        selected = next(
-            (
-                item
-                for item in exchanges
-                if int(item.get("exchange_id") or 0) == self.context.exchange_id
-            ),
-            None,
-        )
-        if selected is None:
-            selected = next((item for item in exchanges if item.get("is_default")), None)
-        if selected is None and exchanges:
-            selected = exchanges[0]
-        raw = selected.get("symbols") if isinstance(selected, dict) else None
-        candidates = self._normalized_symbols(raw if isinstance(raw, list) else [])
-        if candidates:
-            return candidates
-        ctx_symbols = self._normalized_symbols(list(self.context.symbols))
-        return ctx_symbols or list(DEFAULT_EXCHANGE_SYMBOLS)
-
-    def _sync_symbol_combo(self) -> None:
-        """同步交易对下拉可选项；列表未变时不重建，避免打断选择。"""
-        if self._symbol_combo_items == self._available_symbols:
-            return
-        self._symbol_combo_items = list(self._available_symbols)
-        self.symbol_combo.clear()
-        self.symbol_combo.addItems(self._symbol_combo_items)
-        has_items = bool(self._symbol_combo_items)
-        self.symbol_combo.setEnabled(has_items)
-        self.add_symbol_btn.setEnabled(has_items)
-        self.add_all_symbols_btn.setEnabled(has_items)
-
-    @staticmethod
-    def _normalized_symbols(symbols: list[Any]) -> list[str]:
-        """去重并规范化交易对编码顺序。"""
-        result: list[str] = []
-        seen: set[str] = set()
-        for item in symbols:
-            text = str(item).strip().upper()
-            if text and text not in seen:
-                seen.add(text)
-                result.append(text)
-        return result
-
-    def _add_symbol(self) -> None:
-        """将下拉选中的交易对加入监控列表。"""
-        symbol = self.symbol_combo.currentText().strip().upper()
-        if not symbol:
-            self.schedule_hint.setText("请选择要添加的交易对")
-            return
-        if self._available_symbols and symbol not in self._available_symbols:
-            self.schedule_hint.setText("只能添加交易所已配置的交易对")
-            return
-        if not self.symbols_input.add_value(symbol):
-            self.schedule_hint.setText(f"{symbol} 已在监控列表中")
-            return
-        self.schedule_hint.setText(f"已添加 {symbol}，请点击「保存调度配置」生效")
-
-    def _add_all_symbols(self) -> None:
-        """一键补齐当前交易所配置的全部交易对。"""
-        added = 0
-        for symbol in self._available_symbols:
-            if self.symbols_input.add_value(symbol):
-                added += 1
-        if added > 0:
-            self.schedule_hint.setText(f"已补齐 {added} 个交易对，请点击「保存调度配置」生效")
-        else:
-            self.schedule_hint.setText("全部可用交易对均已在监控列表中")
-
-    def _apply_agent_form(self) -> None:
-        """同步调度表单值。"""
-        self._applying = True
-        self.enabled_toggle.setChecked(bool(self._agent_config.get("enabled")))
-        self.interval_seconds.setValue(int(self._agent_config.get("interval_seconds") or 300))
-        trade_mode = AgentTradeMode.normalize(self._agent_config.get("trade_mode")).value
-        idx = self.trade_mode.findData(trade_mode)
-        self.trade_mode.setCurrentIndex(max(idx, 0))
-        self.max_tool_calls.setValue(int(self._agent_config.get("max_tool_calls") or 8))
-        raw_symbols = self._agent_config.get("symbols") or []
-        values = self._normalized_symbols(raw_symbols if isinstance(raw_symbols, list) else [])
-        available = set(self._available_symbols)
-        invalid = {s for s in values if available and s not in available}
-        self.symbols_input.set_values(values, invalid=invalid)
-        self.schedule_hint.setText("修改后点击保存立即生效")
-        self._applying = False
-
     def _render_tasks(self) -> None:
         """重建任务模型绑定下拉行。"""
         self._applying = True
@@ -1761,49 +1546,6 @@ class AgentConfigPage(BasePage):
             self._task_combos[task_key] = combo
         self.tasks_hint.setText("仅展示已启用模型的选项；保存后立即对后续调用生效")
         self._applying = False
-
-    def save_agent_config(self) -> None:
-        """保存 Agent 调度配置。"""
-        symbols = self._normalized_symbols(self.symbols_input.values())
-        if not symbols:
-            self.schedule_hint.setText("请至少保留一个监控交易对")
-            show_toast(self, "请至少保留一个监控交易对", self.context.theme.tokens, level="warning")
-            return
-        if self._available_symbols:
-            available = set(self._available_symbols)
-            removed = [s for s in symbols if s not in available]
-            if removed:
-                msg = f"请先移除交易所中已不存在的交易对：{'、'.join(removed)}"
-                self.schedule_hint.setText(msg)
-                show_toast(self, msg, self.context.theme.tokens, level="warning")
-                return
-
-        payload = {
-            **self._agent_config,
-            "enabled": self.enabled_toggle.isChecked(),
-            "interval_seconds": self.interval_seconds.value(),
-            "trade_mode": str(self.trade_mode.currentData() or AgentTradeMode.AUTO.value),
-            "max_tool_calls": self.max_tool_calls.value(),
-            "symbols": symbols,
-        }
-        self.save_sched_btn.set_loading(True, "保存中...")
-
-        def done(result: Any) -> None:
-            self.save_sched_btn.set_loading(False)
-            if not isinstance(result, dict):
-                error(self, "保存失败", "后台未返回有效调度配置")
-                return
-            self._agent_config = result
-            self._agent_dirty = False
-            self.schedule_hint.setText("调度配置已保存")
-            show_toast(self, "Agent 调度配置已保存", self.context.theme.tokens, level="success")
-            self.refresh(force=True)
-
-        def failed(message: str) -> None:
-            self.save_sched_btn.set_loading(False)
-            error(self, "保存失败", message or "请求失败")
-
-        self.context.fetch_async(lambda client: client.update_agent_config(payload), done, failed)
 
     def save_task_bindings(self) -> None:
         """保存全部任务模型绑定。"""

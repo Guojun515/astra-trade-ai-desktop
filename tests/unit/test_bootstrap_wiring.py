@@ -133,10 +133,10 @@ async def test_agent_runtime_loads_prompt_overrides_from_db(
     from astra_trade.backend.modules.llm.models.dto import AIModelConfig, AIProviderConfig
     from astra_trade.common.domain.agent import AgentRuntimeConfig
 
-    override_text = "你是测试用的自定义交易员。"
+    override_text = "自定义每日复盘模板：${fact_snapshot}"
     capability_override = "能力片段覆盖内容。"
     repository = PromptRepository(get_sessionmaker())
-    await repository.upsert_override("decision.role", override_text, mode="replace")
+    await repository.upsert_override("report.daily_review", override_text, mode="replace")
     await repository.upsert_override("capability.extra", capability_override, mode="replace")
 
     class _FakeAgentConfigRepo:
@@ -204,11 +204,11 @@ async def test_agent_runtime_loads_prompt_overrides_from_db(
 
     assert runtime.service is not None
     composer = runtime.service._workflow._fallback._composer
-    assert composer.registry.get("decision.role").template == override_text
+    assert composer.registry.get("report.daily_review").template == override_text
     assert composer.registry.get("capability.extra").template == capability_override
 
     await bootstrap.prompt_provider.refresh_overrides()
-    assert bootstrap.prompt_provider.registry.get("decision.role").template == override_text
+    assert bootstrap.prompt_provider.registry.get("report.daily_review").template == override_text
 
 
 async def test_bootstrap_wraps_system_cleanup_job(
@@ -382,7 +382,9 @@ async def test_intel_llm_tagger_and_narrative_persist_model_call_audit(
     )
     text, fp, called = await narrative_gen.generate_if_dirty(
         symbol="BTC-USDT",
-        top_events=[{"item_id": "item_audit_1", "importance": 4, "sentiment": "0.65", "title": "ETF"}],
+        top_events=[
+            {"item_id": "item_audit_1", "importance": 4, "sentiment": "0.65", "title": "ETF"}
+        ],
         derivatives={"funding_rate": "0.0001"},
         fng_value="65",
     )
@@ -391,7 +393,9 @@ async def test_intel_llm_tagger_and_narrative_persist_model_call_audit(
     nar_client.should_fail = True
     _, _, called_err = await narrative_gen.generate_if_dirty(
         symbol="ETH-USDT",
-        top_events=[{"item_id": "item_audit_1", "importance": 4, "sentiment": "0.65", "title": "ETF"}],
+        top_events=[
+            {"item_id": "item_audit_1", "importance": 4, "sentiment": "0.65", "title": "ETF"}
+        ],
         derivatives={"funding_rate": "0.0002"},
         fng_value="60",
     )

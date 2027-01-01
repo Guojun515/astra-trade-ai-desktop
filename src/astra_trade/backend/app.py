@@ -15,58 +15,64 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import Any
 
-from fastapi import FastAPI, Request, Response
+from fastapi import FastAPI
 
 from astra_trade import __version__
 from astra_trade.backend.bootstrap import BackendBootstrap
-from astra_trade.backend.infra.context import GatewayContext
 from astra_trade.backend.infra.events import EventHub
+from astra_trade.backend.infra.http import (
+    AuthProvider,
+    TokenAuthProvider,
+    attach_http_middlewares,
+    register_exception_handlers,
+)
 from astra_trade.backend.modules.agent.api import (
-    build_auto_gateway_router,
-    build_chat_router,
-    build_prompts_router,
-    build_tools_router,
+    auto_router,
+    chat_router,
+    gates_router,
+    prompts_router,
+    reports_router,
+    tools_router,
 )
 from astra_trade.backend.modules.exchange.api import (
-    build_accounts_router,
-    build_exchanges_router,
-    build_leverage_router,
+    accounts_router,
+    exchanges_router,
+    leverage_router,
 )
 from astra_trade.backend.modules.intel.api import (
-    build_news_router,
-    build_sentiment_router,
-    build_sources_router,
+    news_router,
+    sentiment_router,
+    sources_router,
 )
 from astra_trade.backend.modules.llm.api import (
-    build_config_router,
-    build_logs_router,
-    build_models_router,
-    build_providers_router,
-    build_tasks_router,
+    config_router,
+    logs_router,
+    models_router,
+    providers_router,
+    tasks_router,
 )
 from astra_trade.backend.modules.market import service as _market_service
 from astra_trade.backend.modules.market.api import (
-    build_derivatives_router,
-    build_market_ws_router,
-    build_quotes_router,
-    build_tickers_router,
+    derivatives_router,
+    market_ws_router,
+    quotes_router,
+    tickers_router,
 )
 from astra_trade.backend.modules.system.api import (
-    build_health_router,
-    build_lifecycle_router,
-    build_settings_router,
-    build_status_ws_router,
-    build_system_router,
+    health_router,
+    lifecycle_router,
+    settings_router,
+    status_ws_router,
+    system_router,
 )
 from astra_trade.backend.modules.trading import service as _trading_service
 from astra_trade.backend.modules.trading.api import (
-    build_dashboard_router,
-    build_orders_router,
-    build_risk_router,
-    build_strategies_router,
+    dashboard_router,
+    orders_router,
+    risk_router,
+    strategies_router,
 )
 from astra_trade.common.config import get_settings
-from astra_trade.common.utils.ids import new_request_id
 
 
 async def _agent_token_summary() -> dict[str, Any]:
@@ -81,6 +87,11 @@ async def _agent_model_calls(model_id: str | None, limit: int) -> list[dict[str,
     from astra_trade.backend.modules.agent.auto.service import list_model_call_logs
 
     return await list_model_call_logs(model_id=model_id, limit=limit)
+
+
+async def _archive_market_history(cutoff_ms: int) -> tuple[bool, int, str]:
+    """裁剪前归档并校验已收盘 K 线至 Parquet 研究冷湖。"""
+    return await _market_service.archive_closed_klines(cutoff_ms)
 
 
 async def _prune_market_history(cutoff_ms: int) -> int:
@@ -99,6 +110,7 @@ def create_app(
     intel_runtime: Any | None = None,
     chat_runtime: Any | None = None,
     market_relay: Any | None = None,
+    auth_provider: AuthProvider | None = None,
 ) -> FastAPI:
     """创建单一后台 FastAPI 应用。
 
@@ -112,6 +124,7 @@ def create_app(
         intel_runtime: 舆情运行时；省略时取启动器提供的实例。
         chat_runtime: 对话运行时；省略时取启动器提供的实例。
         market_relay: 行情中继；省略时取启动器提供的实例。
+        auth_provider: 可插拔鉴权提供者；省略时默认使用基于 ``token`` 的 ``TokenAuthProvider``。
 
     Returns:
         配置好 HTTP 与 WebSocket 路由的 FastAPI 应用。
@@ -172,28 +185,6 @@ def create_app(
             reset_agent_scanner_cache = candidate
 
     hub = EventHub()
-    ctx = GatewayContext(
-        settings=settings,
-        manager=manager,
-        token=token,
-        worker_runtime=worker_runtime,
-        agent_runtime=agent_runtime,
-        intel_runtime=intel_runtime,
-        chat_runtime=chat_runtime,
-        hub=hub,
-        market_relay=market_relay,
-        prompt_provider=prompt_provider,
-        agent_token_summary=_agent_token_summary,
-        agent_model_calls=_agent_model_calls,
-        market_history_pruner=_prune_market_history,
-        worker_cleanup=worker_cleanup,
-        set_kline_session_mode=set_kline_session_mode,
-        reset_agent_scanner_cache=reset_agent_scanner_cache,
-        test_exchange=test_exchange,
-        list_leverage=list_leverage,
-        save_leverage=save_leverage,
-        sync_leverage=sync_leverage,
-    )
     manager.set_listener(hub.publish)
 
     @asynccontextmanager
@@ -210,57 +201,72 @@ def create_app(
                 await market_relay.stop()
             await manager.stop_all()
 
+    docs_enabled = settings.docs_enabled
     app = FastAPI(
         title="AstraTrade Backend",
         version=__version__,
-        docs_url=None,
-        redoc_url=None,
+        docs_url="/docs" if docs_enabled else None,
+        redoc_url="/redoc" if docs_enabled else None,
+        openapi_url="/openapi.json" if docs_enabled else None,
         lifespan=lifespan,
     )
 
-    @app.middleware("http")
-    async def attach_request_id(
-        request: Request,
-        call_next: Callable[[Request], Awaitable[Response]],
-    ) -> Response:
-        """为每个 HTTP 请求补充唯一 ID，并在响应头回传。"""
-        request_id = request.headers.get("X-Request-ID") or new_request_id()
-        request.state.request_id = request_id
-        response = await call_next(request)
-        response.headers["X-Request-ID"] = request_id
-        return response
+    # 共享运行时与鉴权提供者统一挂载至 app.state，供静态路由通过 Depends() 注入。
+    app.state.settings = settings
+    app.state.manager = manager
+    app.state.worker_runtime = worker_runtime
+    app.state.agent_runtime = agent_runtime
+    app.state.intel_runtime = intel_runtime
+    app.state.chat_runtime = chat_runtime
+    app.state.hub = hub
+    app.state.market_relay = market_relay
+    app.state.prompt_provider = prompt_provider
+    app.state.agent_token_summary = _agent_token_summary
+    app.state.agent_model_calls = _agent_model_calls
+    app.state.market_history_archiver = _archive_market_history
+    app.state.market_history_pruner = _prune_market_history
+    app.state.worker_cleanup = worker_cleanup
+    app.state.set_kline_session_mode = set_kline_session_mode
+    app.state.reset_agent_scanner_cache = reset_agent_scanner_cache
+    app.state.test_exchange = test_exchange
+    app.state.list_leverage = list_leverage
+    app.state.save_leverage = save_leverage
+    app.state.sync_leverage = sync_leverage
+    app.state.auth_provider = auth_provider or TokenAuthProvider(token)
 
-    # 路由按模块汇总挂载；模块内顺序保持与原网关一致，避免静态路径被参数路由抢先匹配。
-    for builder in (
-        build_health_router,
-        build_lifecycle_router,
-        build_system_router,
-        build_settings_router,
-        build_status_ws_router,
-        build_dashboard_router,
-        build_orders_router,
-        build_strategies_router,
-        build_risk_router,
-        build_tickers_router,
-        build_derivatives_router,
-        build_quotes_router,
-        build_market_ws_router,
-        build_auto_gateway_router,
-        build_chat_router,
-        build_exchanges_router,
-        build_accounts_router,
-        build_leverage_router,
-        build_providers_router,
-        build_models_router,
-        build_logs_router,
-        build_tasks_router,
-        build_config_router,
-        build_prompts_router,
-        build_tools_router,
-        build_sources_router,
-        build_news_router,
-        build_sentiment_router,
-    ):
-        app.include_router(builder(ctx, app))
+    register_exception_handlers(app)
+    attach_http_middlewares(app, settings)
+
+    # 全部业务与 WebSocket 路由均已完成静态 APIRouter + app.state + Depends() 标准化。
+    app.include_router(health_router)
+    app.include_router(lifecycle_router)
+    app.include_router(system_router)
+    app.include_router(settings_router)
+    app.include_router(status_ws_router)
+    app.include_router(dashboard_router)
+    app.include_router(orders_router)
+    app.include_router(strategies_router)
+    app.include_router(risk_router)
+    app.include_router(gates_router)
+    app.include_router(reports_router)
+    app.include_router(tools_router)
+    app.include_router(auto_router)
+    app.include_router(prompts_router)
+    app.include_router(chat_router)
+    app.include_router(providers_router)
+    app.include_router(models_router)
+    app.include_router(tasks_router)
+    app.include_router(config_router)
+    app.include_router(logs_router)
+    app.include_router(exchanges_router)
+    app.include_router(accounts_router)
+    app.include_router(leverage_router)
+    app.include_router(sources_router)
+    app.include_router(news_router)
+    app.include_router(sentiment_router)
+    app.include_router(tickers_router)
+    app.include_router(derivatives_router)
+    app.include_router(quotes_router)
+    app.include_router(market_ws_router)
 
     return app

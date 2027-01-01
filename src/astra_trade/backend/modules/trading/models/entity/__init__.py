@@ -67,7 +67,6 @@ __all__ = [
     "RiskConfigRow",
     "RiskRecord",
     "RiskSymbolOverride",
-    "TradingProfileRow",
     "StrategyDirectConfig",
     "StrategyExecution",
     "StrategyGridConfig",
@@ -77,4 +76,5 @@ __all__ = [
     "TradeFill",
     "TradeOrder",
     "TradePosition",
+    "TradingProfileRow",
 ]

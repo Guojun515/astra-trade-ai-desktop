@@ -11,6 +11,13 @@ if TYPE_CHECKING:
     )
     from astra_trade.backend.modules.agent.tools.common.definition import ToolError as ToolError
     from astra_trade.backend.modules.agent.tools.common.definition import ToolHandler as ToolHandler
+    from astra_trade.backend.modules.agent.tools.common.definition import ToolResult as ToolResult
+    from astra_trade.backend.modules.agent.tools.common.definition import (
+        ToolRiskLevel as ToolRiskLevel,
+    )
+    from astra_trade.backend.modules.agent.tools.common.definition import (
+        risk_level_allowed as risk_level_allowed,
+    )
     from astra_trade.backend.modules.agent.tools.common.errors import (
         CircuitOpenError as CircuitOpenError,
     )
@@ -46,8 +53,11 @@ _EXPORT_MODULES: dict[str, str] = {
     "ToolError": "astra_trade.backend.modules.agent.tools.common.definition",
     "ToolHandler": "astra_trade.backend.modules.agent.tools.common.definition",
     "ToolRegistry": "astra_trade.backend.modules.agent.tools.common.registry",
+    "ToolResult": "astra_trade.backend.modules.agent.tools.common.definition",
+    "ToolRiskLevel": "astra_trade.backend.modules.agent.tools.common.definition",
     "ValidatedUrl": "astra_trade.backend.modules.agent.tools.common.ssrf",
     "external_tool_name": "astra_trade.backend.modules.agent.tools.common.namespace",
+    "risk_level_allowed": "astra_trade.backend.modules.agent.tools.common.definition",
     "truncate_tool_payload": "astra_trade.backend.modules.agent.tools.common.truncate",
     "validate_url": "astra_trade.backend.modules.agent.tools.common.ssrf",
 }
@@ -70,8 +80,11 @@ __all__ = [
     "ToolError",
     "ToolHandler",
     "ToolRegistry",
+    "ToolResult",
+    "ToolRiskLevel",
     "ValidatedUrl",
     "external_tool_name",
+    "risk_level_allowed",
     "truncate_tool_payload",
     "validate_url",
 ]

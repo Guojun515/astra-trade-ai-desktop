@@ -111,7 +111,7 @@ class ExcursionTracker:
 
     @property
     def records(self) -> dict[str, dict[str, Any]]:
-        """内部记录表（兼容旧代码直接读取 ``_excursions``）。"""
+        """内部 MFE/MAE 记录表。"""
         return self._records
 
     def get(self, protection_id: str) -> dict[str, Any] | None:
@@ -255,9 +255,7 @@ def build_excursion_fields(
     ):
         is_long = protection.position_side == "long"
         fav = (
-            exit_price - protection.entry_price
-            if is_long
-            else protection.entry_price - exit_price
+            exit_price - protection.entry_price if is_long else protection.entry_price - exit_price
         )
         adv = max(Decimal("0"), -fav)
         atr = protection.atr

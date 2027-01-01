@@ -209,22 +209,34 @@ class CryptoDerivativeProvider:
     def compute_series(
         self, bundle: DataBundle, base_timeframe: str = "1h"
     ) -> dict[str, NDArray[np.float64]]:
-        """优先将 ``bundle.derivative_series`` 按时间戳因果对齐到 ``base_timeframe``。"""
+        """严格按时间戳将 ``bundle.derivative_series`` 因果对齐到 ``base_timeframe``。
+
+        禁止回退到最新截面 ``self.compute(bundle)`` 广播覆盖历史序列，避免未来函数泄露。
+        """
         base = bundle.frame(base_timeframe)
         if base is None or base.is_empty:
             return {}
-        n = len(base)
-        current = self.compute(bundle)
-        out: dict[str, NDArray[np.float64]] = {}
         from astra_trade.backend.modules.market.engine.features.bundle import timeframe_ms
 
+        n = len(base)
         step = timeframe_ms(base.timeframe) or 3_600_000
         base_close_ms = base.open_time_ms + step
+        out: dict[str, NDArray[np.float64]] = {}
+        series_fields = (
+            "funding_rate",
+            "funding_pctl_30d",
+            "open_interest",
+            "oi_change_1h_pct",
+            "oi_change_4h_pct",
+            "oi_change_24h_pct",
+            "oi_pctl_30d",
+            "elite_account_ls",
+            "elite_position_ls",
+        )
+        oi_hist = bundle.derivative_series.get("open_interest")
 
-        for key, val in current.items():
-            short = key.split(".")[-1]
-            if short == "oi_price_regime":
-                continue
+        for short in series_fields:
+            key = f"sym.{self.namespace}.{short}"
             hist = bundle.derivative_series.get(short)
             if hist is not None and hist[0].shape[0] > 0:
                 ts_arr, val_arr = hist
@@ -234,7 +246,6 @@ class CryptoDerivativeProvider:
                 arr[valid] = val_arr[idx[valid]]
                 out[key] = arr
             elif short in {"oi_change_1h_pct", "oi_change_4h_pct", "oi_change_24h_pct"}:
-                oi_hist = bundle.derivative_series.get("open_interest")
                 if oi_hist is not None and oi_hist[0].shape[0] >= 2:
                     lookback_ms = (
                         3_600_000
@@ -245,7 +256,9 @@ class CryptoDerivativeProvider:
                     )
                     ts_arr, val_arr = oi_hist
                     cur_idx = np.searchsorted(ts_arr, base_close_ms, side="right") - 1
-                    prev_idx = np.searchsorted(ts_arr, base_close_ms - lookback_ms, side="right") - 1
+                    prev_idx = (
+                        np.searchsorted(ts_arr, base_close_ms - lookback_ms, side="right") - 1
+                    )
                     arr = np.full(n, np.nan, dtype=np.float64)
                     valid = (cur_idx >= 0) & (prev_idx >= 0)
                     prev_v = np.where(valid, val_arr[np.maximum(prev_idx, 0)], np.nan)
@@ -254,11 +267,38 @@ class CryptoDerivativeProvider:
                     arr[ok] = (cur_v[ok] - prev_v[ok]) / prev_v[ok] * 100.0
                     out[key] = arr
                 else:
-                    fill = float(val) if isinstance(val, (int, float)) else np.nan
-                    out[key] = np.full(n, fill, dtype=np.float64)
+                    out[key] = np.full(n, np.nan, dtype=np.float64)
             else:
-                fill = float(val) if isinstance(val, (int, float)) else np.nan
-                out[key] = np.full(n, fill, dtype=np.float64)
+                out[key] = np.full(n, np.nan, dtype=np.float64)
+
+        # 因果价仓四象限数值编码：1=long_build, 2=short_cover, -1=short_build, -2=long_unwind, 0=neutral。
+        regime_arr = np.full(n, np.nan, dtype=np.float64)
+        oi_1h = out[f"sym.{self.namespace}.oi_change_1h_pct"]
+        oi_4h = out[f"sym.{self.namespace}.oi_change_4h_pct"]
+        if n >= 2 and (np.any(np.isfinite(oi_1h)) or np.any(np.isfinite(oi_4h))):
+            price_chg = np.full(n, np.nan, dtype=np.float64)
+            prev_c = base.close[:-1]
+            valid_p = np.isfinite(prev_c) & np.isfinite(base.close[1:]) & (prev_c > 1e-12)
+            price_chg[1:] = np.where(
+                valid_p, (base.close[1:] - prev_c) / np.where(valid_p, prev_c, 1.0), np.nan
+            )
+            regime_map = {
+                "neutral": 0.0,
+                "long_build": 1.0,
+                "short_cover": 2.0,
+                "short_build": -1.0,
+                "long_unwind": -2.0,
+            }
+            for i in range(n):
+                oi_val = (
+                    float(oi_1h[i])
+                    if np.isfinite(oi_1h[i])
+                    else (float(oi_4h[i]) if np.isfinite(oi_4h[i]) else None)
+                )
+                p_val = float(price_chg[i]) if np.isfinite(price_chg[i]) else None
+                if p_val is not None and oi_val is not None:
+                    regime_arr[i] = regime_map[self._classify_oi_price(p_val, oi_val)]
+        out[f"sym.{self.namespace}.oi_price_regime"] = regime_arr
         return out
 
 

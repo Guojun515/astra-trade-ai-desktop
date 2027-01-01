@@ -8,11 +8,7 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from astra_trade.backend.infra.security.secrets import SecretBox, generate_fernet_key
-from astra_trade.backend.modules.llm.constants import (
-    TASK_MARKET_ANALYSIS,
-    TASK_STRATEGY_DECISION,
-    TASK_TOOL_CALL,
-)
+from astra_trade.backend.modules.llm.constants import TASK_CHAT, register_ai_task
 from astra_trade.backend.modules.llm.repository.llm_repository import (
     AgentConfigRepository,
     AIModelRepository,
@@ -75,7 +71,7 @@ async def test_provider_delete_cascades_models_and_bindings(
     second = await providers.save(name="B", provider_type="openai_compatible", base_url="u")
     model = await models.save(provider_id=first.provider_id, model_name="qwen", is_default=True)
     await models.save(provider_id=second.provider_id, model_name="llama")
-    await bindings.bind(TASK_MARKET_ANALYSIS, model.model_id)
+    await bindings.bind(TASK_CHAT, model.model_id)
 
     await providers.delete(first.provider_id)
     assert await providers.get(first.provider_id) is None
@@ -146,29 +142,30 @@ async def test_task_binding_roundtrip(
     )
     smart = await models.save(provider_id=provider.provider_id, model_name="deepseek-reasoner")
 
-    await bindings.bind(TASK_MARKET_ANALYSIS, fast.model_id)
-    await bindings.bind(TASK_STRATEGY_DECISION, smart.model_id)
+    register_ai_task("sentiment_analysis", "舆情打标与总结")
+    await bindings.bind(TASK_CHAT, fast.model_id)
+    await bindings.bind("sentiment_analysis", smart.model_id)
     bound = {item.task: item.model_id for item in await bindings.list()}
     assert bound == {
-        TASK_MARKET_ANALYSIS: fast.model_id,
-        TASK_STRATEGY_DECISION: smart.model_id,
+        TASK_CHAT: fast.model_id,
+        "sentiment_analysis": smart.model_id,
     }
 
     # 重新绑定覆盖旧值。
-    await bindings.bind(TASK_MARKET_ANALYSIS, smart.model_id)
+    await bindings.bind(TASK_CHAT, smart.model_id)
     assert {item.task: item.model_id for item in await bindings.list()} == {
-        TASK_MARKET_ANALYSIS: smart.model_id,
-        TASK_STRATEGY_DECISION: smart.model_id,
+        TASK_CHAT: smart.model_id,
+        "sentiment_analysis": smart.model_id,
     }
 
     # 解除绑定后任务回退到默认模型。
-    assert await bindings.bind(TASK_MARKET_ANALYSIS, None) is None
-    assert [item.task for item in await bindings.list()] == [TASK_STRATEGY_DECISION]
+    assert await bindings.bind(TASK_CHAT, None) is None
+    assert [item.task for item in await bindings.list()] == ["sentiment_analysis"]
 
     with pytest.raises(ValueError):
         await bindings.bind("unknown_task", smart.model_id)
     with pytest.raises(KeyError):
-        await bindings.bind(TASK_TOOL_CALL, "model_missing")
+        await bindings.bind(TASK_CHAT, "model_missing")
 
 
 async def test_model_delete_clears_task_bindings(
@@ -184,7 +181,7 @@ async def test_model_delete_clears_task_bindings(
     model = await models.save(
         provider_id=provider.provider_id, model_name="deepseek-chat", is_default=True
     )
-    await bindings.bind(TASK_TOOL_CALL, model.model_id)
+    await bindings.bind(TASK_CHAT, model.model_id)
 
     await models.delete(model.model_id)
 
@@ -223,9 +220,7 @@ async def test_dynamic_ai_task_binding_roundtrip(
     providers = _provider_repository(session_factory)
     models = AIModelRepository(session_factory)
     bindings = AITaskBindingRepository(session_factory)
-    provider = await providers.save(
-        name="Gemini", provider_type="openai_compatible", base_url="u"
-    )
+    provider = await providers.save(name="Gemini", provider_type="openai_compatible", base_url="u")
     model = await models.save(
         provider_id=provider.provider_id, model_name="gemini-helium", is_default=True
     )
@@ -312,36 +307,34 @@ def test_ai_task_and_default_model_apis_reload_intel_llm(
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
-    from astra_trade.backend.infra.context import GatewayContext
-    from astra_trade.backend.infra.events import EventHub
+    from astra_trade.backend.infra.http import register_exception_handlers, require_auth
     from astra_trade.backend.modules.llm.api import models as models_api
     from astra_trade.backend.modules.llm.api import tasks as tasks_api
-    from astra_trade.common.config.settings import Settings
 
     agent_reload = AsyncMock()
     intel_reload_llm = AsyncMock()
     intel_full_reload = AsyncMock()
-    ctx = GatewayContext(
-        settings=Settings(logs_dir=tmp_path),
-        manager=None,
-        token="test-token",
-        agent_runtime=SimpleNamespace(reload=agent_reload),
-        intel_runtime=SimpleNamespace(
-            reload_llm=intel_reload_llm,
-            reload=intel_full_reload,
-        ),
-        hub=EventHub(),
-    )
     app = FastAPI()
-    app.include_router(tasks_api.build_tasks_router(ctx, app))
-    app.include_router(models_api.build_models_router(ctx, app))
-    app.dependency_overrides[ctx.require_token] = lambda: None
+    register_exception_handlers(app)
+    app.state.agent_runtime = SimpleNamespace(reload=agent_reload)
+    app.state.intel_runtime = SimpleNamespace(
+        reload_llm=intel_reload_llm,
+        reload=intel_full_reload,
+    )
+    app.include_router(tasks_api.router)
+    app.include_router(models_api.router)
+    app.dependency_overrides[require_auth] = lambda: None
 
     async def _bind(task: str, body: dict) -> dict:
         return {"task": task, "model_id": body.get("model_id")}
 
     async def _set_default(model_id: str) -> dict:
-        return {"model_id": model_id, "is_default": True}
+        return {
+            "model_id": model_id,
+            "provider_id": "prov_1",
+            "model_name": "demo-model",
+            "is_default": True,
+        }
 
     monkeypatch.setattr(tasks_api._service, "bind_ai_task", _bind)
     monkeypatch.setattr(models_api._service, "set_default_ai_model", _set_default)
@@ -402,21 +395,13 @@ def test_bind_ai_task_api_returns_400_for_disabled_model_without_reloading(
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
-    from astra_trade.backend.infra.context import GatewayContext
-    from astra_trade.backend.infra.events import EventHub
+    from astra_trade.backend.infra.http import register_exception_handlers, require_auth
     from astra_trade.backend.modules.llm.api import tasks as tasks_api
-    from astra_trade.common.config.settings import Settings
 
-    ctx = GatewayContext(
-        settings=Settings(logs_dir=tmp_path),
-        manager=None,
-        token="test-token",
-        agent_runtime=None,
-        hub=EventHub(),
-    )
     app = FastAPI()
-    app.include_router(tasks_api.build_tasks_router(ctx, app))
-    app.dependency_overrides[ctx.require_token] = lambda: None
+    register_exception_handlers(app)
+    app.include_router(tasks_api.router)
+    app.dependency_overrides[require_auth] = lambda: None
 
     async def _reject(_task: str, _body: dict) -> dict:
         raise ValueError("模型未启用，不能绑定任务: disabled-model")
@@ -429,3 +414,47 @@ def test_bind_ai_task_api_returns_400_for_disabled_model_without_reloading(
 
     assert response.status_code == 400
     assert "模型未启用" in response.json()["detail"]
+
+
+@pytest.mark.asyncio
+async def test_disabled_provider_model_cannot_be_default(tmp_path: Path) -> None:
+    """所属供应商未启用时，set_default 与 save(is_default=True) 都必须拒绝。"""
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    from astra_trade.backend.infra.db import Base
+    from astra_trade.backend.modules.llm.repository.llm_repository import (
+        AIModelRepository,
+        AIProviderRepository,
+    )
+
+    engine = create_async_engine(f"sqlite+aiosqlite:///{(tmp_path / 'test.db').as_posix()}")
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    sf = async_sessionmaker(engine, expire_on_commit=False)
+    prov_repo = AIProviderRepository(sf)
+    model_repo = AIModelRepository(sf)
+
+    disabled_prov = await prov_repo.save(
+        name="OffProvider",
+        provider_type="openai_compatible",
+        base_url="http://127.0.0.1:9999/v1",
+        api_key="sk-test",
+        enabled=False,
+    )
+    model = await model_repo.save(
+        provider_id=disabled_prov.provider_id,
+        model_name="off-model",
+        enabled=True,
+        is_default=False,
+    )
+    with pytest.raises(ValueError, match="供应商未启用"):
+        await model_repo.set_default(model.model_id)
+    with pytest.raises(ValueError, match="供应商未启用"):
+        await model_repo.save(
+            model_id=model.model_id,
+            provider_id=disabled_prov.provider_id,
+            model_name="off-model",
+            enabled=True,
+            is_default=True,
+        )
+    await engine.dispose()

@@ -155,9 +155,20 @@ def test_zero_lookahead_invariant_across_all_providers() -> None:
         vec = registry.compute(truncated)
         for key, arr in series.items():
             s_val = float(arr[idx])
+            if key.startswith("sym.crypto."):
+                # 仅传入静态最新快照 derivatives 而无历史 derivative_series 时，
+                # compute_series() 必须返回 NaN 以避免未来函数泄露。
+                assert math.isnan(s_val), f"{key} at idx={idx} 不应广播最新静态快照: {s_val}"
+                continue
             c_raw = vec.get(key)
             if isinstance(c_raw, bool):
                 c_val = 1.0 if c_raw else 0.0
+            elif c_raw == "bullish":
+                c_val = 1.0
+            elif c_raw == "bearish":
+                c_val = -1.0
+            elif c_raw in {"sideways", "mixed", "neutral"}:
+                c_val = 0.0
             elif c_raw is None:
                 c_val = float("nan")
             else:
@@ -280,8 +291,10 @@ async def test_agent_get_kline_tool_returns_slim_closed_items() -> None:
     result = await registry.call(
         "get_kline", {"symbol": "BTC-USDT", "timeframe": "1h", "limit": 80}
     )
-    assert result["closed_bars_used"] == 80
-    assert len(result["items"]) == 10
-    assert all(item["closed"] is True for item in result["items"])
-    assert result["indicators"]["bars"] == 80
-    assert Decimal(str(result["indicators"]["ema50"])) > 0
+    assert result.ok is True
+    assert result.data is not None
+    assert result.data["closed_bars_used"] == 80
+    assert len(result.data["items"]) == 10
+    assert all(item["closed"] is True for item in result.data["items"])
+    assert result.data["indicators"]["bars"] == 80
+    assert Decimal(str(result.data["indicators"]["ema50"])) > 0

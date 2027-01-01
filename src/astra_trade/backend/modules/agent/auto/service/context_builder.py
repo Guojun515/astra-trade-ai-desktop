@@ -1,23 +1,26 @@
-# mypy: disable-error-code="attr-defined"
 """上下文构建混入。
 
 提供 AgentService.build_context()。
 """
 
-
-# pyright: reportAttributeAccessIssue=false
-
 from __future__ import annotations
 
 from collections.abc import Mapping
+from typing import TYPE_CHECKING
 
 from astra_trade.backend.modules.agent.auto.common import AgentAction, AgentContext
 from astra_trade.backend.modules.agent.common import _agent_monitored, _margin_limits_context
 from astra_trade.common.domain.agent import AgentTradeMode
 
+if TYPE_CHECKING:
+    from astra_trade.backend.modules.trading.service import TradingAccountService
+
 
 class ContextBuilderMixin:
     """为 AgentService 提供只读上下文构建能力。"""
+
+    if TYPE_CHECKING:
+        _backend: TradingAccountService
 
     async def build_context(
         self,

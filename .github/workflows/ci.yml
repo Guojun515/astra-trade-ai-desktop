@@ -1,0 +1,114 @@
+name: CI
+
+on:
+  push:
+    branches: ["master", "feature-*"]
+  pull_request:
+    branches: ["master", "feature-*"]
+
+jobs:
+  backend-checks:
+    runs-on: ubuntu-latest
+    env:
+      ASTRA_ENVIRONMENT: test
+      ASTRA_INTEL_ENABLED: "false"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv and Python 3.11
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.11"
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --extra ai --extra chat --extra factors
+
+      - name: Ruff lint
+        run: uv run ruff check src tests scripts
+
+      - name: Ruff format check
+        run: uv run ruff format --check src tests scripts
+
+      - name: Mypy strict type check
+        run: uv run mypy src
+
+      - name: Alembic migration round-trip check
+        run: |
+          uv run python -c "
+          import os, tempfile
+          with tempfile.TemporaryDirectory() as d:
+              os.environ['ASTRA_DATA_DIR'] = d
+              from astra_trade.backend.infra.db.migrate import downgrade, upgrade
+              upgrade('head')
+              downgrade('b2c3d4e5f6a7')
+              upgrade('head')
+          print('Alembic round-trip OK')
+          "
+
+      - name: Run core backend, architecture, API and integration tests with coverage
+        run: >
+          uv run pytest
+          --cov=astra_trade
+          --cov-report=term-missing:skip-covered
+          tests/architecture
+          tests/api
+          tests/integration
+          tests/unit/test_stage3_reports_and_tools.py
+          tests/unit/test_stage4_low_latency_execution.py
+          tests/unit/test_gate_config.py
+          tests/unit/test_worker_market_api.py
+          tests/unit/test_ai_config_repository.py
+          tests/unit/test_logging.py
+          tests/unit/test_backup.py
+          tests/unit/test_system_settings_registry.py
+          tests/unit/chat/test_settings_registry.py
+          tests/unit/test_intel_pipeline.py
+          tests/unit/test_account_scope.py
+          tests/unit/test_trading_profiles.py
+          tests/unit/test_backend_business_api.py
+          tests/unit/test_stage_d_partial_tp_and_factors.py
+          tests/unit/chat/test_empty_reply_guard.py
+          tests/unit/chat/test_permission_modes.py
+          tests/unit/test_htx_ws.py
+          tests/unit/test_htx_perp_adapter.py
+          tests/unit/test_setups_and_gate.py
+          tests/unit/test_market_stream.py
+          tests/unit/test_market_repository.py
+          tests/unit/test_feature_engine.py
+          tests/unit/test_tool_center_contract.py
+          tests/unit/chat/test_analytics_tools.py
+          tests/unit/test_risk_manager.py
+          tests/unit/test_derivatives_collector.py
+          tests/unit/test_scanner_and_outcome.py
+          tests/unit/test_htx_auth.py
+          tests/unit/test_htx_models.py
+          tests/unit/test_htx_rate_limit.py
+          tests/unit/test_htx_rest.py
+          tests/unit/test_htx_symbols.py
+          tests/unit/test_market_cache.py
+          tests/unit/test_market_relay.py
+          tests/unit/test_market_ws_lifecycle.py
+          tests/unit/test_order_manager.py
+          tests/unit/test_simulated_adapter.py
+          tests/unit/test_strategy_repository.py
+          tests/unit/test_trading_domain.py
+          tests/unit/test_trading_engine.py
+          tests/unit/test_trading_repository.py
+          tests/unit/test_system_config.py
+          tests/unit/test_system_job.py
+          tests/unit/test_secrets.py
+          tests/unit/test_security.py
+          tests/unit/test_settings.py
+          tests/unit/test_ipc_token.py
+          tests/unit/test_jobs.py
+          tests/unit/test_event_hub.py
+          tests/unit/test_config_change_service.py
+          tests/unit/test_signal_repository.py
+          tests/unit/test_agent.py
+          tests/unit/test_stage_c_review_and_limit_entry.py
+          tests/unit/test_m5_ui_and_backend.py
+          tests/unit/test_launcher.py
+          -q

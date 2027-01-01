@@ -148,7 +148,7 @@ class McpToolAdapter:
                         "description": desc,
                         "parameters": schema,
                         "trust": "external",
-                        "write": False,
+                        "risk_level": "L0",
                         "enabled_for": ["chat"],
                         "policy": "ask",
                         "description_hash": _tool_desc_hash(full_name, desc, schema),

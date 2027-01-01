@@ -45,9 +45,7 @@ def migrate(*, dry_run: bool = False) -> dict[str, int]:
         raise FileNotFoundError(f"未找到主库，请先执行迁移: {main_path}")
 
     if not dry_run:
-        backup = main_path.with_name(
-            f"{main_path.name}.bak_{time.strftime('%Y%m%d%H%M%S')}"
-        )
+        backup = main_path.with_name(f"{main_path.name}.bak_{time.strftime('%Y%m%d%H%M%S')}")
         shutil.copy2(main_path, backup)
 
     old = sqlite3.connect(old_path)
@@ -66,9 +64,7 @@ def migrate(*, dry_run: bool = False) -> dict[str, int]:
             select_sql = f"SELECT {col_sql} FROM {table}"
             rows: list[Any] = old.execute(select_sql).fetchall()
             if not dry_run and rows:
-                insert_sql = (
-                    f"INSERT OR IGNORE INTO {table} ({col_sql}) VALUES ({placeholders})"
-                )
+                insert_sql = f"INSERT OR IGNORE INTO {table} ({col_sql}) VALUES ({placeholders})"
                 new.executemany(insert_sql, rows)
             moved[table] = len(rows)
         if not dry_run:

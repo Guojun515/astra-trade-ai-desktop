@@ -7,10 +7,9 @@ from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import desc, select
-from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from astra_trade.backend.infra.db import BaseRepository
+from astra_trade.backend.infra.db import BaseRepository, upsert_rows
 from astra_trade.backend.modules.market.models.entity import MarketDerivativeMetric
 from astra_trade.common.domain.sentiment import DerivativeMetricPoint
 from astra_trade.common.utils.money import clean_decimal, to_decimal
@@ -37,14 +36,15 @@ class DerivativeRepository(BaseRepository[MarketDerivativeMetric]):
             }
             for item in points
         ]
-        stmt = sqlite_insert(MarketDerivativeMetric).values(rows)
-        stmt = stmt.on_conflict_do_update(
-            index_elements=["exchange_id", "symbol", "metric", "period", "ts_ms"],
-            set_={"value_text": stmt.excluded.value_text},
-        )
 
         async def _op(session: AsyncSession) -> int:
-            await session.execute(stmt)
+            await upsert_rows(
+                session,
+                MarketDerivativeMetric,
+                rows,
+                index_elements=("exchange_id", "symbol", "metric", "period", "ts_ms"),
+                update_fields=("value_text",),
+            )
             return len(rows)
 
         return await self._write(_op)

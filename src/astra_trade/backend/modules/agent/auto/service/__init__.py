@@ -9,7 +9,6 @@ from .agent_service import AgentService
 from .context_builder import ContextBuilderMixin
 from .decision_executor import DecisionExecutorMixin
 from .result import AgentRunResult
-from .reverse_probe import ReverseProbeMixin
 
 if TYPE_CHECKING:
     from astra_trade.backend.modules.agent.auto.service.agent_api_service import (
@@ -60,9 +59,29 @@ if TYPE_CHECKING:
     from astra_trade.backend.modules.agent.auto.service.agent_runtime import (
         AgentRuntime as AgentRuntime,
     )
+    from astra_trade.backend.modules.agent.auto.service.gate_service import (
+        GateNotFoundError as GateNotFoundError,
+    )
+    from astra_trade.backend.modules.agent.auto.service.gate_service import (
+        GateValidationError as GateValidationError,
+    )
+    from astra_trade.backend.modules.agent.auto.service.gate_service import list_gates as list_gates
+    from astra_trade.backend.modules.agent.auto.service.gate_service import (
+        register_gate_rollback_handler as register_gate_rollback_handler,
+    )
+    from astra_trade.backend.modules.agent.auto.service.gate_service import reset_gate as reset_gate
+    from astra_trade.backend.modules.agent.auto.service.gate_service import (
+        update_gate as update_gate,
+    )
 
 _EXPORT_MODULES: dict[str, str] = {
     "AgentRuntime": "astra_trade.backend.modules.agent.auto.service.agent_runtime",
+    "GateNotFoundError": "astra_trade.backend.modules.agent.auto.service.gate_service",
+    "GateValidationError": "astra_trade.backend.modules.agent.auto.service.gate_service",
+    "list_gates": "astra_trade.backend.modules.agent.auto.service.gate_service",
+    "register_gate_rollback_handler": "astra_trade.backend.modules.agent.auto.service.gate_service",
+    "reset_gate": "astra_trade.backend.modules.agent.auto.service.gate_service",
+    "update_gate": "astra_trade.backend.modules.agent.auto.service.gate_service",
     "SignalNotFoundError": "astra_trade.backend.modules.agent.auto.service.agent_api_service",
     "get_setup_config": "astra_trade.backend.modules.agent.auto.service.agent_api_service",
     "list_decisions": "astra_trade.backend.modules.agent.auto.service.agent_api_service",
@@ -95,20 +114,25 @@ __all__ = [
     "AgentService",
     "ContextBuilderMixin",
     "DecisionExecutorMixin",
+    "GateNotFoundError",
+    "GateValidationError",
     "ReverseProbeMixin",
     "SignalNotFoundError",
     "get_setup_config",
     "list_decisions",
     "list_executions",
+    "list_gates",
     "list_model_call_logs",
     "list_signals",
     "list_tool_calls",
     "model_token_summary",
+    "reset_gate",
     "run_once",
     "scan_signals",
     "signal_detail",
     "signals_performance",
     "tool_descriptors",
     "tool_sources",
+    "update_gate",
     "update_setup_config",
 ]

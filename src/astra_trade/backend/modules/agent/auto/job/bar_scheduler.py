@@ -29,7 +29,7 @@ logger = structlog.get_logger(__name__)
 def next_bar_close_ms(
     now_ms: int,
     step_ms: int,
-    delay_ms: int = 20_000,
+    delay_ms: int = 2_000,
     offset_ms: int = 0,
 ) -> int:
     """计算 ``now_ms`` 之后最近的下一个周期闭合触发时刻（含闭合落定延迟与时区偏移）。"""
@@ -86,8 +86,70 @@ class BarCloseScheduler:
         self._on_candidate = on_candidate
         self._on_scan_complete = on_scan_complete
         self._stop_event = asyncio.Event()
+        self._bar_wake_event = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
         self._last_boundary: dict[str, int] = {}
+        self._active_symbols: tuple[str, ...] = ()
+
+    @staticmethod
+    def _normalize_symbols(raw: Sequence[Any]) -> list[str]:
+        """规范化并去重币种列表。"""
+        result: list[str] = []
+        seen: set[str] = set()
+        for item in raw:
+            sym = str(item).strip().upper()
+            if sym and sym not in seen:
+                seen.add(sym)
+                result.append(sym)
+        return result
+
+    def _resolve_symbols(self, setup_cfg: Mapping[str, Any]) -> list[str]:
+        """优先读取账户级 ``setup_config.symbols``，为空时回退至默认 ``symbols_provider``。"""
+        raw = setup_cfg.get("symbols")
+        if isinstance(raw, (list, tuple)):
+            acct_symbols = self._normalize_symbols(raw)
+            if acct_symbols:
+                self._active_symbols = tuple(acct_symbols)
+                return acct_symbols
+        fallback = self._normalize_symbols(self._symbols_provider())
+        self._active_symbols = tuple(fallback)
+        return fallback
+
+    def notify_bar_closed(self, bar: Mapping[str, Any]) -> None:
+        """接收 ``MarketStreamHub`` 的 K 线闭合事件并按币种/周期过滤后唤醒扫盘循环。"""
+        sym = str(bar.get("symbol") or "").strip().upper()
+        if not sym:
+            return
+        tf = str(bar.get("timeframe") or "").strip().lower()
+        watched_source: Sequence[str] = (
+            self._active_symbols if self._active_symbols else self._symbols_provider()
+        )
+        watched = {str(s).strip().upper() for s in watched_source if str(s).strip()}
+        if watched and sym not in watched:
+            return
+        if tf:
+            # 忽略 1min 等超短周期非触发收盘事件，避免无效空转；保留空 timeframe 兼容单测。
+            allowed = {
+                "1m",
+                "1min",
+                "5m",
+                "5min",
+                "15m",
+                "15min",
+                "30m",
+                "30min",
+                "1h",
+                "60min",
+                "4h",
+                "4hour",
+                "1d",
+                "1day",
+                "1w",
+                "1week",
+            }
+            if tf not in allowed:
+                return
+        self._bar_wake_event.set()
 
     def start(self) -> None:
         """启动后台周期收盘扫描任务。"""
@@ -110,17 +172,17 @@ class BarCloseScheduler:
         ts = now_ms if now_ms is not None else utc_now_ms()
         with suppress(Exception):
             await self._repo.expire_stale_candidates(now_ms=ts)
-        symbols = [str(s).strip().upper() for s in self._symbols_provider() if str(s).strip()]
-        if not symbols:
-            return []
         scope = await self._scope_provider()
         exchange_id = int(scope.get("exchange_id") or 0)
         account_id = int(scope.get("account_id") or 0)
         setup_cfg = await self._repo.get_setup_config(
             exchange_id=exchange_id, account_id=account_id
         )
-        mode = str(setup_cfg.get("mode") or "shadow").strip().lower()
-        if mode == "off":
+        symbols = self._resolve_symbols(setup_cfg)
+        if not symbols:
+            return []
+        mode = str(setup_cfg.get("mode") or "off").strip().lower()
+        if mode != "live":
             return []
 
         profiles = {
@@ -193,18 +255,21 @@ class BarCloseScheduler:
         ts = now_ms if now_ms is not None else utc_now_ms()
         with suppress(Exception):
             await self._repo.expire_stale_candidates(now_ms=ts)
-        raw_symbols = symbols if symbols is not None else self._symbols_provider()
-        targets = [str(s).strip().upper() for s in raw_symbols if str(s).strip()]
-        if not targets:
-            return []
         scope = await self._scope_provider()
         exchange_id = int(scope.get("exchange_id") or 0)
         account_id = int(scope.get("account_id") or 0)
         setup_cfg = await self._repo.get_setup_config(
             exchange_id=exchange_id, account_id=account_id
         )
-        mode = str(setup_cfg.get("mode") or "shadow").strip().lower()
-        if mode == "off":
+        targets = (
+            self._normalize_symbols(symbols)
+            if symbols is not None
+            else self._resolve_symbols(setup_cfg)
+        )
+        if not targets:
+            return []
+        mode = str(setup_cfg.get("mode") or "off").strip().lower()
+        if mode != "live":
             return []
 
         results: list[ScanSymbolResult] = []
@@ -260,7 +325,7 @@ class BarCloseScheduler:
             )
         except Exception:
             return None
-        if str(setup_cfg.get("mode") or "shadow").strip().lower() == "off":
+        if str(setup_cfg.get("mode") or "off").strip().lower() != "live":
             return None
         next_times = [
             next_bar_close_ms(
@@ -278,20 +343,35 @@ class BarCloseScheduler:
         earliest = await self.next_scan_ms()
         if earliest is None:
             return 60.0
-        # 额外加 250ms 缓冲，避免 Windows 定时器提前几毫秒唤醒导致错过边界。
-        return max(0.25, (earliest - ts) / 1000.0 + 0.25)
+        # 额外加 250ms 缓冲，避免 Windows 定时器提前几毫秒唤醒导致错过边界；上限 3s 兜底。
+        return min(3.0, max(0.25, (earliest - ts) / 1000.0 + 0.25))
 
     async def _loop(self) -> None:
         while not self._stop_event.is_set():
+            self._bar_wake_event.clear()
             try:
                 await self.run_due_scan()
             except Exception:
                 logger.exception("scheduler.unexpected_error")
             delay = await self.next_sleep_seconds()
+            stop_wait = asyncio.create_task(self._stop_event.wait())
+            wake_wait = asyncio.create_task(self._bar_wake_event.wait())
             try:
-                await asyncio.wait_for(self._stop_event.wait(), timeout=delay)
-            except TimeoutError:
-                continue
+                done, pending = await asyncio.wait(
+                    {stop_wait, wake_wait},
+                    timeout=delay,
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                for task in pending:
+                    task.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await task
+                if stop_wait in done:
+                    return
+            except asyncio.CancelledError:
+                for task in (stop_wait, wake_wait):
+                    task.cancel()
+                raise
 
 
 __all__ = ["BarCloseScheduler", "due_symbols_at", "next_bar_close_ms"]

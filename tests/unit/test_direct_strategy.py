@@ -1268,7 +1268,13 @@ async def _manual_close_direct_fixture(
     session_factory: async_sessionmaker[AsyncSession],
     *,
     volume: str,
-) -> tuple[StrategyRepository, StrategyDefinition, TradingRepository, _RecordingSignalUpdater, dict[str, object]]:
+) -> tuple[
+    StrategyRepository,
+    StrategyDefinition,
+    TradingRepository,
+    _RecordingSignalUpdater,
+    dict[str, object],
+]:
     """构造 DIRECT 策略已开仓并带本地持仓的手动平仓环境。"""
     from types import SimpleNamespace
 
@@ -1296,7 +1302,11 @@ async def _manual_close_direct_fixture(
     )
     signals = _RecordingSignalUpdater()
     direct = DirectStrategyEngine(
-        strategies, trading, risk, market, signal_status=signals  # type: ignore[arg-type]
+        strategies,
+        trading,
+        risk,
+        market,
+        signal_status=signals,  # type: ignore[arg-type]
     )
     grid = GridStrategyEngine(strategies, EngineGridPort(trading), risk, market)
     dispatcher = StrategyEngine(strategies, direct, grid, risk, market)
@@ -1325,11 +1335,17 @@ async def _manual_close_direct_fixture(
         signal_status=signals,
     )
     runtime = SimpleNamespace(account=lambda _key=None: account)
-    return strategies, strategy, trading_repo, signals, {
-        "runtime": runtime,
-        "query_service": query_service,
-        "volume": volume,
-    }
+    return (
+        strategies,
+        strategy,
+        trading_repo,
+        signals,
+        {
+            "runtime": runtime,
+            "query_service": query_service,
+            "volume": volume,
+        },
+    )
 
 
 async def test_manual_close_full_position_stops_direct_strategy_and_closes_signal(
@@ -1561,3 +1577,102 @@ async def test_direct_agent_mode_sets_default_atr_take_profit(
     protection = await risk.latest_protection(created.strategy_id)
     assert protection is not None
     assert protection.take_profit_price == Decimal("120.00")
+
+
+async def test_direct_stop_cancels_pending_entry_limit_order(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """停止 PENDING_ENTRY 策略时必须同步撤销挂在交易所的未成交限价单，避免留下无主孤儿单。"""
+    from astra_trade.common.domain.trading import OrderStatus
+
+    strategies, trading_repo, risk, trading, market = await build_services(session_factory)
+    pending_strat = StrategyDefinition(
+        strategy_id="str_direct_pending_stop",
+        name="ETH 限价待成交",
+        symbol="BTC-USDT",
+        mode=StrategyMode.DIRECT,
+        status=StrategyStatus.DRAFT,
+        direct=DirectConfig(
+            direction="long",
+            amount=Decimal("100"),
+            leverage=2,
+            contract_size=Decimal("1"),
+            price_tick=Decimal("0.01"),
+            entry_type="limit",
+            entry_price=Decimal("95"),
+            stop_loss_price=Decimal("90"),
+        ),
+        created_at_ms=utc_now_ms(),
+        updated_at_ms=utc_now_ms(),
+    )
+    created = await strategies.create(pending_strat)
+    engine = DirectStrategyEngine(strategies, trading, risk, market)
+    started = await engine.start(created)
+    assert started.strategy.status is StrategyStatus.PENDING_ENTRY
+    assert started.order is not None
+    order_id = started.order.local_order_id
+
+    stopped = await engine.stop(started.strategy, reason="agent_stop", exit_kind="agent_stop")
+    assert stopped.status is StrategyStatus.STOPPED
+    refreshed_order = await trading_repo.get_order(order_id)
+    assert refreshed_order is not None
+    assert refreshed_order.status is OrderStatus.CANCELED
+
+
+async def test_decision_executor_blocks_premature_stop_on_fresh_pending_entry() -> None:
+    """Agent 在限价挂单创建 10 分钟保护期内不能随意撤单；超过保护期后允许撤单。"""
+    from astra_trade.backend.modules.agent.auto.common import AgentAction, AgentDecision
+    from astra_trade.backend.modules.agent.auto.service.decision_executor import (
+        PENDING_ENTRY_MIN_HOLD_SECONDS,
+        DecisionExecutorMixin,
+    )
+
+    stopped_ids: list[str] = []
+    now_ms = utc_now_ms()
+    created_ms_holder = {"ts": now_ms - 31_000}
+
+    class _FakeBackend:
+        async def get_strategies(self) -> list[dict[str, object]]:
+            return [
+                {
+                    "strategy_id": "str_fresh_eth",
+                    "symbol": "ETH-USDT",
+                    "status": "pending_entry",
+                    "created_at_ms": created_ms_holder["ts"],
+                }
+            ]
+
+        async def stop_strategy(
+            self,
+            strategy_id: str,
+            *,
+            reason: str = "",
+            exit_kind: str = "",
+            source_decision_id: str = "",
+        ) -> dict[str, object]:
+            stopped_ids.append(strategy_id)
+            return {"strategy_id": strategy_id, "status": "stopped"}
+
+    class _FakeExecutor(DecisionExecutorMixin):
+        def __init__(self) -> None:
+            self._backend = _FakeBackend()
+
+    executor = _FakeExecutor()
+    dec = AgentDecision(
+        action=AgentAction.STOP_STRATEGY,
+        strategy_id="str_fresh_eth",
+        symbol="ETH-USDT",
+        confidence=0.62,
+        reason="情绪走弱撤单",
+    )
+
+    ok_early, _msg, _, code_early = await executor._execute_decision(dec, ["ETH-USDT"])
+    assert ok_early is False
+    assert code_early == "stop_cooldown"
+    assert stopped_ids == []
+
+    # 超过 10 分钟保护期后允许正常撤单
+    created_ms_holder["ts"] = now_ms - (PENDING_ENTRY_MIN_HOLD_SECONDS + 5) * 1000
+    ok_late, _, _, _ = await executor._execute_decision(dec, ["ETH-USDT"])
+    assert ok_late is True
+    assert stopped_ids == ["str_fresh_eth"]

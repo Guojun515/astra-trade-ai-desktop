@@ -53,14 +53,20 @@ class BackendBootstrap:
     ) -> None:
         """构建所有模块运行时并完成进程内注入。"""
         from astra_trade.backend.infra.events import InProcessMarketRelay
-        from astra_trade.backend.modules.agent.auto.service import AgentRuntime
+        from astra_trade.backend.modules.agent.auto.service import (
+            AgentRuntime,
+            register_gate_rollback_handler,
+        )
         from astra_trade.backend.modules.agent.chat.job import (
             CHAT_RETENTION_JOB_NAME,
             CHAT_SCHEDULER_JOB_NAME,
             ChatRetentionJob,
             ChatSchedulerJob,
         )
-        from astra_trade.backend.modules.agent.chat.service import ChatRuntime
+        from astra_trade.backend.modules.agent.chat.service import (
+            ChatRuntime,
+            register_proposal_rollback_handler,
+        )
         from astra_trade.backend.modules.agent.prompts import PromptService
         from astra_trade.backend.modules.intel.service import IntelRuntime
         from astra_trade.backend.modules.market.job import MarketInterestRouter
@@ -68,7 +74,10 @@ class BackendBootstrap:
             SYSTEM_CLEANUP_JOB_NAME,
             SystemCleanupJob,
         )
-        from astra_trade.backend.modules.system.service import save_last_cleanup_ms
+        from astra_trade.backend.modules.system.service import (
+            register_default_rollback_handlers,
+            save_last_cleanup_ms,
+        )
         from astra_trade.backend.modules.trading.service import build_default_runtime
 
         self._settings = settings
@@ -95,6 +104,7 @@ class BackendBootstrap:
             prompt_provider=self.prompt_provider,
             trigger_callback=self.agent_runtime.submit_external_trigger,
             on_model_call=self.agent_runtime.record_model_call,
+            watched_symbols_provider=self.agent_runtime.list_watched_symbols,
             managed_loops=True,
         )
         self.agent_runtime.attach_services(
@@ -102,6 +112,9 @@ class BackendBootstrap:
             intel_runtime=self.intel_runtime if settings.intel_enabled else None,
         )
         self.agent_runtime.attach_event_publisher(self._publish_agent_event)
+        register_default_rollback_handlers()
+        register_gate_rollback_handler(self.agent_runtime)
+        register_proposal_rollback_handler(self.agent_runtime)
         self.chat_runtime = ChatRuntime(settings, prompt_provider=self.prompt_provider)
         self.chat_runtime.attach_services(
             trading_service=self.worker_runtime.account_service_for,
@@ -114,6 +127,7 @@ class BackendBootstrap:
         self.jobs = JobManager()
         self.system_cleanup_job = SystemCleanupJob(
             worker_cleanup=self._cleanup_worker_caches,
+            market_history_archiver=self._archive_market_history,
             market_history_pruner=self._prune_market_history,
             save_last_cleanup=save_last_cleanup_ms,
         )
@@ -138,6 +152,10 @@ class BackendBootstrap:
             AGENT_BAR_SCHEDULER_JOB_NAME,
             self.agent_runtime.run_bar_scheduler_loop,
         )
+        if hasattr(self.worker_runtime.market_hub, "add_bar_closed_listener"):
+            self.worker_runtime.market_hub.add_bar_closed_listener(
+                self.agent_runtime.notify_bar_closed
+            )
         if settings.intel_enabled:
             self.jobs.register_runner(
                 INTEL_SCHEDULER_JOB_NAME,
@@ -151,7 +169,28 @@ class BackendBootstrap:
                 INTEL_RETENTION_JOB_NAME,
                 self.intel_runtime.run_retention_loop,
             )
-        self.chat_scheduler_job = ChatSchedulerJob(notify=self._publish_agent_event)
+
+        def _get_report_service() -> Any:
+            from astra_trade.backend.modules.agent.chat.service import (
+                ReportService,
+                build_report_repository,
+                send_report_webhook,
+            )
+
+            repo = build_report_repository(self.agent_runtime)
+            if repo is None:
+                return None
+
+            async def _notify_all(event: dict[str, Any]) -> None:
+                await self._publish_agent_event(event)
+                await send_report_webhook(event)
+
+            return ReportService(repo, runtime=self.agent_runtime, webhook_notifier=_notify_all)
+
+        self.chat_scheduler_job = ChatSchedulerJob(
+            notify=self._publish_agent_event,
+            report_service_provider=_get_report_service,
+        )
         self.chat_retention_job = ChatRetentionJob(
             attachments_dir=self.chat_runtime.attachments_dir,
             datasets_dir=self.chat_runtime.datasets_dir,
@@ -171,6 +210,12 @@ class BackendBootstrap:
         from astra_trade.backend.modules.market import service as market_service
 
         return await market_service.cleanup_market_state(self.worker_runtime, deep=deep)
+
+    async def _archive_market_history(self, cutoff_ms: int) -> tuple[bool, int, str]:
+        """裁剪前将历史已收盘 K 线归档并校验至 Parquet 研究冷湖。"""
+        from astra_trade.backend.modules.market import service as market_service
+
+        return await market_service.archive_closed_klines(cutoff_ms)
 
     async def _prune_market_history(self, cutoff_ms: int) -> int:
         """裁剪截止时间之前的已收盘 K 线（供系统清理 job 调用）。"""

@@ -40,6 +40,9 @@ if TYPE_CHECKING:
         reset_trading_profile as reset_trading_profile,
     )
     from astra_trade.backend.modules.trading.service.profile_service import (
+        resolve_profile_session_factory as resolve_profile_session_factory,
+    )
+    from astra_trade.backend.modules.trading.service.profile_service import (
         update_trading_profile as update_trading_profile,
     )
     from astra_trade.backend.modules.trading.service.query_service import (
@@ -203,6 +206,9 @@ _EXPORT_MODULES: dict[str, str] = {
     "list_trading_profiles": "astra_trade.backend.modules.trading.service.profile_service",
     "matches_profile": "astra_trade.backend.modules.trading.service.profile_service",
     "reset_trading_profile": "astra_trade.backend.modules.trading.service.profile_service",
+    "resolve_profile_session_factory": (
+        "astra_trade.backend.modules.trading.service.profile_service"
+    ),
     "update_trading_profile": "astra_trade.backend.modules.trading.service.profile_service",
     "update_risk_config": "astra_trade.backend.modules.trading.service.query_service",
     "runtime_summary": "astra_trade.backend.modules.trading.service.runtime",
@@ -257,6 +263,7 @@ __all__ = [
     "migrate_strategy_from_runtime",
     "reload_runtime",
     "reset_trading_profile",
+    "resolve_profile_session_factory",
     "run_strategy_action",
     "runtime_state",
     "runtime_summary",

@@ -45,13 +45,15 @@ def test_sanitize_strips_safety_floors_and_fills_defaults() -> None:
     assert cleaned["trailing_stop_enabled"] is True
     assert cleaned["breakeven_fee_buffer"] == "0.0015"
 
-    # 信号参数缺失时按对应周期（intraday）自动填充默认
-    setup_clean = sanitize_setup_params({"scan_profile": "intraday", "min_score": 52})
+    # 信号参数缺失时按对应周期（intraday）自动填充默认，并以按 gate_code 组织的 gates 字典返回
+    setup_clean = sanitize_setup_params(
+        {"scan_profile": "intraday", "gates": {"G0_SCORE": {"params": {"min_score": 52}}}}
+    )
     assert setup_clean["scan_profile"] == "intraday"
     assert setup_clean["trigger_timeframe"] == "15m"
     assert setup_clean["signal_valid_bars"] == 4
-    assert setup_clean["min_score"] == 52
-    assert "G0_SCORE" in setup_clean["gate_overrides"]["enabled_gates"]
+    assert setup_clean["gates"]["G0_SCORE"]["params"]["min_score"] == 52
+    assert "G0_SCORE" in setup_clean["gates"]
 
 
 @pytest.mark.asyncio
@@ -72,14 +74,17 @@ async def test_profile_repo_seeds_edits_and_resets_builtin(tmp_path: Path) -> No
     # 直接修改内置方案，再次 ensure_defaults() 不得覆盖用户改动
     updated = await repo.update_profile(
         "builtin_intraday",
-        {"setup_params": {"min_score": 72}, "risk_params": {"trailing_stop_atr": "0.6"}},
+        {
+            "setup_params": {"gates": {"G0_SCORE": {"params": {"min_score": 72}}}},
+            "risk_params": {"trailing_stop_atr": "0.6"},
+        },
     )
-    assert updated["setup_params"]["min_score"] == 72
+    assert updated["setup_params"]["gates"]["G0_SCORE"]["params"]["min_score"] == 72
     assert updated["risk_params"]["trailing_stop_atr"] == "0.6"
     await repo.ensure_defaults()
     reloaded = await repo.get_profile("builtin_intraday")
     assert reloaded is not None
-    assert reloaded["setup_params"]["min_score"] == 72
+    assert reloaded["setup_params"]["gates"]["G0_SCORE"]["params"]["min_score"] == 72
     assert reloaded["risk_params"]["trailing_stop_atr"] == "0.6"
 
     # 内置方案不可删除
@@ -88,11 +93,19 @@ async def test_profile_repo_seeds_edits_and_resets_builtin(tmp_path: Path) -> No
 
     # 恢复默认后回到出厂配置
     reset = await repo.reset_builtin_profile("builtin_intraday")
-    assert reset["setup_params"]["min_score"] == 55
+    assert reset["setup_params"]["gates"]["G0_SCORE"]["params"]["min_score"] == 55
     assert reset["risk_params"]["trailing_stop_atr"] == "1.0"
 
     # 自定义方案创建与删除
-    custom = await repo.create_profile({"name": "我的激进日内", "setup_params": {"scan_profile": "intraday", "min_rr": 1.3}})
+    custom = await repo.create_profile(
+        {
+            "name": "我的激进日内",
+            "setup_params": {
+                "scan_profile": "intraday",
+                "gates": {"G3_NET_RR": {"params": {"min_rr": "1.3"}}},
+            },
+        }
+    )
     assert custom["is_builtin"] is False
     assert custom["setup_params"]["trigger_timeframe"] == "15m"
     assert await repo.delete_profile(custom["profile_id"]) is True
@@ -104,7 +117,13 @@ def test_matches_profile_detects_modifications() -> None:
     """能正确判断账户当前配置是否与方案匹配（用于 UI 展示已微调状态）。"""
     swing = DEFAULT_TRADING_PROFILES[1]
     assert matches_profile(swing, swing["setup_params"], swing["risk_params"]) is True
-    modified_setup = {**swing["setup_params"], "min_score": 99}
+    modified_setup = {
+        **swing["setup_params"],
+        "gates": {
+            **swing["setup_params"]["gates"],
+            "G0_SCORE": {"enabled": True, "params": {"min_score": 99}},
+        },
+    }
     assert matches_profile(swing, modified_setup, swing["risk_params"]) is False
 
 
@@ -197,25 +216,24 @@ async def test_chat_trading_profile_tools_respect_permissions(tmp_path: Path) ->
 
     # read_only: 只可见 list_trading_profiles，不可见 apply_trading_profile
     ro_ts = rt._build_tool_service("s_ro", permission_mode="read_only", account_id=1, exchange_id=1)
-    ro_names = {d["name"] for d in ro_ts.descriptors(consumer="chat")}
+    ro_names = {d["name"] for d in ro_ts.descriptors(scope="chat")}
     assert "list_trading_profiles" in ro_names
     assert "apply_trading_profile" not in ro_names
 
-    listed = await ro_ts.call("list_trading_profiles", {}, consumer="chat")
+    listed = await ro_ts.call("list_trading_profiles", {}, scope="chat")
     assert len(listed["items"]) == 3
 
     # ask: apply_trading_profile 仅生成 L3 确认卡片而不直接写入
     ask_ts = rt._build_tool_service("s_ask", permission_mode="ask", account_id=1, exchange_id=1)
-    ask_names = {d["name"] for d in ask_ts.descriptors(consumer="chat")}
+    ask_names = {d["name"] for d in ask_ts.descriptors(scope="chat")}
     assert "apply_trading_profile" in ask_names
     res = await ask_ts.call(
         "apply_trading_profile",
         {"profile_id": "builtin_intraday", "reason": "切到日内"},
-        consumer="chat",
+        scope="chat",
     )
     assert res["status"] == "pending_confirm"
     assert res["action_card"]["risk_level"] == "L3"
     assert res["action_card"]["preview"]["profile_id"] == "builtin_intraday"
     assert "enable_trading" in res["action_card"]["preview"]["kept_safety_fields"]
     await engine.dispose()
-

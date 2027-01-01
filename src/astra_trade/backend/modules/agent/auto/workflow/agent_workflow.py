@@ -20,7 +20,6 @@ from astra_trade.backend.modules.agent.auto.common import (
 from astra_trade.backend.modules.agent.auto.workflow.error import WorkflowError
 from astra_trade.backend.modules.agent.auto.workflow.helpers import (
     _RETRY_MAX_TOKENS_CAP,
-    FINAL_DECISION_HINT,
     _bumped_max_tokens,
     _fill_strategy_id,
     _fill_strategy_symbol,
@@ -35,13 +34,12 @@ from astra_trade.backend.modules.agent.tools.service import ToolService
 from astra_trade.backend.modules.llm.adapters import LlmClient
 from astra_trade.backend.modules.llm.models.dto import ModelResponse
 from astra_trade.backend.modules.llm.service import (
-    TASK_MARKET_ANALYSIS,
-    TASK_STRATEGY_DECISION,
-    TASK_TOOL_CALL,
     LlmError,
     LlmInvalidResponse,
     LlmRouter,
 )
+
+_DEFAULT_TASK = "default"
 
 logger = structlog.get_logger(__name__)
 
@@ -94,13 +92,11 @@ class AgentWorkflow:
             WorkflowError: 模型调用失败或最终输出不合法。
         """
         read_only_specs = json.dumps(
-            self._tools.specs(write=False, consumer="auto"), ensure_ascii=False, default=str
+            self._tools.specs(max_risk_level="L1", scope="chat"),
+            ensure_ascii=False,
+            default=str,
         )
-        reason = (
-            "reverse_probe"
-            if context.reverse_probe
-            else str(context.trigger.get("reason") or "scheduled")
-        )
+        reason = str(context.trigger.get("reason") or "scheduled")
         present_sections = [k for k, v in context.sections.items() if v is not None]
         composed = self._composer.compose(
             "agent.decision",
@@ -125,8 +121,8 @@ class AgentWorkflow:
         latency_ms = 0
         task_models: dict[str, str] = {}
 
-        for step in range(self._max_tool_calls + 1):
-            task = TASK_MARKET_ANALYSIS if step == 0 else TASK_TOOL_CALL
+        for _step in range(self._max_tool_calls + 1):
+            task = _DEFAULT_TASK
             response = await self._complete(task, messages)
             prompt_tokens += response.prompt_tokens
             completion_tokens += response.completion_tokens
@@ -164,11 +160,13 @@ class AgentWorkflow:
                     arguments = tool_payload.get("arguments")
                     args = arguments if isinstance(arguments, dict) else {}
                     try:
-                        if self._tools.get(tool_name).write:
+                        if self._tools.get(tool_name).risk_level == "L2":
                             raise ToolError(
                                 f"工具 {tool_name} 是写操作，必须通过最终决策执行，不能在工具循环中调用"
                             )
-                        result = await self._tools.call(tool_name, args, consumer="auto")
+                        result = await self._tools.call(
+                            tool_name, args, scope="chat", max_risk_level="L1"
+                        )
                         calls.append(ToolInvocation(tool_name, args, result))
                     except ToolError as exc:
                         calls.append(ToolInvocation(tool_name, args, error=str(exc)))
@@ -184,73 +182,10 @@ class AgentWorkflow:
                 )
                 continue
 
-            # 非工具输出即候选决策：最终决策必须由策略决策模型产出。
+            # 非工具输出即候选决策（0.2.3 已移除独立的策略决策模型拆分，统一使用默认路由）。
             payload = payloads[0]
             decision_task = task
             decision_messages: Sequence[Mapping[str, str]] = messages
-            if self._router.client_for(TASK_STRATEGY_DECISION) is not self._router.client_for(task):
-                decision_task = TASK_STRATEGY_DECISION
-                decision_messages = [*messages, {"role": "user", "content": FINAL_DECISION_HINT}]
-                for _ in range(2):
-                    response = await self._complete(TASK_STRATEGY_DECISION, decision_messages)
-                    prompt_tokens += response.prompt_tokens
-                    completion_tokens += response.completion_tokens
-                    latency_ms += response.latency_ms
-                    task_models[TASK_STRATEGY_DECISION] = response.model
-                    payloads = parse_json_objects(response.content)
-                    if not payloads:
-                        response, payloads = await self._repair_json_response(
-                            TASK_STRATEGY_DECISION, decision_messages, response
-                        )
-                        prompt_tokens += response.prompt_tokens
-                        completion_tokens += response.completion_tokens
-                        latency_ms += response.latency_ms
-                        task_models[TASK_STRATEGY_DECISION] = response.model
-                    decision_tools = [p for p in payloads if isinstance(p.get("tool"), str)]
-                    if decision_tools and len(calls) < self._max_tool_calls:
-                        # 决策模型补充请求工具且仍在额度内：代为执行后再强制收敛到最终决策。
-                        decision_messages = [
-                            *decision_messages,
-                            {"role": "assistant", "content": response.content},
-                        ]
-                        extra_results: list[dict[str, Any]] = []
-                        for tp in decision_tools:
-                            if len(calls) >= self._max_tool_calls:
-                                break
-                            tname = str(tp["tool"])
-                            targs = tp.get("arguments")
-                            args = targs if isinstance(targs, dict) else {}
-                            try:
-                                if self._tools.get(tname).write:
-                                    raise ToolError(
-                                        f"工具 {tname} 是写操作，必须通过最终决策执行，不能在工具循环中调用"
-                                    )
-                                res = await self._tools.call(tname, args, consumer="auto")
-                                calls.append(ToolInvocation(tname, args, res))
-                            except ToolError as exc:
-                                calls.append(ToolInvocation(tname, args, error=str(exc)))
-                                res = {"error": str(exc)}
-                            extra_results.append(res)
-                        merged_extra = (
-                            extra_results[0] if len(extra_results) == 1 else extra_results
-                        )
-                        decision_messages = [
-                            *decision_messages,
-                            {
-                                "role": "user",
-                                "content": "工具结果："
-                                + json.dumps(merged_extra, ensure_ascii=False, default=str)
-                                + "\n请基于以上全部信息直接输出最终 JSON 决策，禁止再调用任何工具。",
-                            },
-                        ]
-                        continue
-                    break
-                if any(isinstance(p.get("tool"), str) for p in payloads):
-                    raise WorkflowError("策略决策模型仍请求工具调用，未输出决策")
-                if not payloads:
-                    raise WorkflowError("模型输出不包含 JSON 对象")
-                payload = payloads[0]
-
             payload = _fill_strategy_id(payload, context.strategies)
             payload = _fill_strategy_symbol(payload, context.strategies)
             try:

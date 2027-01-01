@@ -47,15 +47,12 @@ async def list_ai_models(provider_id: str | None = None) -> list[dict[str, Any]]
     """列出模型；可按供应商过滤。"""
     models = await _model_service._ai_model_repository().list(provider_id=provider_id)
     providers = {
-        item.provider_id: item
-        for item in await _provider_service._ai_provider_repository().list()
+        item.provider_id: item for item in await _provider_service._ai_provider_repository().list()
     }
     payload: list[dict[str, Any]] = []
     for item in models:
         provider = providers.get(item.provider_id)
-        entry = _model_service._model_payload(
-            item, provider_name=provider.name if provider else ""
-        )
+        entry = _model_service._model_payload(item, provider_name=provider.name if provider else "")
         entry["provider_enabled"] = bool(provider.enabled) if provider else False
         payload.append(entry)
     return payload

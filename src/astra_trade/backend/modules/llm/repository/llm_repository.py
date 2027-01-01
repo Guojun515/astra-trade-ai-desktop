@@ -229,6 +229,12 @@ class AIModelRepository(BaseRepository[AIModel]):
             row.supports_stream = bool(supports_stream)
             row.context_window = max(1024, int(context_window))
             row.extra_json = json.dumps(extra or {}, ensure_ascii=False, default=str)
+            if is_default:
+                provider_enabled = await session.scalar(
+                    select(AIProvider.enabled).where(AIProvider.provider_id == provider_id)
+                )
+                if not provider_enabled:
+                    raise ValueError(f"模型所属供应商未启用，不能设为默认: {model_name}")
             row.enabled = enabled
             row.is_default = is_default
             row.updated_at_ms = now_ms
@@ -245,6 +251,11 @@ class AIModelRepository(BaseRepository[AIModel]):
             row = await session.scalar(select(AIModel).where(AIModel.model_id == model_id))
             if row is None:
                 raise KeyError(f"模型不存在: {model_id}")
+            provider_enabled = await session.scalar(
+                select(AIProvider.enabled).where(AIProvider.provider_id == row.provider_id)
+            )
+            if not provider_enabled:
+                raise ValueError(f"模型所属供应商未启用，不能设为默认: {row.model_name}")
             await session.execute(update(AIModel).values(is_default=False))
             row.is_default = True
             row.enabled = True

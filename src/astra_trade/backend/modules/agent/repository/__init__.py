@@ -18,8 +18,14 @@ if TYPE_CHECKING:
     from astra_trade.backend.modules.agent.repository.ext_repository import (
         ToolSourceRepository as ToolSourceRepository,
     )
+    from astra_trade.backend.modules.agent.repository.gate_repository import (
+        GateRepository as GateRepository,
+    )
     from astra_trade.backend.modules.agent.repository.prompt_repository import (
         PromptRepository as PromptRepository,
+    )
+    from astra_trade.backend.modules.agent.repository.report_repository import (
+        ReportRepository as ReportRepository,
     )
     from astra_trade.backend.modules.agent.repository.signal_repository import (
         SignalRepository as SignalRepository,
@@ -28,7 +34,9 @@ if TYPE_CHECKING:
 _EXPORT_MODULES: dict[str, str] = {
     "AgentRepository": "astra_trade.backend.modules.agent.repository.agent_repository",
     "ChatRepository": "astra_trade.backend.modules.agent.repository.chat_repository",
+    "GateRepository": "astra_trade.backend.modules.agent.repository.gate_repository",
     "PromptRepository": "astra_trade.backend.modules.agent.repository.prompt_repository",
+    "ReportRepository": "astra_trade.backend.modules.agent.repository.report_repository",
     "SignalRepository": "astra_trade.backend.modules.agent.repository.signal_repository",
     "SkillPackageRepository": "astra_trade.backend.modules.agent.repository.ext_repository",
     "ToolSourceRepository": "astra_trade.backend.modules.agent.repository.ext_repository",
@@ -46,7 +54,9 @@ def __getattr__(name: str) -> Any:
 __all__ = [
     "AgentRepository",
     "ChatRepository",
+    "GateRepository",
     "PromptRepository",
+    "ReportRepository",
     "SignalRepository",
     "SkillPackageRepository",
     "ToolSourceRepository",

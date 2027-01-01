@@ -1,4 +1,4 @@
-"""Agent 工具定义、描述指纹与异常。"""
+"""Agent 工具定义、风险注解、描述指纹、统一结果信封与异常。"""
 
 from __future__ import annotations
 
@@ -6,9 +6,19 @@ import hashlib
 import json
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
+
+from pydantic import BaseModel
 
 ToolHandler = Callable[[Mapping[str, Any]], Awaitable[dict[str, Any]]]
+ToolRiskLevel = Literal["L0", "L1", "L2"]
+
+_RISK_RANK: dict[str, int] = {"L0": 0, "L1": 1, "L2": 2}
+
+
+def risk_level_allowed(level: str, *, max_level: str) -> bool:
+    """判断工具风险等级是否在指定上限内。"""
+    return _RISK_RANK.get(level.upper(), 99) <= _RISK_RANK.get(max_level.upper(), 0)
 
 
 def _description_hash(name: str, description: str, schema: Mapping[str, Any] | None) -> str:
@@ -27,31 +37,52 @@ class ToolError(RuntimeError):
 
 
 @dataclass(frozen=True, slots=True)
-class ToolDefinition:
-    """单个 Agent 工具的元数据与处理器。
+class ToolResult:
+    """统一工具调用结果信封（供审计、前端展示与模型自我修正）。"""
 
-    Attributes:
-        name: 工具唯一名称。
-        description: 给模型与前端展示的职责描述。
-        handler: 异步调用处理器。
-        write: 是否为写操作（修改状态或发起交易）。
-        requires_strategy: 调用时是否强制校验 ``strategy_id``。
-        schema: JSON Schema 参数定义。
-    """
+    ok: bool
+    data: dict[str, Any] | None = None
+    error_code: str = ""
+    error_message: str = ""
+    truncated: bool = False
+    elapsed_ms: int = 0
+
+    def to_dict(self) -> dict[str, Any]:
+        """转为可序列化字典。"""
+        return {
+            "ok": self.ok,
+            "data": self.data,
+            "error_code": self.error_code,
+            "error_message": self.error_message,
+            "truncated": self.truncated,
+            "elapsed_ms": self.elapsed_ms,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class ToolDefinition:
+    """单个 Agent 工具的元数据、风险注解与处理器。"""
 
     name: str
     description: str
     handler: ToolHandler
-    write: bool = False
     requires_strategy: bool = False
     schema: Mapping[str, Any] | None = None
+    args_model: type[BaseModel] | None = None
+    risk_level: ToolRiskLevel = "L0"
+    idempotent: bool = True
+    destructive: bool = False
+    timeout_seconds: float = 30.0
+    max_output_chars: int = 16_000
     trust: str = "builtin"
-    enabled_for: tuple[str, ...] = ("auto", "chat")
+    enabled_for: tuple[str, ...] = ("chat", "report")
     policy: str = "allow"
     description_hash: str = field(default="")
 
     def __post_init__(self) -> None:
-        """补全描述指纹，确保与工具描述内容一致。"""
+        """自动从 ``args_model`` 推导 schema 与描述指纹。"""
+        if self.schema is None and self.args_model is not None:
+            object.__setattr__(self, "schema", self.args_model.model_json_schema())
         if not self.description_hash:
             object.__setattr__(
                 self,
@@ -70,11 +101,15 @@ class ToolDefinition:
         }
 
     def descriptor(self) -> dict[str, Any]:
-        """转换为包含权限标记的完整工具描述（供 ``GET /api/tools`` 返回）。"""
+        """转换为包含风险注解与权限标记的完整工具描述。"""
         return {
             **self.spec(),
-            "write": self.write,
             "requires_strategy": self.requires_strategy,
+            "risk_level": self.risk_level,
+            "idempotent": self.idempotent,
+            "destructive": self.destructive,
+            "timeout_seconds": self.timeout_seconds,
+            "max_output_chars": self.max_output_chars,
             "trust": self.trust,
             "enabled_for": list(self.enabled_for),
             "policy": self.policy,
@@ -82,4 +117,11 @@ class ToolDefinition:
         }
 
 
-__all__ = ["ToolDefinition", "ToolError", "ToolHandler"]
+__all__ = [
+    "ToolDefinition",
+    "ToolError",
+    "ToolHandler",
+    "ToolResult",
+    "ToolRiskLevel",
+    "risk_level_allowed",
+]

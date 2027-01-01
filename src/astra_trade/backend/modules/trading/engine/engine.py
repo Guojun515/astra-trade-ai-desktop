@@ -25,6 +25,7 @@ from astra_trade.common.domain.errors import TradingPausedError
 from astra_trade.common.domain.trading import (
     AccountSnapshot,
     ExchangeOrder,
+    FillSnapshot,
     OrderRequest,
     OrderSide,
     OrderSnapshot,
@@ -71,6 +72,11 @@ class TradingEngine:
         """暂停原因。"""
         return self._pause_reason
 
+    @property
+    def adapter(self) -> object:
+        """底层交易适配器（供原生条件止损单等能力调用）。"""
+        return self._orders._adapter
+
     async def positions(self) -> list[PositionSnapshot]:
         """读取本地持仓快照，供风控和策略使用。"""
         return await self._positions.snapshot()
@@ -108,6 +114,37 @@ class TradingEngine:
             record_event: 是否记录持仓更新事件。
         """
         return await self._positions.refresh(record_event=record_event)
+
+    async def apply_account_snapshot(
+        self,
+        account: AccountSnapshot,
+        *,
+        persist: bool = False,
+        record_event: bool = False,
+    ) -> AccountSnapshot:
+        """应用私有 WebSocket 推送的账户余额快照。"""
+        return await self._accounts.apply(account, persist=persist, record_event=record_event)
+
+    async def apply_positions(self, positions: list[PositionSnapshot]) -> list[PositionSnapshot]:
+        """应用私有 WebSocket 推送的持仓快照。"""
+        return await self._positions.apply(positions)
+
+    async def apply_fill(self, local_order_id: str, fill: FillSnapshot) -> bool:
+        """应用私有 WebSocket 推送的单笔成交回报（按 ``exchange_trade_id`` 幂等）。"""
+        inserted = await self._orders.apply_fill(local_order_id, fill)
+        if inserted:
+            order = await self._repository.get_order(local_order_id)
+            if (
+                order is not None
+                and order.status is OrderStatus.FILLED
+                and order.strategy_id
+                and self.on_order_updated
+            ):
+                try:
+                    await self.on_order_updated(order)
+                except Exception as exc:
+                    logger.exception("trading.order_observer_failed", error=str(exc))
+        return inserted
 
     async def set_leverage(
         self,

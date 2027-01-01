@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import sqlite3
+import sys
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -106,15 +107,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     settings = get_settings()
 
     if args.status:
-        print(database_status())
+        sys.stdout.write(f"{database_status()}\n")
         return 0
     if args.restore is not None:
         restore_database(args.restore, settings.database_path, overwrite=args.force)
-        print(f"已恢复: {settings.database_path}")
+        sys.stdout.write(f"已恢复: {settings.database_path}\n")
         return 0
     destination = args.output or (settings.data_dir / "backups" / f"astra_trade_{utc_now_ms()}.db")
     backup_database(settings.database_path, destination)
-    print(f"已备份: {destination}")
+    sys.stdout.write(f"已备份: {destination}\n")
     return 0
 
 

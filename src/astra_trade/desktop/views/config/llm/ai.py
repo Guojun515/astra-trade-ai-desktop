@@ -976,9 +976,14 @@ class AiPage(BasePage):
         if keep_selection:
             return
         self._task_bindings = bindings
+        usable_models = [
+            model
+            for model in self._models
+            if model.get("enabled", True) and model.get("provider_enabled", True)
+        ]
         signature: tuple[Any, ...] = (
             tuple(sorted(bindings.items())),
-            tuple(str(model.get("model_id")) for model in self._models),
+            tuple(str(model.get("model_id")) for model in usable_models),
         )
         if signature == self._task_signature:
             return
@@ -987,7 +992,7 @@ class AiPage(BasePage):
             combo.blockSignals(True)
             combo.clear()
             combo.addItem("跟随默认模型", "")
-            for model in self._models:
+            for model in usable_models:
                 label = str(model.get("label") or model.get("model_name") or "")
                 provider_name = str(model.get("provider_name") or "")
                 text = f"{label} · {provider_name}" if provider_name else label

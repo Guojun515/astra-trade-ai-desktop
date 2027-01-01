@@ -154,7 +154,11 @@ def _occupied_maps(
             if isinstance(strat, Mapping)
             else getattr(strat, "direct", None) is not None
         )
-        if is_direct and status in {"running", "paused"} and pos_by_symbol.get(sym, Decimal("0")) > 0:
+        if (
+            is_direct
+            and status in {"running", "paused"}
+            and pos_by_symbol.get(sym, Decimal("0")) > 0
+        ):
             # DIRECT 已成交持仓时，实际名义敞口以持仓为准，避免张数向下取整后的计划余额虚高总敞口。
             continue
         strat_by_symbol[sym] = strat_by_symbol.get(sym, Decimal("0")) + _strategy_notional(strat)

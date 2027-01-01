@@ -72,7 +72,7 @@ async def test_permission_modes_read_only_ask_auto_and_l4_blocks(
     tmp_path: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """验证 read_only 隐藏写工具、ask 提案需确认后生效、auto 直改且 L4 恒被拒绝。"""
-    import astra_trade.backend.modules.agent.chat.service.chat_service as chat_svc_mod
+    import astra_trade.backend.modules.agent.chat.service.chat_actions as chat_actions_mod
     from astra_trade.common.config import get_settings
 
     audit_calls: list[dict[str, Any]] = []
@@ -97,7 +97,7 @@ async def test_permission_modes_read_only_ask_auto_and_l4_blocks(
         )
         return {"ok": True}
 
-    monkeypatch.setattr(chat_svc_mod, "record_config_change", _fake_record_config_change)
+    monkeypatch.setattr(chat_actions_mod, "record_config_change", _fake_record_config_change)
 
     trading = _FakeTradingService()
     settings = get_settings().model_copy(update={"data_dir": tmp_path})
@@ -107,14 +107,14 @@ async def test_permission_modes_read_only_ask_auto_and_l4_blocks(
     ro_ts = rt._build_tool_service(
         "cs_ro", permission_mode="read_only", account_id=1, exchange_id=1, trade_env="demo"
     )
-    ro_names = {s["name"] for s in ro_ts.specs(consumer="chat")}
+    ro_names = {s["name"] for s in ro_ts.specs(scope="chat")}
     assert "update_setting" not in ro_names
 
     # 2. ask：暴露 update_setting，调用仅返回 action_card 而不改配置；confirm 后真实生效
     ask_ts = rt._build_tool_service(
         "cs_ask", permission_mode="ask", account_id=1, exchange_id=1, trade_env="demo"
     )
-    ask_names = {s["name"] for s in ask_ts.specs(consumer="chat")}
+    ask_names = {s["name"] for s in ask_ts.specs(scope="chat")}
     assert "update_setting" in ask_names
 
     res = await ask_ts.call(
@@ -124,7 +124,7 @@ async def test_permission_modes_read_only_ask_auto_and_l4_blocks(
             "new_value": 1.5,
             "reason": "提高保本触发距离",
         },
-        consumer="chat",
+        scope="chat",
     )
     assert res["status"] == "pending_confirm"
     card = res["action_card"]
@@ -143,7 +143,7 @@ async def test_permission_modes_read_only_ask_auto_and_l4_blocks(
             await ask_ts.call(
                 "update_setting",
                 {"config_key": blocked, "new_value": False, "reason": "test"},
-                consumer="chat",
+                scope="chat",
             )
 
     # 人工确认执行后真正落库并写入审计留痕
@@ -172,7 +172,7 @@ async def test_permission_modes_read_only_ask_auto_and_l4_blocks(
             "new_value": 1.8,
             "reason": "自动调整测试",
         },
-        consumer="chat",
+        scope="chat",
     )
     assert auto_res["status"] == "applied"
     assert trading._risk["breakeven_trigger_atr"] == 1.8
@@ -182,7 +182,7 @@ async def test_permission_modes_read_only_ask_auto_and_l4_blocks(
         await auto_ts.call(
             "update_setting",
             {"config_key": "risk.stop_loss_enabled", "new_value": False, "reason": "bad"},
-            consumer="chat",
+            scope="chat",
         )
 
 
@@ -209,7 +209,7 @@ async def test_graph_ask_mode_exposes_write_tools_and_emits_action_card() -> Non
             },
         }
 
-    reg.register(ToolDefinition("update_setting", "修改配置", _update_setting, write=True))
+    reg.register(ToolDefinition("update_setting", "修改配置", _update_setting, risk_level="L2"))
     tool_service = ToolService(reg)
     client = _FakeChatClient(
         [
@@ -245,7 +245,8 @@ async def test_setup_config_exposed_in_ask_and_auto_modes(
     tmp_path: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """机会引擎 setup.* 参数在 ask/auto 下可读可改，降低门槛按 L3 分类。"""
-    import astra_trade.backend.modules.agent.chat.service.chat_service as chat_svc_mod
+    import astra_trade.backend.modules.agent.chat.service.chat_actions as chat_actions_mod
+    import astra_trade.backend.modules.agent.chat.service.chat_tools_builder as chat_tools_mod
     from astra_trade.common.config import get_settings
 
     setup_state: dict[str, Any] = {
@@ -286,8 +287,9 @@ async def test_setup_config_exposed_in_ask_and_auto_modes(
     async def _fake_audit(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
         return {"ok": True}
 
-    monkeypatch.setattr(chat_svc_mod, "SignalRepository", _FakeSignalRepo)
-    monkeypatch.setattr(chat_svc_mod, "record_config_change", _fake_audit)
+    monkeypatch.setattr(chat_actions_mod, "SignalRepository", _FakeSignalRepo)
+    monkeypatch.setattr(chat_tools_mod, "SignalRepository", _FakeSignalRepo)
+    monkeypatch.setattr(chat_actions_mod, "record_config_change", _fake_audit)
 
     settings = get_settings().model_copy(update={"data_dir": tmp_path})
     rt = ChatRuntime(settings=settings, session_factory=object())
@@ -299,7 +301,7 @@ async def test_setup_config_exposed_in_ask_and_auto_modes(
     res = await ask_ts.call(
         "update_setting",
         {"config_key": "setup.min_score", "new_value": 60, "reason": "放宽评分测试"},
-        consumer="chat",
+        scope="chat",
     )
     assert res["status"] == "pending_confirm"
     card = res["action_card"]
@@ -322,7 +324,7 @@ async def test_setup_config_exposed_in_ask_and_auto_modes(
     auto_res = await auto_ts.call(
         "update_setting",
         {"config_key": "setup.min_net_rr", "new_value": "1.8", "reason": "提高净 RR 门槛"},
-        consumer="chat",
+        scope="chat",
     )
     assert auto_res["status"] == "applied"
     assert auto_res["old_value"] == 1.5
@@ -336,7 +338,7 @@ async def test_setup_config_exposed_in_ask_and_auto_modes(
             "new_value": ["G0_SCORE", "G3_NET_RR", "G6_HEADROOM"],
             "reason": "启用 G6 闸门",
         },
-        consumer="chat",
+        scope="chat",
     )
     assert gates_res["status"] == "applied"
     assert setup_state["gate_overrides"]["enabled_gates"] == [

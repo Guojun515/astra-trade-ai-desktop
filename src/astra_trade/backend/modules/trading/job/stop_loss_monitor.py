@@ -11,7 +11,7 @@ import structlog
 
 from astra_trade.backend.infra.ports import SignalStatusUpdater
 from astra_trade.backend.modules.trading.adapters import PriceProvider
-from astra_trade.backend.modules.trading.common.attribution import (
+from astra_trade.backend.modules.trading.common import (
     ExcursionTracker,
     build_excursion_fields,
     classify_exit_cause,
@@ -61,6 +61,9 @@ class StopLossMonitor:
         ) = None,
         signal_status: SignalStatusUpdater | None = None,
         excursion_tracker: ExcursionTracker | None = None,
+        ws_price_provider: Callable[[str], tuple[Decimal, int] | None] | None = None,
+        ws_max_stale_ms: int = 5_000,
+        adapter: Any | None = None,
     ) -> None:
         self._engine = engine
         self._risk = risk
@@ -75,6 +78,142 @@ class StopLossMonitor:
         self._retry_state: dict[str, tuple[int, int]] = {}
         self._excursion_tracker = excursion_tracker or ExcursionTracker()
         self._excursions = self._excursion_tracker.records
+        self._ws_price_provider = ws_price_provider
+        self._ws_max_stale_ms = ws_max_stale_ms
+        self._adapter = adapter if adapter is not None else getattr(engine, "adapter", None)
+        # 记录已挂出的交易所原生保护单及对应止损价（严格遵守只紧不松）。
+        self._native_stops: dict[str, tuple[str, Decimal]] = {}
+        # 原生保护单失败退避：避免交易所拒绝独立触发单时高频重试打满限频。
+        self._native_stop_retry_after: dict[str, int] = {}
+
+    def set_ws_price_provider(
+        self,
+        provider: Callable[[str], tuple[Decimal, int] | None] | None,
+        *,
+        max_stale_ms: int = 5_000,
+    ) -> None:
+        """注入内存 WS 最新价读取回调（超期自动回退 REST）。"""
+        self._ws_price_provider = provider
+        self._ws_max_stale_ms = max(1_000, int(max_stale_ms))
+
+    async def _latest_price(self, symbol: str) -> Decimal:
+        """优先读取未超期的内存 WS 最新价；缺失或超期时回退 REST。"""
+        provider = self._ws_price_provider
+        if provider is not None:
+            sample = provider(symbol)
+            if sample is not None:
+                ws_price, ts_ms = sample
+                if ws_price > 0 and utc_now_ms() - ts_ms <= self._ws_max_stale_ms:
+                    return ws_price
+        return await self._prices.price(symbol)
+
+    @staticmethod
+    def is_tighter_stop(position_side: str, current_stop: Decimal, new_stop: Decimal) -> bool:
+        """判定新止损价是否严格比旧止损价更紧（只紧不松）。"""
+        if position_side == "long":
+            return new_stop > current_stop
+        return new_stop < current_stop
+
+    async def cancel_native_stop(
+        self,
+        protection_id: str,
+        symbol: str,
+        *,
+        adapter: Any | None = None,
+    ) -> bool:
+        """撤销已记录的交易所原生保护单（用于收紧替换、分批止盈重挂与全平清理）。"""
+        existing = self._native_stops.pop(protection_id, None)
+        if existing is None:
+            return False
+        existing_oid, _ = existing
+        effective_adapter = adapter if adapter is not None else self._adapter
+        canceler = (
+            getattr(effective_adapter, "cancel_order", None)
+            if effective_adapter is not None
+            else None
+        )
+        if canceler is None or not existing_oid:
+            return False
+        try:
+            await canceler(symbol=symbol, order_id=existing_oid)
+            logger.info(
+                "risk.native_stop_canceled",
+                protection_id=protection_id,
+                symbol=symbol,
+                order_id=existing_oid,
+            )
+            return True
+        except Exception as exc:
+            logger.warning(
+                "risk.native_stop_cancel_failed",
+                protection_id=protection_id,
+                symbol=symbol,
+                order_id=existing_oid,
+                error=str(exc),
+            )
+            return False
+
+    async def ensure_native_stop(
+        self,
+        protection: StopProtection,
+        volume: Decimal,
+        *,
+        adapter: Any | None = None,
+        margin_mode: str | None = None,
+        force_replace: bool = False,
+        respect_backoff: bool = False,
+    ) -> str | None:
+        """在交易所侧挂出或收紧 ``reduce_only`` 原生保护单（先撤旧单再挂新单，防止重复叠单）。"""
+        effective_adapter = adapter if adapter is not None else self._adapter
+        placer = (
+            getattr(effective_adapter, "place_stop_order", None)
+            if effective_adapter is not None
+            else None
+        )
+        if placer is None or volume <= 0:
+            return None
+        now_ms = utc_now_ms()
+        if respect_backoff:
+            retry_after = self._native_stop_retry_after.get(protection.protection_id, 0)
+            if now_ms < retry_after:
+                return None
+        existing = self._native_stops.get(protection.protection_id)
+        if existing is not None:
+            existing_oid, existing_price = existing
+            if not force_replace and not self.is_tighter_stop(
+                protection.position_side, existing_price, protection.stop_loss_price
+            ):
+                return existing_oid
+            await self.cancel_native_stop(
+                protection.protection_id,
+                protection.symbol,
+                adapter=effective_adapter,
+            )
+        kwargs: dict[str, Any] = {
+            "symbol": protection.symbol,
+            "position_side": PositionSide(protection.position_side),
+            "volume": volume,
+            "stop_price": protection.stop_loss_price,
+            "client_order_id": f"sl_{protection.protection_id[:12]}_{now_ms % 100000}",
+        }
+        if margin_mode is not None:
+            kwargs["margin_mode"] = margin_mode
+        try:
+            order = await placer(**kwargs)
+            oid = str(getattr(order, "exchange_order_id", "") or "")
+            if oid:
+                self._native_stops[protection.protection_id] = (oid, protection.stop_loss_price)
+                self._native_stop_retry_after.pop(protection.protection_id, None)
+                return oid
+        except Exception as exc:
+            self._native_stop_retry_after[protection.protection_id] = now_ms + 60_000
+            logger.warning(
+                "risk.native_stop_place_failed",
+                protection_id=protection.protection_id,
+                symbol=protection.symbol,
+                error=str(exc),
+            )
+        return None
 
     def _sync_restored_state(self, items: list[StopProtection]) -> None:
         for item in items:
@@ -352,9 +491,8 @@ class StopLossMonitor:
         for protection in list(self._protections.values()):
             retry_info = self._retry_state.get(protection.protection_id)
             retry_due = retry_info is not None and now_ms >= retry_info[1]
-            is_retryable_unknown = (
-                protection.status is ProtectionStatus.UNKNOWN
-                and ("平仓" in protection.note or retry_info is not None)
+            is_retryable_unknown = protection.status is ProtectionStatus.UNKNOWN and (
+                "平仓" in protection.note or retry_info is not None
             )
             if (
                 protection.status not in {ProtectionStatus.ACTIVE, ProtectionStatus.PENDING}
@@ -363,7 +501,7 @@ class StopLossMonitor:
                 continue
             if retry_info is not None and not retry_due:
                 continue
-            price = await self._prices.price(protection.symbol)
+            price = await self._latest_price(protection.symbol)
             await self._update_excursion(protection, price)
             if protection.should_trigger(price):
                 await self._trigger(protection, price, "stop_loss")
@@ -379,6 +517,12 @@ class StopLossMonitor:
                     )
                     triggered.append(protection.protection_id)
             else:
+                if protection.protection_id not in self._native_stops:
+                    await self._sync_native_stop_for_position(
+                        protection,
+                        force_replace=False,
+                        respect_backoff=True,
+                    )
                 await self._maybe_tighten_trailing(protection, price)
         return triggered
 
@@ -430,8 +574,10 @@ class StopLossMonitor:
         if candidate is None:
             return
         await self._risk.tighten_stop(protection.protection_id, candidate)
-        self._protections[protection.protection_id] = replace(protection, stop_loss_price=candidate)
+        tightened = replace(protection, stop_loss_price=candidate)
+        self._protections[protection.protection_id] = tightened
         self._trailing_tightened.add(protection.protection_id)
+        await self._sync_native_stop_for_position(tightened, force_replace=False)
         logger.info(
             "risk.trailing_stop_tightened",
             protection_id=protection.protection_id,
@@ -440,6 +586,52 @@ class StopLossMonitor:
             price=str(price),
             old_stop=str(protection.stop_loss_price),
             new_stop=str(candidate),
+        )
+
+    async def _sync_native_stop_for_position(
+        self,
+        protection: StopProtection,
+        *,
+        force_replace: bool = False,
+        volume_override: Decimal | None = None,
+        margin_mode: str | None = None,
+        respect_backoff: bool = False,
+    ) -> None:
+        """按当前持仓数量同步交易所原生保护单（失败仅告警，不影响本地兜底）。"""
+        if self._adapter is None or getattr(self._adapter, "place_stop_order", None) is None:
+            return
+        vol = volume_override
+        eff_margin_mode = margin_mode
+        if vol is None and self._engine is not None:
+            try:
+                positions = await self._engine.positions()
+                pos = next(
+                    (
+                        item
+                        for item in positions
+                        if item.symbol == protection.symbol
+                        and item.position_side.value == protection.position_side
+                    ),
+                    None,
+                )
+                if pos is not None and pos.volume > 0:
+                    vol = pos.available or pos.volume
+                    eff_margin_mode = eff_margin_mode or pos.margin_mode
+            except Exception as exc:
+                logger.debug(
+                    "risk.native_stop_position_lookup_failed",
+                    protection_id=protection.protection_id,
+                    error=str(exc),
+                )
+                return
+        if vol is None or vol <= 0:
+            return
+        await self.ensure_native_stop(
+            protection,
+            vol,
+            margin_mode=eff_margin_mode,
+            force_replace=force_replace,
+            respect_backoff=respect_backoff,
         )
 
     async def _trigger_partial_t1(self, protection: StopProtection, price: Decimal) -> None:
@@ -511,13 +703,21 @@ class StopLossMonitor:
             new_stop_price=effective_stop,
             new_take_profit_price=protection.target2_price,
         )
-        self._protections[protection.protection_id] = replace(
+        updated_prot = replace(
             protection,
             t1_triggered=True,
             stop_loss_price=effective_stop,
             take_profit_price=protection.target2_price,
         )
+        self._protections[protection.protection_id] = updated_prot
         self._trailing_tightened.add(protection.protection_id)
+        remaining_after_t1 = rem_vol if (close_vol >= step and rem_vol >= step) else avail_vol
+        await self._sync_native_stop_for_position(
+            updated_prot,
+            force_replace=True,
+            volume_override=remaining_after_t1,
+            margin_mode=position.margin_mode,
+        )
         logger.info(
             "risk.partial_t1_completed",
             protection_id=protection.protection_id,
@@ -545,6 +745,7 @@ class StopLossMonitor:
             None,
         )
         if position is None or position.volume <= 0:
+            await self.cancel_native_stop(protection.protection_id, protection.symbol)
             await self._risk.mark_protection(
                 protection.protection_id,
                 ProtectionStatus.CLOSED,
@@ -552,6 +753,7 @@ class StopLossMonitor:
             )
             self._protections.pop(protection.protection_id, None)
             self._trailing_tightened.discard(protection.protection_id)
+            self._native_stop_retry_after.pop(protection.protection_id, None)
             await self._record_missing_position_exit(
                 protection,
                 trigger_reason=reason,
@@ -560,6 +762,8 @@ class StopLossMonitor:
             self._excursion_tracker.discard(protection.protection_id)
             return
 
+        # 先尝试撤销原生保护单，降低本地平仓与交易所原生止损双触发竞态。
+        await self.cancel_native_stop(protection.protection_id, protection.symbol)
         await self._risk.mark_protection(
             protection.protection_id,
             ProtectionStatus.TRIGGERED,
@@ -575,6 +779,30 @@ class StopLossMonitor:
                 reason=reason,
             )
         except Exception as exc:
+            # 竞态容错：原生保护单可能先一步成交，导致本地平仓报可用量不足；重查持仓确认。
+            if await self._is_position_already_closed(protection):
+                logger.info(
+                    "risk.native_stop_already_filled",
+                    protection_id=protection.protection_id,
+                    symbol=protection.symbol,
+                    error=str(exc),
+                )
+                self._retry_state.pop(protection.protection_id, None)
+                self._native_stop_retry_after.pop(protection.protection_id, None)
+                await self._risk.mark_protection(
+                    protection.protection_id,
+                    ProtectionStatus.CLOSED,
+                    reason="原生保护单已成交平仓",
+                )
+                await self._record_missing_position_exit(
+                    protection,
+                    trigger_reason=reason,
+                    trigger_price=price,
+                )
+                self._protections.pop(protection.protection_id, None)
+                self._trailing_tightened.discard(protection.protection_id)
+                self._excursion_tracker.discard(protection.protection_id)
+                return
             prev_attempts = self._retry_state.get(protection.protection_id, (0, 0))[0]
             attempts = prev_attempts + 1
             backoff_ms = min(60_000, 5_000 * (2 ** min(attempts - 1, 4)))
@@ -595,6 +823,7 @@ class StopLossMonitor:
             )
             return
         self._retry_state.pop(protection.protection_id, None)
+        self._native_stop_retry_after.pop(protection.protection_id, None)
         await self._record_exit_event(
             protection,
             order,
@@ -605,6 +834,26 @@ class StopLossMonitor:
         self._protections.pop(protection.protection_id, None)
         self._trailing_tightened.discard(protection.protection_id)
         self._excursion_tracker.discard(protection.protection_id)
+
+    async def _is_position_already_closed(self, protection: StopProtection) -> bool:
+        """重新查询持仓确认是否已被交易所原生止损单平掉。"""
+        if self._engine is None:
+            return False
+        refresher = getattr(self._engine, "refresh_positions", None)
+        try:
+            positions = (
+                await refresher(record_event=False)
+                if callable(refresher)
+                else await self._engine.positions()
+            )
+        except Exception:
+            return False
+        return not any(
+            item.symbol == protection.symbol
+            and item.position_side.value == protection.position_side
+            and item.volume > 0
+            for item in positions
+        )
 
 
 __all__ = ["StopLossMonitor"]

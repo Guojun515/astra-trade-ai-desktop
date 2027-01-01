@@ -22,6 +22,7 @@ data/.secret.key
 data/*.token
 data/demo/
 data/chat/
+data/research/
 logs/*.log*
 *.pid
 

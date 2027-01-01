@@ -73,11 +73,21 @@ class DashboardPage(BasePage):
         self.add_header_action(refresh)
 
         self.cards = {
-            "equity": KpiCard("账户权益", tokens, self, icon="bank", color_scheme=self._color_scheme),
-            "available": KpiCard("可用保证金", tokens, self, icon="sliders", color_scheme=self._color_scheme),
-            "unrealized": KpiCard("未实现盈亏", tokens, self, icon="chart", color_scheme=self._color_scheme),
-            "today": KpiCard("今日盈亏", tokens, self, icon="swap", color_scheme=self._color_scheme),
-            "total": KpiCard("累计盈亏", tokens, self, icon="dashboard", color_scheme=self._color_scheme),
+            "equity": KpiCard(
+                "账户权益", tokens, self, icon="bank", color_scheme=self._color_scheme
+            ),
+            "available": KpiCard(
+                "可用保证金", tokens, self, icon="sliders", color_scheme=self._color_scheme
+            ),
+            "unrealized": KpiCard(
+                "未实现盈亏", tokens, self, icon="chart", color_scheme=self._color_scheme
+            ),
+            "today": KpiCard(
+                "今日盈亏", tokens, self, icon="swap", color_scheme=self._color_scheme
+            ),
+            "total": KpiCard(
+                "累计盈亏", tokens, self, icon="dashboard", color_scheme=self._color_scheme
+            ),
         }
         cards_layout = QHBoxLayout()
         cards_layout.setSpacing(14)
@@ -424,7 +434,10 @@ class DashboardPage(BasePage):
             if selected == "全部" or event_category(item) == selected
         ]
         sig = _json.dumps(
-            [(selected, i.get("created_at_ms"), event_category(i), event_summary(i)) for i in items],
+            [
+                (selected, i.get("created_at_ms"), event_category(i), event_summary(i))
+                for i in items
+            ],
             default=str,
         )
         if sig == self._events_sig:

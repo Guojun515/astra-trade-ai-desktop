@@ -539,7 +539,7 @@ def build_chat_tools(deps: ChatToolDeps) -> ToolRegistry:
         registry.register(
             ToolDefinition(
                 "list_signals",
-                "只读查询机会引擎信号记录（含 shadow_logged、candidate、approved、gate_rejected、vetoed、expired、invalidated、pending_entry、filled、closed、reject_stage/reject_reason 及评估结果 signal_outcome）。",
+                "只读查询机会引擎信号记录（含 candidate、approved、gate_rejected、vetoed、expired、invalidated、pending_entry、filled、closed、reject_stage/reject_reason 及评估结果 signal_outcome）。",
                 list_signals,
                 enabled_for=("chat",),
                 schema={
@@ -548,7 +548,7 @@ def build_chat_tools(deps: ChatToolDeps) -> ToolRegistry:
                         "symbol": {"type": "string", "description": "可选，如 BTC-USDT"},
                         "status": {
                             "type": "string",
-                            "description": "可选，真实状态枚举：shadow_logged / candidate / approved / gate_rejected / vetoed / expired / invalidated / pending_entry / filled / closed / superseded",
+                            "description": "可选，真实状态枚举：candidate / approved / gate_rejected / vetoed / expired / invalidated / pending_entry / filled / closed / superseded",
                         },
                         "setup_type": {"type": "string", "description": "可选，形态类型过滤"},
                         "include_outcomes": {
@@ -602,7 +602,7 @@ def build_chat_tools(deps: ChatToolDeps) -> ToolRegistry:
                 "修改周期时校验 触发 < 结构 ≤ 大势，并自动记忆到对应扫盘周期预设。"
                 "询问模式下会生成确认卡片，自动模式下直接生效（强制止损与 API 凭证永远禁止修改）。",
                 update_setting,
-                write=True,
+                risk_level="L2",
                 enabled_for=("chat",),
                 schema={
                     "type": "object",
@@ -655,7 +655,7 @@ def build_chat_tools(deps: ChatToolDeps) -> ToolRegistry:
                 "账户安全底线（交易开关、全局停止、强制止损、最大杠杆、总名义额度）永不覆盖；"
                 "询问模式下会生成确认卡片，自动模式下直接生效。",
                 apply_trading_profile,
-                write=True,
+                risk_level="L2",
                 enabled_for=("chat",),
                 schema={
                     "type": "object",

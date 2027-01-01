@@ -75,7 +75,7 @@ _HTX_PERIODS: dict[str, str] = {
 _MAX_BARS = 1000
 _HISTORY_HOURS = 30 * 24
 # 列表行情与历史 K 线由后端向交易所拉取，超时需覆盖后台服务 -> 交易运行时的拉取耗时。
-_TICKERS_TIMEOUT = 6.0
+_TICKERS_TIMEOUT = 15.0
 _KLINE_TIMEOUT = 20.0
 # K 线历史变化慢，不必每次定时刷新都重拉；超过该间隔才重新请求。
 _KLINE_REFRESH_MS = 60_000
@@ -862,7 +862,7 @@ class MarketPage(BasePage):
         """展示机会扫盘摘要、AI 每次调用结果与每轮运行摘要；完整入参只看模型日志。"""
         if data.get("event") == "signal_scan":
             source = "手动扫描" if data.get("source") == "manual" else "定时扫盘"
-            mode = str(data.get("mode") or "shadow")
+            mode = str(data.get("mode") or "off")
             created = int(data.get("signals_created") or 0)
             candidates = int(data.get("candidates") or 0)
             level = "success" if candidates > 0 else ("warning" if created > 0 else "info")

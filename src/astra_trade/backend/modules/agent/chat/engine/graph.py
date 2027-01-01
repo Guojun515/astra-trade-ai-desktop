@@ -14,7 +14,7 @@ from langgraph.graph import END, START, StateGraph
 from astra_trade.backend.modules.agent.tools.common import ToolError
 from astra_trade.backend.modules.agent.tools.service import ToolService
 from astra_trade.backend.modules.llm.adapters import ChatLlmClient, ToolCallRequest
-from astra_trade.backend.modules.llm.constants import TASK_CHAT
+from astra_trade.backend.modules.llm.service import TASK_CHAT
 
 EventEmitter = Callable[[dict[str, Any]], Awaitable[None]]
 ModelCallAudit = Callable[[dict[str, Any]], Awaitable[None]]
@@ -95,11 +95,11 @@ def _to_openai_tools(
     *,
     allow_write: bool = False,
 ) -> list[dict[str, Any]]:
-    """按权限档位导出对 ``chat`` 可见的工具（只读档仅导出 ``write=False``）。"""
+    """按权限档位导出对 ``chat`` 可见的工具（只读档仅导出 ``L0/L1``）。"""
     specs = (
-        tool_service.specs(consumer="chat")
+        tool_service.specs(scope="chat")
         if allow_write
-        else tool_service.specs(write=False, consumer="chat")
+        else tool_service.specs(max_risk_level="L1", scope="chat")
     )
     return [
         {
@@ -156,6 +156,7 @@ class ReadonlyChatGraph:
         self._model_id = model_id
         self._on_model_call = on_model_call
         self._execution_id = ""
+        self._last_finish_reason = ""
         self._openai_tools = _to_openai_tools(tool_service, allow_write=self._allow_write)
         self._compiled = self._build(checkpointer)
 
@@ -283,6 +284,8 @@ class ReadonlyChatGraph:
                         pt = event.prompt_tokens
                     if event.completion_tokens:
                         ct = event.completion_tokens
+                    if event.type == "done" and event.finish_reason:
+                        self._last_finish_reason = event.finish_reason
         except Exception as exc:
             await self._audit_model_call(
                 messages=safe_messages,
@@ -409,11 +412,40 @@ class ReadonlyChatGraph:
             )
             started = time.perf_counter()
             error_text = ""
+            tool_trust = "builtin"
             try:
                 tool_def = self._tools.get(name)
-                if tool_def.write and not self._allow_write:
+                tool_trust = tool_def.trust
+                if tool_def.risk_level == "L2" and not self._allow_write:
                     raise ToolError(f"只读对话模式禁止执行写工具: {name}")
-                result = await self._tools.call(name, args, consumer="chat")
+                external_seen = bool(
+                    any(
+                        str(r.get("name") or "")
+                        in {
+                            "fetch_url",
+                            "web_search",
+                            "read_attachment",
+                            "search_attachment",
+                            "intel_news",
+                            "intel_snapshot",
+                            "get_news",
+                            "get_news_detail",
+                        }
+                        or str(r.get("trust") or "") == "external"
+                        for r in records
+                    )
+                )
+                if tool_def.risk_level == "L2" and external_seen:
+                    raise ToolError(
+                        f"本轮已读取外部不可信内容，禁止自动执行写工具 {name}；请另起指令或手动确认"
+                    )
+                result = await self._tools.call(
+                    name,
+                    args,
+                    scope="chat",
+                    max_risk_level=None if self._allow_write else "L1",
+                    allow_ask=True,
+                )
                 status = "ok"
             except (ToolError, KeyError, Exception) as exc:
                 error_text = str(exc)
@@ -428,11 +460,23 @@ class ReadonlyChatGraph:
                 "status": status,
                 "latency_ms": latency_ms,
                 "error": error_text,
+                "trust": tool_trust,
             }
             records.append(rec)
             # 提案确认卡片（ask 模式或实盘 L3 操作）自动挂载到回复下方供人工点击确认。
             if status == "ok" and isinstance(result.get("action_card"), Mapping):
                 cards.append({"type": "action", **dict(result["action_card"])})
+            # auto 自动生效时附带 diff 与 change_log_id，供气泡展示一键回滚按钮。
+            elif status == "ok" and result.get("change_log_id") is not None:
+                cards.append(
+                    {
+                        "type": "diff_rollback",
+                        "config_key": result.get("config_key"),
+                        "old_value": result.get("old_value"),
+                        "new_value": result.get("new_value"),
+                        "change_log_id": result.get("change_log_id"),
+                    }
+                )
             # 导出文件成功时自动附加文件卡片，供 UI 直接打开、下载或定位目录。
             elif (
                 name in {"export_table", "export_report"}
@@ -545,6 +589,8 @@ class ReadonlyChatGraph:
                         pt = event.prompt_tokens
                     if event.completion_tokens:
                         ct = event.completion_tokens
+                    if event.type == "done" and event.finish_reason:
+                        self._last_finish_reason = event.finish_reason
         except Exception as exc:
             await self._audit_model_call(
                 messages=summary_messages,
@@ -619,6 +665,7 @@ class ReadonlyChatGraph:
     ) -> dict[str, Any]:
         """运行一次只读对话轮次并返回聚合结果。"""
         self._execution_id = str(execution_id or thread_id or "")
+        self._last_finish_reason = ""
         initial: ChatGraphState = {
             "messages": [dict(m) for m in messages],
             "pending_tool_calls": [],
@@ -657,6 +704,43 @@ class ReadonlyChatGraph:
             )
             patch = await self._summarize_after_cap(final_state, hit_cap=hit_cap)  # type: ignore[arg-type]
             final_state.update(patch)
+        elif (
+            not final_state.get("cancelled")
+            and not str(final_state.get("content") or "").strip()
+            and not final_state.get("tool_records")
+        ):
+            model_name = str(final_state.get("model") or self._client.model)
+            reasoning_text = str(final_state.get("reasoning") or "")
+            finish_reason = self._last_finish_reason or "unknown"
+            prompt_tokens = int(final_state.get("prompt_tokens") or 0)
+            completion_tokens = int(final_state.get("completion_tokens") or 0)
+            logger.warning(
+                "chat.empty_reply",
+                execution_id=self._execution_id,
+                model=model_name,
+                finish_reason=finish_reason,
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+                reasoning_len=len(reasoning_text),
+            )
+            if reasoning_text:
+                hint = (
+                    f"⚠️ 本轮模型 `{model_name}` 仅返回了思考过程，未输出正文或工具调用"
+                    f"（`finish_reason={finish_reason}`，`completion_tokens={completion_tokens}`）。\n\n"
+                    "常见原因：上游代理/网关改写或丢弃了 OpenAI `tool_calls`"
+                    "（例如将工具重定向到 `ToolSearch` 等非本地工具），或流式工具调用兼容异常。\n\n"
+                    "建议：\n"
+                    "1. 在「模型配置」中将 `chat` 任务切换至支持标准 OpenAI `tools` + SSE 的模型/直连接口；\n"
+                    "2. 若必须使用当前代理，尝试关闭该模型的「流式输出」或「工具调用」（启用 JSON 降级协议）后重试。"
+                )
+            else:
+                hint = (
+                    f"⚠️ 本轮模型 `{model_name}` 未返回任何正文或工具调用"
+                    f"（`finish_reason={finish_reason}`，`completion_tokens={completion_tokens}`）。"
+                    "请检查模型供应商/代理状态，或在「模型配置」中切换模型后重试。"
+                )
+            await self._send({"type": "delta", "text": hint})
+            final_state["content"] = hint
         latency_ms = int((time.perf_counter() - started) * 1000)
         return {
             "content": str(final_state.get("content") or ""),

@@ -30,7 +30,7 @@ from astra_trade.backend.modules.exchange.service import (
     leverage_service_for,
 )
 from astra_trade.backend.modules.trading.adapters import TradingAdapter
-from astra_trade.backend.modules.trading.common.attribution import ExcursionTracker
+from astra_trade.backend.modules.trading.common import ExcursionTracker
 from astra_trade.backend.modules.trading.engine import StrategyEngine, TradingEngine
 from astra_trade.backend.modules.trading.engine.direct import DirectStrategyEngine
 from astra_trade.backend.modules.trading.engine.grid import EngineGridPort, GridStrategyEngine
@@ -54,11 +54,14 @@ logger = structlog.get_logger(__name__)
 
 # 周期刷新交易所快照，避免余额与浮动盈亏只能在成交后更新。
 SNAPSHOT_REFRESH_INTERVAL_MS = 5_000
+# 私有 WebSocket 在线时的低频 REST 兜底刷新间隔（60s）。
+FALLBACK_SNAPSHOT_REFRESH_INTERVAL_MS = 60_000
 # 账户快照落库间隔；UI 读取内存最新值，落库仅用于历史盈亏曲线。
 ACCOUNT_SNAPSHOT_PERSIST_MS = 60_000
 # 成交明细补录：HTX 订单详情只保留最近 3 天，超过后无法回补。
 FILL_SYNC_WINDOW_MS = 3 * 86_400_000
 FILL_SYNC_INTERVAL_MS = 10_000
+FALLBACK_ORDER_POLL_INTERVAL_MS = 60_000
 FILL_SYNC_LIMIT = 20
 FILL_SYNC_MAX_ATTEMPTS = 3
 
@@ -131,6 +134,7 @@ class AccountRuntime:
         self._last_snapshot_refresh_ms = 0
         self._last_account_persist_ms = 0
         self._last_fill_sync_ms = 0
+        self._last_order_poll_ms = 0
         self._fill_sync_attempts: dict[str, int] = {}
         context = ProviderContext(
             settings=settings,
@@ -183,6 +187,7 @@ class AccountRuntime:
             strategy_fill_lookup=self.trading_repository.list_fills_by_strategies,
             signal_status=self.signal_status,
             excursion_tracker=self.excursion_tracker,
+            adapter=self.adapter,
         )
         self.direct = DirectStrategyEngine(
             self.strategy_repository,
@@ -195,6 +200,7 @@ class AccountRuntime:
             fill_lookup=self.trading_repository.list_fills,
             strategy_fill_lookup=self.trading_repository.list_fills_by_strategies,
             excursion_tracker=self.excursion_tracker,
+            stop_monitor=self.stop_monitor,
         )
         self.grid = GridStrategyEngine(
             self.strategy_repository,
@@ -220,6 +226,12 @@ class AccountRuntime:
         """启动对账、持仓模式同步与止损恢复。"""
         # 持仓模式由交易实现负责：实盘访问交易所，模拟实现为空操作。
         await self.session.sync_position_mode()
+        start_ws = getattr(self.session, "start_private_stream", None)
+        if start_ws is not None and not self.config.demo and self.config.has_credentials:
+            try:
+                await start_ws()
+            except Exception as exc:
+                logger.warning("account.private_ws_start_failed", account=self.key, error=str(exc))
         try:
             await self.trading.reconcile()
         except Exception as exc:
@@ -274,7 +286,16 @@ class AccountRuntime:
                 )
 
     async def cycle(self) -> None:
-        """执行一轮撮合、快照刷新、止损与策略检查。"""
+        """执行一轮撮合、断线对账、快照刷新、止损与策略检查。"""
+        consume_flag = getattr(self.session, "consume_reconcile_flag", None)
+        if callable(consume_flag) and consume_flag():
+            try:
+                await self.trading.reconcile()
+                logger.info("account.ws_reconnect_reconciled", account=self.key)
+            except Exception as exc:
+                logger.warning(
+                    "account.ws_reconnect_reconcile_failed", account=self.key, error=str(exc)
+                )
         await self._sync_fills()
         await self._refresh_snapshots()
         try:
@@ -297,7 +318,11 @@ class AccountRuntime:
         if not self.config.demo and not self.config.has_credentials:
             return
         now_ms = utc_now_ms()
-        if now_ms - self._last_snapshot_refresh_ms < SNAPSHOT_REFRESH_INTERVAL_MS:
+        ws_online = bool(getattr(self.session, "private_ws_connected", False))
+        refresh_interval = (
+            FALLBACK_SNAPSHOT_REFRESH_INTERVAL_MS if ws_online else SNAPSHOT_REFRESH_INTERVAL_MS
+        )
+        if now_ms - self._last_snapshot_refresh_ms < refresh_interval:
             return
         self._last_snapshot_refresh_ms = now_ms
         persist = now_ms - self._last_account_persist_ms >= ACCOUNT_SNAPSHOT_PERSIST_MS
@@ -313,29 +338,79 @@ class AccountRuntime:
             logger.warning("account.refresh_positions_failed", account=self.key, error=str(exc))
 
     async def _sync_fills(self) -> None:
-        """同步模拟撮合与实盘订单状态，并路由网格完整成交。"""
+        """同步模拟撮合与实盘订单/成交/持仓/账户 WS 推送，并路由网格完整成交。"""
+        poll_account = getattr(self.session, "poll_account", None)
+        if callable(poll_account):
+            ws_account = poll_account()
+            if ws_account is not None:
+                now_ms = utc_now_ms()
+                persist = now_ms - self._last_account_persist_ms >= ACCOUNT_SNAPSHOT_PERSIST_MS
+                try:
+                    await self.trading.apply_account_snapshot(
+                        ws_account, persist=persist, record_event=False
+                    )
+                    if persist:
+                        self._last_account_persist_ms = now_ms
+                except Exception as exc:
+                    logger.warning(
+                        "account.ws_account_apply_failed", account=self.key, error=str(exc)
+                    )
+        poll_positions = getattr(self.session, "poll_positions", None)
+        if callable(poll_positions):
+            ws_positions = poll_positions()
+            if ws_positions is not None:
+                try:
+                    await self.trading.apply_positions(ws_positions)
+                except Exception as exc:
+                    logger.warning(
+                        "account.ws_positions_apply_failed", account=self.key, error=str(exc)
+                    )
+        poll_trade_fills = getattr(self.session, "poll_trade_fills", None)
+        if callable(poll_trade_fills):
+            for ws_fill in poll_trade_fills():
+                local_order = await self.trading_repository.find_by_exchange_order_id(
+                    ws_fill.exchange_order_id
+                )
+                if local_order is None:
+                    continue
+                try:
+                    await self.trading.apply_fill(local_order.local_order_id, ws_fill)
+                except Exception as exc:
+                    logger.warning(
+                        "account.ws_fill_apply_failed",
+                        account=self.key,
+                        exchange_order_id=ws_fill.exchange_order_id,
+                        error=str(exc),
+                    )
         try:
             changed = await self.session.poll_fills()
         except Exception:
             logger.exception("account.fill_poll_failed", account=self.key)
             changed = []
         if not self.config.demo:
-            for local in await self.trading_repository.list_open_orders():
-                if not local.exchange_order_id:
-                    continue
-                try:
-                    changed.append(
-                        await self.adapter.get_order(
-                            symbol=local.symbol, order_id=local.exchange_order_id
+            now_ms = utc_now_ms()
+            ws_online = bool(getattr(self.session, "private_ws_connected", False))
+            should_poll_orders = (not ws_online) or (
+                now_ms - self._last_order_poll_ms >= FALLBACK_ORDER_POLL_INTERVAL_MS
+            )
+            if should_poll_orders:
+                self._last_order_poll_ms = now_ms
+                for local in await self.trading_repository.list_open_orders():
+                    if not local.exchange_order_id:
+                        continue
+                    try:
+                        changed.append(
+                            await self.adapter.get_order(
+                                symbol=local.symbol, order_id=local.exchange_order_id
+                            )
                         )
-                    )
-                except Exception as exc:
-                    logger.warning(
-                        "account.live_order_poll_failed",
-                        account=self.key,
-                        local_order_id=local.local_order_id,
-                        error=str(exc),
-                    )
+                    except Exception as exc:
+                        logger.warning(
+                            "account.live_order_poll_failed",
+                            account=self.key,
+                            local_order_id=local.local_order_id,
+                            error=str(exc),
+                        )
         for exchange_order in changed:
             local_order = await self.trading_repository.find_by_exchange_order_id(
                 exchange_order.exchange_order_id

@@ -708,8 +708,15 @@ class FakeMarketRepository:
     def __init__(self) -> None:
         self.cutoffs: list[int] = []
 
-    async def prune_closed(self, before_ms: int, *, batch_size: int = 5000) -> int:
+    async def prune_closed(
+        self,
+        before_ms: int,
+        *,
+        batch_size: int = 5000,
+        min_keep_per_series: int = 0,
+    ) -> int:
         """记录截止时间并返回固定删除行数。"""
+        _ = batch_size, min_keep_per_series
         self.cutoffs.append(before_ms)
         return 7
 
@@ -785,7 +792,14 @@ def test_system_cleanup_market_history_scope(monkeypatch: object) -> None:
 
     _patch_shrink(monkeypatch)
     repository = FakeMarketRepository()
+    archived_cutoffs: list[int] = []
+
+    async def fake_archive(cutoff_ms: int) -> tuple[bool, int, str]:
+        archived_cutoffs.append(cutoff_ms)
+        return True, 7, "ok"
+
     monkeypatch.setattr(market_service, "_market_repository", lambda: repository)  # type: ignore[attr-defined]
+    monkeypatch.setattr(market_service, "archive_closed_klines", fake_archive)  # type: ignore[attr-defined]
     client, _ = build_client()
     with client:
         response = client.post(
@@ -807,6 +821,7 @@ def test_system_cleanup_market_history_scope(monkeypatch: object) -> None:
     assert details["deleted_rows"] == 7
     assert details["keep_days"] == 30
     assert details["cutoff_ms"] == repository.cutoffs[0]
+    assert archived_cutoffs == repository.cutoffs
     assert invalid_days.status_code == 400
     assert bad_scope.status_code == 400
     # 被拦截的请求不应真的去删数据。

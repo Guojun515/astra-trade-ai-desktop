@@ -137,7 +137,9 @@ def test_configure_logging_renders_business_chinese_in_console_and_json(
 
     assert "后台服务已启动并监听请求" in console_output
     assert "event=backend.start" in console_output
-    assert console_output.index("后台服务已启动并监听请求") < console_output.index("event=backend.start")
+    assert console_output.index("后台服务已启动并监听请求") < console_output.index(
+        "event=backend.start"
+    )
 
     prod_settings = Settings(environment="production", logs_dir=tmp_path / "prod")
     monkeypatch.setattr(logging_module, "get_settings", lambda: prod_settings)

@@ -45,7 +45,7 @@ class ScanProfile:
     trigger_tf: str
     valid_bars: int = 3
     monitor_interval_seconds: int = 900
-    bar_close_delay_seconds: int = 20
+    bar_close_delay_seconds: int = 2
     horizons: tuple[str, ...] = ("4h", "24h", "72h")
 
     def __post_init__(self) -> None:
@@ -106,7 +106,7 @@ SCAN_PROFILES: dict[ScanProfileName, ScanProfile] = {
         trigger_tf="15m",
         valid_bars=4,
         monitor_interval_seconds=300,
-        bar_close_delay_seconds=20,
+        bar_close_delay_seconds=2,
         horizons=("1h", "4h", "24h"),
     ),
     ScanProfileName.SWING: ScanProfile(
@@ -116,7 +116,7 @@ SCAN_PROFILES: dict[ScanProfileName, ScanProfile] = {
         trigger_tf="1h",
         valid_bars=3,
         monitor_interval_seconds=900,
-        bar_close_delay_seconds=20,
+        bar_close_delay_seconds=2,
         horizons=("4h", "24h", "72h"),
     ),
     ScanProfileName.POSITION: ScanProfile(
@@ -126,7 +126,7 @@ SCAN_PROFILES: dict[ScanProfileName, ScanProfile] = {
         trigger_tf="4h",
         valid_bars=3,
         monitor_interval_seconds=1800,
-        bar_close_delay_seconds=20,
+        bar_close_delay_seconds=2,
         horizons=("24h", "72h", "168h"),
     ),
 }

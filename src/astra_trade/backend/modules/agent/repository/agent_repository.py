@@ -534,14 +534,13 @@ class AgentRepository(BaseRepository[AgentExecution]):
         symbol: str | None = None,
         action: str | None = None,
     ) -> list[dict[str, Any]]:
-        """按时间倒序分页列出 AI 决策，支持游标与多维筛选。"""
+        """按时间倒序分页列出 AI 决策，单次 outerjoin 关联执行状态，支持游标与多维筛选。"""
+        trade_only_actions = frozenset({"trade_only", "__trade__"})
         safe_limit = max(1, min(int(limit), 500))
-        statement = select(AgentDecision).order_by(
-            AgentDecision.created_at_ms.desc(), AgentDecision.id.desc()
-        )
+        conditions: list[Any] = []
         if before_ms is not None:
             if before_id is not None:
-                statement = statement.where(
+                conditions.append(
                     or_(
                         AgentDecision.created_at_ms < before_ms,
                         and_(
@@ -551,39 +550,35 @@ class AgentRepository(BaseRepository[AgentExecution]):
                     )
                 )
             else:
-                statement = statement.where(AgentDecision.created_at_ms < before_ms)
+                conditions.append(AgentDecision.created_at_ms < before_ms)
         if since_ms is not None:
-            statement = statement.where(AgentDecision.created_at_ms >= since_ms)
+            conditions.append(AgentDecision.created_at_ms >= since_ms)
         cleaned_symbol = (symbol or "").strip().upper()
         if cleaned_symbol:
-            statement = statement.where(AgentDecision.symbol == cleaned_symbol)
+            conditions.append(AgentDecision.symbol == cleaned_symbol)
         cleaned_action = (action or "").strip().lower()
-        if cleaned_action in {"trade_only", "__trade__"}:
-            statement = statement.where(
-                AgentDecision.action != "hold",
-                AgentDecision.action != "",
-            )
+        if cleaned_action in trade_only_actions:
+            conditions.extend((AgentDecision.action != "hold", AgentDecision.action != ""))
         elif cleaned_action:
-            statement = statement.where(AgentDecision.action == cleaned_action)
+            conditions.append(AgentDecision.action == cleaned_action)
+
+        statement = (
+            select(AgentDecision, AgentExecution.status, AgentExecution.error)
+            .outerjoin(
+                AgentExecution,
+                AgentDecision.execution_id == AgentExecution.execution_id,
+            )
+            .where(*conditions)
+            .order_by(AgentDecision.created_at_ms.desc(), AgentDecision.id.desc())
+            .limit(safe_limit)
+        )
         async with self._session_factory() as session:
-            rows = list(await session.scalars(statement.limit(safe_limit)))
-            exec_ids = list({r.execution_id for r in rows if r.execution_id})
-            exec_map: dict[str, tuple[str, str]] = {}
-            if exec_ids:
-                exec_rows = await session.execute(
-                    select(
-                        AgentExecution.execution_id,
-                        AgentExecution.status,
-                        AgentExecution.error,
-                    ).where(AgentExecution.execution_id.in_(exec_ids))
-                )
-                exec_map = {str(eid): (str(st or ""), str(err or "")) for eid, st, err in exec_rows}
+            rows = (await session.execute(statement)).all()
             result: list[dict[str, Any]] = []
-            for row in rows:
+            for row, exec_status, exec_error in rows:
                 item = _decision_dict(row)
-                st, err = exec_map.get(row.execution_id, ("", ""))
-                item["execution_status"] = st
-                item["execution_error"] = err
+                item["execution_status"] = str(exec_status or "")
+                item["execution_error"] = str(exec_error or "")
                 result.append(item)
             return result
 

@@ -1,17 +1,13 @@
-# mypy: disable-error-code="attr-defined"
 """决策执行混入。
 
 提供 AgentService 的决策执行方法。
 """
 
-
-# pyright: reportAttributeAccessIssue=false
-
 from __future__ import annotations
 
 from collections.abc import Mapping
 from decimal import ROUND_DOWN, Decimal, InvalidOperation
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import structlog
 
@@ -32,11 +28,25 @@ from astra_trade.backend.modules.agent.common import (
 from astra_trade.common.domain.agent import AgentTradeMode
 from astra_trade.common.utils.time import utc_now_ms
 
+if TYPE_CHECKING:
+    from astra_trade.backend.modules.agent.repository import AgentRepository
+    from astra_trade.backend.modules.trading.service import TradingAccountService
+
 logger = structlog.get_logger(__name__)
+
+# 未成交限价挂单在创建后短时间内禁止 Agent 主动撤单（避免刚复核下单即被舆情巡检推翻）；
+# 结构止损失效、漂移撤单、超时与用户手动停止均不受此限制。
+PENDING_ENTRY_MIN_HOLD_SECONDS = 600
 
 
 class DecisionExecutorMixin:
     """为 AgentService 提供决策风控收敛与策略执行能力。"""
+
+    if TYPE_CHECKING:
+        _backend: TradingAccountService
+        _repository: AgentRepository
+
+        def _scope_fields(self) -> dict[str, Any]: ...
 
     async def _record_preflight(
         self,
@@ -73,16 +83,6 @@ class DecisionExecutorMixin:
         try:
             signal_repo = getattr(self, "_signal_repository", None)
             if decision.action is AgentAction.HOLD:
-                if candidate_signal_id and signal_repo is not None:
-                    await signal_repo.transition_status(
-                        candidate_signal_id,
-                        new_status="vetoed",
-                        expected_statuses=["candidate"],
-                        reject_code="LLM_VETO",
-                        execution_id=execution_id or None,
-                        decision_id=decision_id or None,
-                        llm_confidence=decision.confidence,
-                    )
                 return False, "", None, "observed"
             if decision.action in {AgentAction.OPEN_DIRECT, AgentAction.CREATE_GRID}:
                 allowed = {str(symbol).strip().upper() for symbol in symbols}
@@ -228,17 +228,28 @@ class DecisionExecutorMixin:
                 )
                 return True, "", None, "monitoring"
             if decision.action is AgentAction.STOP_STRATEGY:
+                target_sid = decision.strategy_id or ""
+                if target_sid and await self._is_fresh_pending_entry(target_sid):
+                    return (
+                        False,
+                        (
+                            f"限价挂单创建未满 {PENDING_ENTRY_MIN_HOLD_SECONDS // 60} 分钟，"
+                            "暂不接受 Agent 主动撤单（止损失效与漂移仍由看守实时保护）"
+                        ),
+                        None,
+                        "stop_cooldown",
+                    )
                 stop_reason = (decision.reason or "").strip() or "agent_stop_strategy"
                 stop_fn = self._backend.stop_strategy
                 try:
                     stopped = await stop_fn(
-                        decision.strategy_id or "",
+                        target_sid,
                         reason=stop_reason,
                         exit_kind="agent_stop",
                         source_decision_id=decision_id or "",
                     )
                 except TypeError:
-                    stopped = await stop_fn(decision.strategy_id or "")
+                    stopped = await stop_fn(target_sid)
                 if stopped.get("status") not in {"stopped", "stopping"}:
                     return False, "策略停止结果未确认", None, "stop_failed"
                 return True, "", None, "monitoring"
@@ -261,13 +272,6 @@ class DecisionExecutorMixin:
                         None,
                         "monitoring_rejected",
                     )
-                target_symbol = decision.symbol or str(target.get("symbol") or "").strip().upper()
-                probe_decision = (
-                    decision
-                    if decision.symbol or not target_symbol
-                    else decision.model_copy(update={"symbol": target_symbol})
-                )
-                closed_side = await self._open_position_side(target_symbol)
                 early = decision.action is AgentAction.EARLY_EXIT
                 await self._backend.close_position(
                     {
@@ -277,24 +281,6 @@ class DecisionExecutorMixin:
                         **({"early": True} if early else {}),
                     }
                 )
-                allowed_open = {str(item).strip().upper() for item in symbols}
-                if str(target_symbol).strip().upper() in allowed_open:
-                    try:
-                        await self._maybe_reverse_probe(
-                            probe_decision,
-                            closed_side=closed_side,
-                            trade_mode=trade_mode,
-                            execution_id=execution_id,
-                        )
-                    except Exception as exc:
-                        # 反向研判是平仓后的附加动作：审计或后端的任何意外都只记录，
-                        # 不得把已经完成的平仓改写成失败。
-                        logger.exception(
-                            "agent.reverse_probe_unexpected",
-                            symbol=target_symbol,
-                            execution_id=execution_id,
-                            error=str(exc),
-                        )
                 return True, "", None, "monitoring"
         except Exception as exc:
             logger.exception("agent.execute_failed", action=decision.action.value)
@@ -308,24 +294,6 @@ class DecisionExecutorMixin:
             )
             return False, message, None, stage
         return False, f"未知动作: {decision.action}", None, "decision_failed"
-
-    async def _open_position_side(self, symbol: str) -> str:
-        """读取该交易对当前持仓方向；无持仓或读取失败时返回空串。"""
-        try:
-            positions = await self._backend.get_position(symbol)
-        except Exception as exc:
-            logger.warning("agent.reverse_position_read_failed", symbol=symbol, error=str(exc))
-            return ""
-        wanted = str(symbol or "").strip().upper()
-        for item in positions or []:
-            if not isinstance(item, Mapping):
-                continue
-            if str(item.get("symbol") or "").strip().upper() != wanted:
-                continue
-            volume = _decimal_or_none(item.get("volume")) or Decimal("0")
-            if volume > 0:
-                return str(item.get("position_side") or "").strip().lower()
-        return ""
 
     async def _limit_direct_amount(
         self, params: dict[str, object], decision: AgentDecision
@@ -585,7 +553,36 @@ class DecisionExecutorMixin:
             except Exception:
                 setup_cfg = {}
 
-        # 二次闸门 G10_PRICE_DRIFT：读取主结构周期 ATR 防止复核期间拉飞追单或已跌穿止损。
+        # 从 gate_config 读取 G10/G12 参数（零硬编码），fee_rate 来自账户顶层 setup_config。
+        max_drift_atr = Decimal("0.25")
+        fee_rate = Decimal(str(setup_cfg.get("fee_rate") or "0.0004"))
+        g12_risk_pct: Decimal | None = Decimal("0.01")
+        g12_cap_mult = Decimal("1.5")
+        session_factory = getattr(signal_repo, "_session_factory", None)
+        if session_factory is not None:
+            try:
+                from astra_trade.backend.modules.agent.repository import GateRepository
+
+                gate_rows = await GateRepository(session_factory).list_for_account(
+                    exchange_id=int(scope.get("exchange_id") or 0),
+                    account_id=int(scope.get("account_id") or 0),
+                )
+                for grow in gate_rows:
+                    gcode = str(grow.get("gate_code") or "")
+                    raw_gp = grow.get("params")
+                    gparams = raw_gp if isinstance(raw_gp, Mapping) else {}
+                    if gcode == "G10_PRICE_DRIFT" and gparams.get("max_drift_atr") is not None:
+                        max_drift_atr = Decimal(str(gparams["max_drift_atr"]))
+                    elif gcode == "G12_MIN_LOT_RISK":
+                        if gparams.get("min_lot_risk_cap_multiple") is not None:
+                            g12_cap_mult = Decimal(str(gparams["min_lot_risk_cap_multiple"]))
+                        if gparams.get("risk_per_trade_pct") is not None:
+                            parsed = _decimal_or_none(gparams["risk_per_trade_pct"])
+                            g12_risk_pct = parsed if (parsed is not None and parsed > 0) else None
+            except Exception as exc:
+                logger.warning("decision.gate_config_load_failed", error=str(exc))
+
+        # 二次闸门 G10_PRICE_DRIFT：读取主结构周期 ATR 防止期间拉飞追单或已跌穿止损。
         feats = signal.get("features") if isinstance(signal.get("features"), Mapping) else {}
         preferred_s_tf = str(setup_cfg.get("structure_timeframe") or "").strip().lower()
         tf_candidates = (preferred_s_tf, "1h", "4h", "1d") if preferred_s_tf else ("1h", "4h", "1d")
@@ -596,9 +593,9 @@ class DecisionExecutorMixin:
                 s_atr_val = _decimal_or_none(bucket.get("atr14"))
                 break
         drift_buf = (
-            (s_atr_val * Decimal("0.25"))
+            (s_atr_val * max_drift_atr)
             if s_atr_val and s_atr_val > 0
-            else abs(entry - stop) * Decimal("0.25")
+            else abs(entry - stop) * max_drift_atr
         )
         drift_ceiling = (entry_high + drift_buf) if is_long else (entry_low - drift_buf)
         try:
@@ -666,19 +663,7 @@ class DecisionExecutorMixin:
         cand_reasons = [str(r) for r in (signal.get("reasons") or [])]
         if any("强制半仓" in r for r in cand_reasons):
             size_factor = min(size_factor, Decimal("0.5"))
-        # 若 setup_config.gate_overrides 或 risk_cfg 指定了 risk_per_trade_pct，启用以损定仓；
-        # 未指定时默认 0.01（1% 净值），设 <=0 可显式切回名义上限口径。
-        raw_gate_ov = setup_cfg.get("gate_overrides")
-        gate_ov: Mapping[str, Any] = raw_gate_ov if isinstance(raw_gate_ov, Mapping) else {}
-        raw_risk_pct = risk_cfg.get("risk_per_trade_pct")
-        if raw_risk_pct is None and "risk_per_trade_pct" in gate_ov:
-            raw_risk_pct = gate_ov.get("risk_per_trade_pct")
-        parsed_risk_pct = _decimal_or_none(raw_risk_pct)
-        effective_risk_pct: Decimal | None = (
-            None
-            if (raw_risk_pct is not None and (parsed_risk_pct is None or parsed_risk_pct <= 0))
-            else (parsed_risk_pct if parsed_risk_pct is not None else Decimal("0.01"))
-        )
+        # 以损定仓（含 G12_MIN_LOT_RISK，参数严格来自 gate_config）。
         sizing = compute_risk_position_size(
             equity=equity,
             available=available,
@@ -689,7 +674,9 @@ class DecisionExecutorMixin:
             leverage=lev,
             max_position_amount=max_pos,
             remaining_total_notional=remaining_total,
-            risk_per_trade_pct=effective_risk_pct,
+            risk_per_trade_pct=g12_risk_pct,
+            fee_rate=fee_rate,
+            min_lot_risk_cap_multiple=g12_cap_mult,
             size_factor=size_factor,
         )
         if not sizing.approved:
@@ -724,6 +711,31 @@ class DecisionExecutorMixin:
             }
         )
         return None
+
+    async def _is_fresh_pending_entry(self, strategy_id: str, *, now_ms: int | None = None) -> bool:
+        """判断目标策略是否处于刚创建不久的 ``pending_entry`` 保护期内。"""
+        loader = getattr(self._backend, "get_strategies", None)
+        if loader is None:
+            return False
+        try:
+            strategies = list(await loader() or [])
+        except Exception:
+            return False
+        target = next(
+            (
+                item
+                for item in strategies
+                if isinstance(item, Mapping) and str(item.get("strategy_id") or "") == strategy_id
+            ),
+            None,
+        )
+        if target is None or str(target.get("status") or "").strip().lower() != "pending_entry":
+            return False
+        created_ms = int(target.get("created_at_ms") or 0)
+        if created_ms <= 0:
+            return False
+        ts = now_ms if now_ms is not None else utc_now_ms()
+        return 0 <= (ts - created_ms) < PENDING_ENTRY_MIN_HOLD_SECONDS * 1000
 
     async def _pending_direct_strategy_id(self, symbol: str) -> str | None:
         """查找同币种未成交的 DIRECT 限价挂单策略，用于迁移重挂。"""

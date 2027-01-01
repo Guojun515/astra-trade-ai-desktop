@@ -177,7 +177,7 @@ def _prepare_main(
 
     launcher_module = importlib.import_module("astra_trade.launcher.main")
 
-    monkeypatch.setattr(launcher_module, "configure_logging", lambda: None)
+    monkeypatch.setattr(launcher_module, "configure_logging", lambda *_a, **_k: None)
     monkeypatch.setattr(launcher_module, "set_windows_app_user_model_id", lambda: None)
     monkeypatch.setattr(launcher_module, "ensure_runtime_dirs", lambda: None)
     monkeypatch.setattr(launcher_module, "time", SimpleNamespace(sleep=lambda _s: None))

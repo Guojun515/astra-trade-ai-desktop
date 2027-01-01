@@ -1,116 +1,139 @@
-"""交易模块 API 路由：账户、持仓、订单、盈亏分析与事件。"""
-# mypy: disable-error-code="no-any-return"
+"""交易模块 API 路由：账户、持仓、订单、盈亏分析与事件（标准静态 APIRouter）。"""
 
 from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Body, Depends, FastAPI, HTTPException, Query
+from fastapi import APIRouter, Depends, Query
 
-from astra_trade.backend.infra.context import GatewayContext
-from astra_trade.backend.modules.exchange import service as _exchange_service
+from astra_trade.backend.infra.http import AppError, BadRequestError, NotFoundError, require_auth
 from astra_trade.backend.modules.trading import service as _service
+from astra_trade.backend.modules.trading.api.dependencies import (
+    get_trading_runtime,
+    resolve_account_key,
+)
+from astra_trade.backend.modules.trading.models.dto import (
+    AccountSnapshotDTO,
+    AccountSummaryDTO,
+    ClosePositionRequest,
+    ClosePositionResponse,
+    OrderCancelResponse,
+    OrderDTO,
+    PnlAnalysisResponse,
+    PositionDTO,
+    TradeEventDTO,
+)
+
+router = APIRouter(tags=["trading"], dependencies=[Depends(require_auth)])
 
 
-def build_orders_router(ctx: GatewayContext, app: FastAPI) -> APIRouter:
-    """构建账户、持仓、订单、盈亏分析与事件路由。"""
-    router = APIRouter()
-    require_token = ctx.require_token
+@router.get("/api/account", response_model=AccountSnapshotDTO)
+async def account(
+    runtime: Any = Depends(get_trading_runtime),
+    selected: str | None = Depends(resolve_account_key),
+) -> AccountSnapshotDTO:
+    """账户余额。"""
+    try:
+        data = await _service.get_account_snapshot(runtime, selected)
+    except KeyError as exc:
+        raise NotFoundError(str(exc)) from exc
+    return AccountSnapshotDTO.model_validate(data)
 
-    def runtime() -> Any:
-        """读取交易运行时；未注入时返回 503。"""
-        if ctx.worker_runtime is None:
-            raise HTTPException(status_code=503, detail="后台服务暂不可用: 未注入交易运行时")
-        return ctx.worker_runtime
 
-    async def account_key(account_id: int | None) -> str | None:
-        """把账户主键解析为运行时键。"""
-        return await _exchange_service.account_key(account_id)
+@router.get("/api/accounts", response_model=list[AccountSummaryDTO])
+async def accounts(runtime: Any = Depends(get_trading_runtime)) -> list[AccountSummaryDTO]:
+    """已加载的交易所账户。"""
+    rows = _service.list_accounts(runtime)
+    return [AccountSummaryDTO.model_validate(row) for row in rows]
 
-    @router.get("/api/account", dependencies=[Depends(require_token)])
-    async def account(account_id: int | None = None) -> Any:
-        """账户余额。"""
-        selected = await account_key(account_id)
-        try:
-            return await _service.get_account_snapshot(runtime(), selected)
-        except KeyError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
 
-    @router.get("/api/accounts", dependencies=[Depends(require_token)])
-    async def accounts() -> Any:
-        """已加载的交易所账户。"""
-        return _service.list_accounts(runtime())
+@router.get("/api/positions", response_model=list[PositionDTO])
+async def positions(
+    runtime: Any = Depends(get_trading_runtime),
+    selected: str | None = Depends(resolve_account_key),
+) -> list[PositionDTO]:
+    """当前持仓。"""
+    try:
+        rows = await _service.list_positions(runtime, selected)
+    except KeyError as exc:
+        raise NotFoundError(str(exc)) from exc
+    return [PositionDTO.model_validate(row) for row in rows]
 
-    @router.get("/api/positions", dependencies=[Depends(require_token)])
-    async def positions(account_id: int | None = None) -> Any:
-        """当前持仓。"""
-        selected = await account_key(account_id)
-        try:
-            return await _service.list_positions(runtime(), selected)
-        except KeyError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
 
-    @router.get("/api/orders", dependencies=[Depends(require_token)])
-    async def orders(
-        limit: int = Query(default=100, ge=1, le=1000),
-        account_id: int | None = None,
-    ) -> Any:
-        """订单列表。"""
-        selected = await account_key(account_id)
-        try:
-            return await _service.list_orders(runtime(), selected, limit=limit)
-        except KeyError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
+@router.get("/api/orders", response_model=list[OrderDTO])
+async def orders(
+    limit: int = Query(default=100, ge=1, le=1000),
+    runtime: Any = Depends(get_trading_runtime),
+    selected: str | None = Depends(resolve_account_key),
+) -> list[OrderDTO]:
+    """订单列表。"""
+    try:
+        rows = await _service.list_orders(runtime, selected, limit=limit)
+    except KeyError as exc:
+        raise NotFoundError(str(exc)) from exc
+    return [OrderDTO.model_validate(row) for row in rows]
 
-    @router.get("/api/analysis/pnl", dependencies=[Depends(require_token)])
-    async def pnl_analysis(
-        days: int = Query(default=30, ge=1, le=365),
-        account_id: int | None = None,
-    ) -> Any:
-        """盈亏分析（按账户）。"""
-        selected = await account_key(account_id)
-        try:
-            return await _service.get_pnl_analysis(runtime(), selected, days)
-        except KeyError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
 
-    @router.get("/api/events", dependencies=[Depends(require_token)])
-    async def trade_events(
-        limit: int = Query(default=100, ge=1, le=1000),
-        account_id: int | None = None,
-    ) -> Any:
-        """策略执行与关键交易事件。"""
-        selected = await account_key(account_id)
-        try:
-            return await _service.list_events(runtime(), selected, limit=limit)
-        except KeyError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
+@router.get("/api/analysis/pnl", response_model=PnlAnalysisResponse)
+async def pnl_analysis(
+    days: int = Query(default=30, ge=1, le=365),
+    runtime: Any = Depends(get_trading_runtime),
+    selected: str | None = Depends(resolve_account_key),
+) -> PnlAnalysisResponse:
+    """盈亏分析（按账户）。"""
+    try:
+        data = await _service.get_pnl_analysis(runtime, selected, days)
+    except KeyError as exc:
+        raise NotFoundError(str(exc)) from exc
+    return PnlAnalysisResponse.model_validate(data)
 
-    @router.post("/api/orders/{local_order_id}/cancel", dependencies=[Depends(require_token)])
-    async def cancel_order(local_order_id: str, account_id: int | None = None) -> Any:
-        """撤销订单。"""
-        selected = await account_key(account_id)
-        try:
-            return await _service.cancel_order(runtime(), selected, local_order_id)
-        except HTTPException:
-            raise
-        except KeyError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
-        except Exception as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    @router.post("/api/positions/close", dependencies=[Depends(require_token)])
-    async def close_position(
-        body: dict[str, Any] = Body(...),
-        account_id: int | None = None,
-    ) -> Any:
-        """手动平仓。"""
-        selected = await account_key(account_id)
-        try:
-            return await _service.close_position(runtime(), selected, body)
-        except HTTPException:
-            raise
-        except Exception as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+@router.get("/api/events", response_model=list[TradeEventDTO])
+async def trade_events(
+    limit: int = Query(default=100, ge=1, le=1000),
+    runtime: Any = Depends(get_trading_runtime),
+    selected: str | None = Depends(resolve_account_key),
+) -> list[TradeEventDTO]:
+    """策略执行与关键交易事件。"""
+    try:
+        rows = await _service.list_events(runtime, selected, limit=limit)
+    except KeyError as exc:
+        raise NotFoundError(str(exc)) from exc
+    return [TradeEventDTO.model_validate(row) for row in rows]
 
-    return router
+
+@router.post("/api/orders/{local_order_id}/cancel", response_model=OrderCancelResponse)
+async def cancel_order(
+    local_order_id: str,
+    runtime: Any = Depends(get_trading_runtime),
+    selected: str | None = Depends(resolve_account_key),
+) -> OrderCancelResponse:
+    """撤销订单。"""
+    try:
+        data = await _service.cancel_order(runtime, selected, local_order_id)
+    except AppError:
+        raise
+    except KeyError as exc:
+        raise NotFoundError(str(exc)) from exc
+    except Exception as exc:
+        raise BadRequestError(str(exc)) from exc
+    return OrderCancelResponse.model_validate(data)
+
+
+@router.post("/api/positions/close", response_model=ClosePositionResponse)
+async def close_position(
+    body: ClosePositionRequest,
+    runtime: Any = Depends(get_trading_runtime),
+    selected: str | None = Depends(resolve_account_key),
+) -> ClosePositionResponse:
+    """手动平仓。"""
+    try:
+        data = await _service.close_position(runtime, selected, body.model_dump())
+    except AppError:
+        raise
+    except Exception as exc:
+        raise BadRequestError(str(exc)) from exc
+    return ClosePositionResponse.model_validate(data)
+
+
+__all__ = ["router"]

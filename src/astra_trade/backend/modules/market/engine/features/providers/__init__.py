@@ -22,6 +22,9 @@ if TYPE_CHECKING:
         SwingPoint as SwingPoint,
     )
     from astra_trade.backend.modules.market.engine.features.providers.structure import (
+        compute_structure_snapshots as compute_structure_snapshots,
+    )
+    from astra_trade.backend.modules.market.engine.features.providers.structure import (
         find_confirmed_swings as find_confirmed_swings,
     )
     from astra_trade.backend.modules.market.engine.features.providers.talib_provider import (
@@ -39,6 +42,7 @@ _EXPORT_MODULES: dict[str, str] = {
     "StructureFeatureProvider": "astra_trade.backend.modules.market.engine.features.providers.structure",
     "SwingPoint": "astra_trade.backend.modules.market.engine.features.providers.structure",
     "TaLibFeatureProvider": "astra_trade.backend.modules.market.engine.features.providers.talib_provider",
+    "compute_structure_snapshots": "astra_trade.backend.modules.market.engine.features.providers.structure",
     "find_confirmed_swings": "astra_trade.backend.modules.market.engine.features.providers.structure",
 }
 
@@ -59,5 +63,6 @@ __all__ = [
     "StructureFeatureProvider",
     "SwingPoint",
     "TaLibFeatureProvider",
+    "compute_structure_snapshots",
     "find_confirmed_swings",
 ]

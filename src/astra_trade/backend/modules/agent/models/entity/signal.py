@@ -104,15 +104,16 @@ class SetupConfigRow(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     exchange_id: Mapped[int] = mapped_column(Integer, default=0, index=True)
     account_id: Mapped[int] = mapped_column(Integer, default=0, index=True)
-    mode: Mapped[str] = mapped_column(String(16), default="shadow")  # off / shadow / live
+    mode: Mapped[str] = mapped_column(String(16), default="off")  # off / live
     scan_profile: Mapped[str] = mapped_column(String(16), default="swing")
     trend_timeframe: Mapped[str] = mapped_column(String(16), default="1d")
     structure_timeframe: Mapped[str] = mapped_column(String(16), default="4h")
     trigger_timeframe: Mapped[str] = mapped_column(String(16), default="1h")
-    bar_close_delay_seconds: Mapped[int] = mapped_column(Integer, default=20)
+    bar_close_delay_seconds: Mapped[int] = mapped_column(Integer, default=2)
     enabled_setups_json: Mapped[str] = mapped_column(
         Text, default='["trend_pullback","range_reversion"]'
     )
+    symbols_json: Mapped[str] = mapped_column(Text, default="[]")
     min_score: Mapped[int] = mapped_column(Integer, default=60)
     min_rr: Mapped[Decimal] = mapped_column(Numeric(10, 4), default=Decimal("2.0"))
     fee_rate: Mapped[Decimal] = mapped_column(Numeric(10, 6), default=Decimal("0.0004"))
@@ -148,4 +149,30 @@ class FactorReport(Base):
     evaluated_at_ms: Mapped[int] = mapped_column(BigInteger, default=utc_now_ms, index=True)
 
 
-__all__ = ["FactorReport", "MarketSignal", "SetupConfigRow", "SignalOutcome"]
+class GateConfigRow(Base):
+    """账户级入场闸门独立配置表（每账户 × 每条闸门一行）。
+
+    仅保存用户启停开关、排序与私有参数 JSON；规则逻辑、说明与参数边界由代码
+    ``GATE_RULE_SPECS`` 维护，公共全局参数（``fee_rate`` / ``risk_per_trade_pct``）
+    只读引用顶层配置，严禁写入本表。
+    """
+
+    __tablename__ = "gate_config"
+    __table_args__ = (
+        UniqueConstraint(
+            "exchange_id", "account_id", "gate_code", name="uq_gate_config_account_code"
+        ),
+        Index("ix_gate_config_account_order", "exchange_id", "account_id", "priority_order"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    exchange_id: Mapped[int] = mapped_column(Integer, default=0)
+    account_id: Mapped[int] = mapped_column(Integer, default=0)
+    gate_code: Mapped[str] = mapped_column(String(32))
+    priority_order: Mapped[int] = mapped_column(Integer, default=100)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    params_json: Mapped[str] = mapped_column(Text, default="{}")
+    updated_at_ms: Mapped[int] = mapped_column(BigInteger, default=utc_now_ms, onupdate=utc_now_ms)
+
+
+__all__ = ["FactorReport", "GateConfigRow", "MarketSignal", "SetupConfigRow", "SignalOutcome"]

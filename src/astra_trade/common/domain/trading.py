@@ -10,7 +10,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from decimal import Decimal
 from enum import StrEnum
-from typing import Any
+from typing import Any, Literal
 
 from astra_trade.common.domain.errors import InvalidOrderTransition
 from astra_trade.common.utils.time import utc_now_ms
@@ -292,6 +292,7 @@ class ExchangeOrder:
     order_type: OrderType = OrderType.LIMIT
     client_order_id: str = ""
     reduce_only: bool = False
+    updated_at_ms: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -423,6 +424,77 @@ class CancelOutcome:
 
 
 @dataclass(frozen=True, slots=True)
+class ExecutionPolicy:
+    """下单执行策略（支持 Maker 优先降费与超时撤单/IOC 回退）。"""
+
+    mode: Literal["market", "limit", "post_only"] = "limit"
+    post_only_timeout_ms: int = 15_000
+    on_timeout: Literal["cancel", "fallback_ioc"] = "cancel"
+
+    def apply(self, request: OrderRequest) -> OrderRequest:
+        """按执行策略改写订单请求并完整保留关键字段（``client_order_id``/``leverage``/``notional``）。"""
+        if self.mode == "post_only":
+            if request.order_type is not OrderType.LIMIT:
+                return request
+            meta = dict(request.metadata)
+            meta["execution_policy"] = {
+                "mode": self.mode,
+                "post_only_timeout_ms": self.post_only_timeout_ms,
+                "on_timeout": self.on_timeout,
+            }
+            return OrderRequest(
+                symbol=request.symbol,
+                side=request.side,
+                volume=request.volume,
+                order_type=OrderType.POST_ONLY,
+                position_side=request.position_side,
+                price=request.price,
+                reduce_only=request.reduce_only,
+                margin_mode=request.margin_mode,
+                time_in_force=TimeInForce.GTC,
+                idempotency_key=request.idempotency_key,
+                client_order_id=request.client_order_id,
+                strategy_id=request.strategy_id,
+                metadata=meta,
+                leverage=request.leverage,
+                notional=request.notional,
+                stop_loss_price=request.stop_loss_price,
+                take_profit_price=request.take_profit_price,
+                stop_loss_limit_price=request.stop_loss_limit_price,
+                take_profit_limit_price=request.take_profit_limit_price,
+            )
+        if self.mode == "market" and request.order_type is not OrderType.MARKET:
+            meta = dict(request.metadata)
+            meta["execution_policy"] = {
+                "mode": self.mode,
+                "post_only_timeout_ms": self.post_only_timeout_ms,
+                "on_timeout": self.on_timeout,
+            }
+            return OrderRequest(
+                symbol=request.symbol,
+                side=request.side,
+                volume=request.volume,
+                order_type=OrderType.MARKET,
+                position_side=request.position_side,
+                price=None,
+                reduce_only=request.reduce_only,
+                margin_mode=request.margin_mode,
+                time_in_force=TimeInForce.IOC,
+                idempotency_key=request.idempotency_key,
+                client_order_id=request.client_order_id,
+                strategy_id=request.strategy_id,
+                metadata=meta,
+                leverage=request.leverage,
+                notional=request.notional,
+                stop_loss_price=request.stop_loss_price,
+                take_profit_price=request.take_profit_price,
+                stop_loss_limit_price=request.stop_loss_limit_price,
+                take_profit_limit_price=request.take_profit_limit_price,
+            )
+        return request
+
+
+@dataclass(frozen=True, slots=True)
 class ReconcileReport:
     """启动对账结果。"""
 
@@ -437,6 +509,7 @@ __all__ = [
     "AccountSnapshot",
     "CancelOutcome",
     "ExchangeOrder",
+    "ExecutionPolicy",
     "FillSnapshot",
     "OrderRequest",
     "OrderSide",

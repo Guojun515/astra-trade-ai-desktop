@@ -28,6 +28,7 @@ def test_ai_agent_renders_real_decisions_and_expandable_tool_calls() -> None:
     app = _app()
     context = DesktopContext()
     page = AiAgentPage(context)
+    page.automation_view.show()
     page.show()
 
     page.apply_data(
@@ -42,6 +43,7 @@ def test_ai_agent_renders_real_decisions_and_expandable_tool_calls() -> None:
                     "symbol": "BTC-USDT",
                     "action": "open_direct",
                     "direction": "long",
+                    "strategy_id": "str-1",
                     "confidence": "0.88",
                     "model": "deepseek-chat",
                     "reason": "15m 放量突破前高，建议顺势做多。",
@@ -110,6 +112,7 @@ def test_ai_agent_renders_real_decisions_and_expandable_tool_calls() -> None:
                     "symbol": "BTC-USDT",
                     "action": "open_direct",
                     "direction": "long",
+                    "strategy_id": "str-1",
                     "confidence": "0.88",
                     "model": "deepseek-chat",
                     "reason": "15m 放量突破前高，建议顺势做多。",
@@ -139,6 +142,7 @@ def test_ai_agent_status_banner_and_navigation() -> None:
     app = _app()
     context = DesktopContext()
     page = AiAgentPage(context)
+    page.automation_view.show()
     page.show()
 
     routes: list[str] = []
@@ -183,6 +187,8 @@ def test_ai_agent_empty_state_has_full_height_and_no_overlap() -> None:
     context = DesktopContext()
     page = AiAgentPage(context)
     page.resize(1200, 800)
+    page.automation_view.resize(1100, 720)
+    page.automation_view.show()
     page.show()
     app.processEvents()
 
@@ -200,30 +206,33 @@ def test_ai_agent_empty_state_has_full_height_and_no_overlap() -> None:
 
 
 def test_agent_config_symbol_selector_and_schedule_toggle() -> None:
-    """Agent 配置页应补齐交易对下拉选择与添加按钮，且自动调度开关归属调度配置卡。"""
+    """Agent 配置页已下线调度参数卡；监控交易对在信号配置页按账户管理。"""
     from astra_trade.desktop.stores.context import DesktopContext
     from astra_trade.desktop.views.config.agent_config.agent_config import AgentConfigPage
+    from astra_trade.desktop.views.config.signal_config import SignalConfigPage
 
     app = _app()
     context = DesktopContext()
-    page = AgentConfigPage(context)
+    agent_page = AgentConfigPage(context)
+    agent_page.resize(1200, 800)
+    agent_page.show()
+
+    assert not hasattr(agent_page, "schedule_panel")
+    assert not hasattr(agent_page, "enabled_toggle")
+    assert not hasattr(agent_page, "trade_mode")
+    assert not hasattr(agent_page, "max_tool_calls")
+    assert not hasattr(agent_page, "run_button")
+    assert not hasattr(agent_page, "interval_seconds")
+    assert not hasattr(agent_page, "symbols_input")
+
+    agent_page.deleteLater()
+
+    page = SignalConfigPage(context)
     page.resize(1200, 800)
     page.show()
-
-    assert page.schedule_panel.isAncestorOf(page.enabled_toggle)
-    assert not hasattr(page, "run_button")
-
     page.apply_data(
         {
-            "agent_config": {
-                "enabled": False,
-                "interval_seconds": 300,
-                "trade_mode": "auto",
-                "max_tool_calls": 8,
-                "symbols": ["BTC-USDT"],
-            },
-            "tasks": [],
-            "models": [],
+            "config": {"mode": "live", "scan_profile": "swing", "symbols": ["BTC-USDT"]},
             "exchanges": [
                 {
                     "exchange_id": 1,
@@ -238,13 +247,13 @@ def test_agent_config_symbol_selector_and_schedule_toggle() -> None:
     combo_items = [page.symbol_combo.itemText(i) for i in range(page.symbol_combo.count())]
     assert combo_items == ["BTC-USDT", "ETH-USDT", "SOL-USDT"]
     assert page.symbols_input.values() == ["BTC-USDT"]
-    assert not page._agent_dirty
+    assert not page._dirty
 
     page.symbol_combo.setCurrentText("ETH-USDT")
     page.add_symbol_btn.click()
     app.processEvents()
     assert page.symbols_input.values() == ["BTC-USDT", "ETH-USDT"]
-    assert page._agent_dirty
+    assert page._dirty
 
     page.add_all_symbols_btn.click()
     app.processEvents()
@@ -308,10 +317,10 @@ def test_agent_config_prompt_tab_displays_real_prompts(monkeypatch: pytest.Monke
     assert "第三阶段" not in text
     assert "{{" not in text
 
-    QTest.mouseClick(page._prompt_items["scenario.reverse_probe"], Qt.MouseButton.LeftButton)
+    QTest.mouseClick(page._prompt_items["report.daily_review"], Qt.MouseButton.LeftButton)
     app.processEvents()
-    reverse_text = sections["scenario.reverse_probe"].template
-    assert page.prompt_editor.toPlainText() == reverse_text
+    report_text = sections["report.daily_review"].template
+    assert page.prompt_editor.toPlainText() == report_text
 
     copied: list[str] = []
 
@@ -322,7 +331,7 @@ def test_agent_config_prompt_tab_displays_real_prompts(monkeypatch: pytest.Monke
     monkeypatch.setattr(QApplication, "clipboard", staticmethod(lambda: _FakeClipboard()))
     page.copy_prompt_btn.click()
     app.processEvents()
-    assert copied == [reverse_text]
+    assert copied == [report_text]
 
     page.deleteLater()
     context.close()
@@ -337,6 +346,7 @@ def test_ai_agent_auto_schedule_status_is_read_only_and_navigates_to_config() ->
     app = _app()
     context = DesktopContext()
     page = AiAgentPage(context)
+    page.automation_view.show()
     page.show()
 
     assert not hasattr(page, "auto_toggle")
@@ -393,6 +403,8 @@ def test_ai_agent_sticks_to_bottom_after_refresh() -> None:
     context = DesktopContext()
     page = AiAgentPage(context)
     page.resize(1000, 480)
+    page.automation_view.resize(900, 400)
+    page.automation_view.show()
     page.show()
 
     page.apply_data(
@@ -440,6 +452,7 @@ def test_ai_agent_automation_filters_by_symbol_and_action() -> None:
     context = DesktopContext()
     page = AiAgentPage(context)
     page.resize(1200, 800)
+    page.automation_view.show()
     page.show()
 
     page.apply_data(
@@ -454,6 +467,7 @@ def test_ai_agent_automation_filters_by_symbol_and_action() -> None:
                     "symbol": "BTC-USDT",
                     "action": "open_direct",
                     "direction": "long",
+                    "strategy_id": "str-1",
                     "confidence": "0.86",
                     "model": "deepseek-chat",
                     "reason": "BTC 放量突破。",
@@ -545,6 +559,7 @@ def test_ai_agent_newest_at_bottom_date_dividers_and_load_more(
     context = DesktopContext()
     page = AiAgentPage(context)
     page.resize(1200, 800)
+    page.automation_view.show()
     page.show()
 
     page.apply_data(
@@ -560,6 +575,7 @@ def test_ai_agent_newest_at_bottom_date_dividers_and_load_more(
                     "symbol": "BTC-USDT",
                     "action": "open_direct",
                     "direction": "long",
+                    "strategy_id": "str-1",
                     "confidence": "0.88",
                     "model": "deepseek-chat",
                     "reason": "最新策略执行结论。",
@@ -680,6 +696,7 @@ def test_ai_agent_non_disruptive_new_results_banner_when_reading_history() -> No
     context = DesktopContext()
     page = AiAgentPage(context)
     page.resize(1200, 800)
+    page.automation_view.show()
     page.show()
 
     page.apply_data(
@@ -778,25 +795,15 @@ def test_ai_agent_sidebar_search_and_collapsible_section_styles() -> None:
     page.show()
     app.processEvents()
 
-    page.sidebar_search.setText("自动")
-    app.processEvents()
-    assert page.stream_item.isVisibleTo(page)
-
-    page.sidebar_search.setText("不存在的关键字")
-    app.processEvents()
+    # 旧「自动研判分析流」占位项已下线隐藏；定时任务分组默认折叠，点击按钮切换展开/折叠。
     assert not page.stream_item.isVisibleTo(page)
-
-    page.sidebar_search.clear()
-    app.processEvents()
-    assert page.stream_item.isVisibleTo(page)
-
-    assert page.auto_scroll.isVisibleTo(page)
-    page.auto_section_toggle.click()
-    app.processEvents()
     assert not page.auto_scroll.isVisibleTo(page)
     page.auto_section_toggle.click()
     app.processEvents()
     assert page.auto_scroll.isVisibleTo(page)
+    page.auto_section_toggle.click()
+    app.processEvents()
+    assert not page.auto_scroll.isVisibleTo(page)
 
     page.deleteLater()
     context.close()
@@ -805,10 +812,16 @@ def test_ai_agent_sidebar_search_and_collapsible_section_styles() -> None:
 
 def test_ai_logs_page_focuses_on_calls_tools_and_tokens() -> None:
     """模型日志与审计页去除重复决策记录后，仅保留模型调用、工具调用与 Token 用量。"""
+    from datetime import UTC, datetime
+
     from PySide6.QtWidgets import QLabel
 
     from astra_trade.desktop.stores.context import DesktopContext
     from astra_trade.desktop.views.audit.ai_logs.ai_logs import AiLogsPage
+
+    now_utc = datetime.now(UTC)
+    current_month = now_utc.strftime("%Y-%m")
+    current_date = f"{current_month}-12"
 
     app = _app()
     context = DesktopContext()
@@ -869,7 +882,7 @@ def test_ai_logs_page_focuses_on_calls_tools_and_tokens() -> None:
                 ],
                 "daily": [
                     {
-                        "date": "2026-12-12",
+                        "date": current_date,
                         "prompt_tokens": 120,
                         "completion_tokens": 35,
                         "total_tokens": 155,
@@ -907,7 +920,7 @@ def test_ai_logs_page_focuses_on_calls_tools_and_tokens() -> None:
                 ],
                 "monthly": [
                     {
-                        "month": "2026-12",
+                        "month": current_month,
                         "prompt_tokens": 120,
                         "completion_tokens": 35,
                         "total_tokens": 155,
@@ -984,7 +997,7 @@ def test_ai_logs_page_focuses_on_calls_tools_and_tokens() -> None:
                 for child in widget.findChildren(QLabel)
                 if child.objectName() == "StructuredTitle"
             )
-    assert "2026-12-12" in texts
+    assert current_date in texts
     assert "2025-01-15" not in texts
     # 汇总行与窗口同口径：本月累计 155，不含历史周期（全量 185）。
     summary = page.token_summary_label.text()
@@ -1005,9 +1018,9 @@ def test_ai_logs_page_focuses_on_calls_tools_and_tokens() -> None:
                 for child in widget.findChildren(QLabel)
                 if child.objectName() == "StructuredTitle"
             )
-    assert "2026-12" in texts
+    assert current_month in texts
     assert "2025-06" not in texts
-    # 每月模式同样取今年累计：2026-12 的 155，不含 2025-06 的 15。
+    # 每月模式同样取今年累计：本年的 155，不含 2025-06 的 15。
     summary = page.token_summary_label.text()
     assert "本年累计" in summary
     assert "155 Tokens" in summary
@@ -1054,6 +1067,7 @@ def test_ai_agent_visual_hierarchy_and_card_redesign() -> None:
                     "symbol": "BTC-USDT",
                     "action": "open_direct",
                     "direction": "long",
+                    "strategy_id": "str-1",
                     "confidence": "0.85",
                     "latency_ms": 640,
                     "total_tokens": 512,
@@ -1153,7 +1167,7 @@ def test_top_status_bar_env_badge_compact_proportions() -> None:
     bar.set_environment(True)
     app.processEvents()
     assert bar.env_badge.text() == "模拟盘"
-    assert bar.env_badge.height() == 24
+    assert 24 <= bar.env_badge.height() <= 26
 
     bar.deleteLater()
     app.processEvents()

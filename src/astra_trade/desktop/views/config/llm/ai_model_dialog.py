@@ -108,11 +108,15 @@ class AIModelDialog(QDialog):
             for v in (raw_efforts if isinstance(raw_efforts, (list, tuple)) else ())
             if str(v).strip()
         }
-        init_default_effort = str(
-            self._model.get("default_reasoning_effort")
-            or extra.get("default_reasoning_effort")
-            or ""
-        ).strip().lower()
+        init_default_effort = (
+            str(
+                self._model.get("default_reasoning_effort")
+                or extra.get("default_reasoning_effort")
+                or ""
+            )
+            .strip()
+            .lower()
+        )
         self._effort_options: tuple[tuple[str, str], ...] = (
             ("none", "关闭"),
             ("minimal", "极低"),
@@ -204,9 +208,7 @@ class AIModelDialog(QDialog):
     def payload(self) -> dict[str, Any]:
         """生成 API 请求体。"""
         extra = dict(self._model["extra"]) if isinstance(self._model.get("extra"), dict) else {}
-        efforts = [
-            code for code, _ in self._effort_options if self.effort_checks[code].isChecked()
-        ]
+        efforts = [code for code, _ in self._effort_options if self.effort_checks[code].isChecked()]
         default_effort = str(self.default_effort_combo.currentData() or "")
         if default_effort and default_effort not in efforts:
             default_effort = ""
