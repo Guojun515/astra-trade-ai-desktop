@@ -327,22 +327,19 @@ def test_risk_form_keeps_unsaved_edits_on_auto_refresh() -> None:
         "atr_multiplier": "2",
         "take_profit_mode": "AGENT",
         "enable_trading": True,
-        "reverse_probe_enabled": False,
-        "reverse_min_confidence": "0.6",
-        "reverse_cooldown_seconds": 900,
         "global_stop": False,
     }
     page.apply_data({"config": config, "records": [], "fetched_at_ms": 1_000})
 
-    # 用户改了单笔上限并打开反向研判，但还没保存。
+    # 用户改了单笔上限并切换系统交易开关，但还没保存。
     page.max_position_amount.setValue(400)
-    page.reverse_probe_enabled.setChecked(True)
+    page.enable_trading.setChecked(False)
     assert page._dirty is True
 
     # 10 秒定时刷新带着后台配置回来：表单必须保持用户的编辑。
     page.apply_data({"config": config, "records": [], "fetched_at_ms": 2_000})
     assert page.max_position_amount.value() == pytest.approx(400)
-    assert page.reverse_probe_enabled.isChecked() is True
+    assert page.enable_trading.isChecked() is False
     assert "未保存" in page.status.text()
 
     # 全局停止属于只读展示，未保存时也要跟随后台更新。
@@ -355,7 +352,7 @@ def test_risk_form_keeps_unsaved_edits_on_auto_refresh() -> None:
     page.reset_form()
     assert page._dirty is False
     assert page.max_position_amount.value() == pytest.approx(1000)
-    assert page.reverse_probe_enabled.isChecked() is False
+    assert page.enable_trading.isChecked() is True
 
     page.deleteLater()
     context.close()
@@ -384,9 +381,6 @@ def test_risk_form_drops_response_started_before_save() -> None:
         "atr_multiplier": "2",
         "take_profit_mode": "AGENT",
         "enable_trading": True,
-        "reverse_probe_enabled": False,
-        "reverse_min_confidence": "0.6",
-        "reverse_cooldown_seconds": 900,
         "global_stop": False,
     }
     page.apply_data(

@@ -107,4 +107,8 @@ jobs:
           tests/unit/test_event_hub.py
           tests/unit/test_config_change_service.py
           tests/unit/test_signal_repository.py
+          tests/unit/test_agent.py
+          tests/unit/test_stage_c_review_and_limit_entry.py
+          tests/unit/test_m5_ui_and_backend.py
+          tests/unit/test_launcher.py
           -q

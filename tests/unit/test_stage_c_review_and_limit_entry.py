@@ -1,33 +1,25 @@
-"""阶段 C 单元测试：LLM 复核协议、以损定仓、二次闸门、限价挂单看守、反手与 Intel 治理。"""
+"""阶段 C 单元测试：LLM 复核协议、以损定仓、二次闸门与限价挂单看守。"""
 
 from __future__ import annotations
 
 from dataclasses import replace
 from decimal import Decimal
-from pathlib import Path
 from typing import Any
 
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from astra_trade.backend.infra.db.model_registry import Base
 from astra_trade.backend.modules.agent.auto.common.context import AgentContext
 from astra_trade.backend.modules.agent.auto.common.decision import AgentAction, AgentDecision
-from astra_trade.backend.modules.agent.auto.job import ScanSymbolResult
 from astra_trade.backend.modules.agent.auto.service import AgentService
 from astra_trade.backend.modules.agent.auto.workflow.result import WorkflowResult
 from astra_trade.backend.modules.agent.common.limits import compute_risk_position_size
 from astra_trade.backend.modules.agent.prompts.composer import PromptComposer
 from astra_trade.backend.modules.agent.repository.agent_repository import AgentRepository
 from astra_trade.backend.modules.agent.repository.signal_repository import SignalRepository
-from astra_trade.backend.modules.intel.repository.intel_repository import IntelRepository
-from astra_trade.backend.modules.intel.service.detector import AnomalyDetector
-from astra_trade.backend.modules.market.engine.features.profile import resolve_scan_profile
-from astra_trade.backend.modules.market.engine.features.regime import MarketRegime
 from astra_trade.backend.modules.trading.engine.direct.engine import DirectStrategyEngine
 from astra_trade.backend.modules.trading.repository.risk_repository import RiskRepository
 from astra_trade.backend.modules.trading.repository.strategy_repository import StrategyRepository
 from astra_trade.backend.modules.trading.service.risk_service import RiskManager
-from astra_trade.common.domain.agent import AgentTradeMode
 from astra_trade.common.domain.risk import RiskConfig, TakeProfitMode
 from astra_trade.common.domain.strategy import (
     DirectConfig,
@@ -198,12 +190,12 @@ async def test_executor_second_gate_drift_veto_and_pending_entry(
         async def run(self, context: AgentContext) -> WorkflowResult:
             return WorkflowResult(decision=self._decision, model="test")
 
-    # 1) LLM 否决 -> market_signal 标记为 vetoed。
+    # 1) 0.2.3 已移除 LLM_VETO 同步审单否决分支：HOLD 不再将 candidate 改写为 vetoed。
     await _seed("sig_veto")
     svc_veto = AgentService(
         agent_repo,
         _MockBackend("100.1"),  # type: ignore[arg-type]
-        _FixedWorkflow(AgentDecision(action=AgentAction.HOLD, reason="宏观利空否决")),  # type: ignore[arg-type]
+        _FixedWorkflow(AgentDecision(action=AgentAction.HOLD, reason="观望")),  # type: ignore[arg-type]
         signal_repository=signal_repo,
     )
     await svc_veto.run_cycle(
@@ -211,7 +203,7 @@ async def test_executor_second_gate_drift_veto_and_pending_entry(
         trigger={"reason": "setup_candidate", "symbols": ["BTC-USDT"], "signal_id": "sig_veto"},
     )
     s_veto = await signal_repo.get_signal("sig_veto")
-    assert s_veto is not None and s_veto["status"] == "vetoed"
+    assert s_veto is not None and s_veto["status"] == "candidate"
 
     # 2) 二次闸门 G10_PRICE_DRIFT：现价已拉飞至 103 -> 拒绝下单。
     await _seed("sig_drift")
@@ -797,74 +789,6 @@ async def test_direct_limit_entry_watcher_fill_and_expiry(
     assert len(trading.canceled) == 1
 
 
-async def test_reverse_probe_scanner_driven_and_intel_ignores_funding_rate(
-    session_factory: async_sessionmaker[AsyncSession],
-    tmp_path: Path,
-) -> None:
-    """平仓反手在无反向结构候选时 0 Token 跳过；Intel 不再因资金费率极值唤醒 Agent。"""
-    agent_repo = AgentRepository(session_factory)
-    signal_repo = SignalRepository(session_factory)
-    await signal_repo.update_setup_config({"mode": "live"})
-
-    class _NoSetupScanner:
-        async def scan_symbol(self, symbol: str, **kwargs: Any) -> ScanSymbolResult:
-            return ScanSymbolResult(
-                symbol=symbol,
-                profile=resolve_scan_profile("swing"),
-                regime=MarketRegime.TREND_DOWN,
-                mode="live",
-                winner=None,
-            )
-
-    class _Backend:
-        async def get_risk_config(self) -> dict[str, Any]:
-            return {"reverse_probe_enabled": True, "reverse_min_confidence": "0.6"}
-
-        async def get_strategies(self) -> list[dict[str, Any]]:
-            return []
-
-        async def get_position(self, symbol: str | None = None) -> list[dict[str, Any]]:
-            return []
-
-    llm_called = 0
-
-    class _Workflow:
-        async def run(self, context: AgentContext) -> WorkflowResult:
-            nonlocal llm_called
-            llm_called += 1
-            return WorkflowResult(decision=AgentDecision(action=AgentAction.HOLD), model="t")
-
-    svc = AgentService(
-        agent_repo,
-        _Backend(),  # type: ignore[arg-type]
-        _Workflow(),  # type: ignore[arg-type]
-        signal_repository=signal_repo,
-        scanner=_NoSetupScanner(),
-    )
-    await svc._maybe_reverse_probe(
-        AgentDecision(action=AgentAction.EARLY_EXIT, symbol="BTC-USDT", strategy_id="str_1"),
-        closed_side="long",
-        trade_mode=AgentTradeMode.AUTO,
-        execution_id="ex_1",
-    )
-    assert llm_called == 0
-
-    # Intel AnomalyDetector：极端资金费率不再触发唤醒。
-    intel_engine = create_async_engine(f"sqlite+aiosqlite:///{(tmp_path / 'intel.db').as_posix()}")
-    async with intel_engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
-    intel_sf = async_sessionmaker(intel_engine, expire_on_commit=False)
-    intel_repo = IntelRepository(intel_sf)
-    detector = AnomalyDetector(intel_repo)
-    triggered = await detector.evaluate_and_trigger(
-        watched_symbols=["BTC-USDT"],
-        new_items=[],
-        derivatives_by_symbol={"BTC-USDT": {"funding_rate": "0.005"}},
-    )
-    await intel_engine.dispose()
-    assert triggered is False
-
-
 async def test_direct_signal_lifecycle_sync_on_fill_stop_and_close(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
@@ -924,6 +848,13 @@ async def test_direct_signal_lifecycle_sync_on_fill_stop_and_close(
 
         async def get_order(self, local_order_id: str) -> OrderSnapshot | None:
             return self.orders.get(local_order_id)
+
+        async def cancel(self, local_order_id: str) -> OrderSnapshot | None:
+            snap = self.orders.get(local_order_id)
+            if snap is not None:
+                snap = replace(snap, status=OrderStatus.CANCELED)
+                self.orders[local_order_id] = snap
+            return snap
 
         async def positions(self, symbol: str | None = None) -> list[Any]:
             return []

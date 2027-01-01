@@ -37,6 +37,7 @@ def describe_http_error(status: int, body: str) -> str:
         or "invalid_api_key" in probe
         or "invalid api key" in probe
         or "http 401" in probe
+        or _has_attempt_status(body, {401, 403})
     ):
         hint = "认证失败，请检查 API Key 是否正确或已过期"
     elif status == 402 or "insufficient balance" in probe or "insufficient_quota" in probe:
@@ -98,6 +99,22 @@ def _pick_detail(data: Any) -> str:
         if err_param:
             return err_param
     return top_param
+
+
+def _has_attempt_status(body: str, statuses: set[int]) -> bool:
+    """检查代理网关 ``error.attempts`` 列表中是否包含指定 HTTP 状态码（不泄露内部诊断）。"""
+    text = body.strip()
+    if not text.startswith("{"):
+        return False
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return False
+    error = data.get("error") if isinstance(data, dict) else None
+    attempts = error.get("attempts") if isinstance(error, dict) else None
+    if not isinstance(attempts, list):
+        return False
+    return any(isinstance(item, dict) and item.get("status") in statuses for item in attempts)
 
 
 def _shorten(text: str, limit: int = _DETAIL_LIMIT) -> str:

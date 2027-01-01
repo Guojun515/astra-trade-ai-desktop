@@ -29,7 +29,7 @@ from astra_trade.backend.modules.agent.auto.workflow.json_parser import (
 from astra_trade.backend.modules.agent.auto.workflow.result import WorkflowResult
 from astra_trade.backend.modules.agent.repository.agent_repository import AgentRepository
 from astra_trade.backend.modules.agent.tools.builtin.builder import build_tool_registry
-from astra_trade.backend.modules.agent.tools.common.definition import ToolError
+from astra_trade.backend.modules.agent.tools.common.definition import ToolDefinition
 from astra_trade.backend.modules.llm.adapters.openai_client import OpenAIClient
 from astra_trade.backend.modules.llm.errors import LlmInvalidResponse, LlmUnavailable
 from astra_trade.backend.modules.llm.models.dto.model_response import ModelResponse
@@ -413,17 +413,27 @@ async def test_workflow_caps_total_tool_calls_across_a_batch() -> None:
 
 
 async def test_workflow_blocks_write_tools_and_injects_read_only_schema() -> None:
-    """验证工具循环不能直接创建策略，系统消息只暴露只读工具。"""
+    """验证工具循环不能调用 L2 写操作工具，系统消息只暴露只读工具。"""
     backend = FakeBackend()
     registry = build_tool_registry(backend)  # type: ignore[arg-type]
+
+    async def _noop_write(_args: dict[str, Any]) -> dict[str, Any]:
+        backend.created.append(_args)
+        return {"ok": True}
+
+    registry.register(
+        ToolDefinition(
+            name="dummy_write",
+            description="测试用写操作工具",
+            schema={"type": "object", "properties": {}},
+            handler=_noop_write,
+            risk_level="L2",
+            enabled_for=("chat",),
+        )
+    )
     llm = FakeLlm(
         [
-            json.dumps(
-                {
-                    "tool": "create_strategy",
-                    "arguments": {"mode": "DIRECT", "symbol": "BTC-USDT"},
-                }
-            ),
+            json.dumps({"tool": "dummy_write", "arguments": {}}),
             json.dumps({"action": "hold", "reason": "等待执行层处理"}),
         ]
     )
@@ -433,25 +443,12 @@ async def test_workflow_blocks_write_tools_and_injects_read_only_schema() -> Non
 
     assert backend.created == []
     assert result.tool_calls[0].error
-    assert "写操作" in result.tool_calls[0].error
-    read_only_names = {spec["name"] for spec in workflow._tools.specs(write=False, consumer="auto")}
+    read_only_names = {
+        spec["name"] for spec in workflow._tools.specs(max_risk_level="L1", scope="chat")
+    }
     assert "get_market_data" in read_only_names
+    assert "dummy_write" not in read_only_names
     assert "create_strategy" not in read_only_names
-
-
-async def test_create_strategy_tool_rejects_failed_preflight() -> None:
-    """验证风控预检未通过时工具不会创建策略。"""
-    backend = FakeBackend()
-    backend.preflight_reason = "超出限额"
-    registry = build_tool_registry(backend)  # type: ignore[arg-type]
-
-    with pytest.raises(ToolError, match="超出限额"):
-        await registry.call(
-            "create_strategy",
-            {"mode": "DIRECT", "symbol": "BTC-USDT", "direction": "long", "amount": 100},
-        )
-
-    assert backend.created == []
 
 
 async def test_calculate_grid_tool_does_not_duplicate_symbol() -> None:
@@ -462,7 +459,9 @@ async def test_calculate_grid_tool_does_not_duplicate_symbol() -> None:
         "calculate_grid",
         {"symbol": "BTC-USDT", "grid_mode": "NEUTRAL", "lower_price": 90, "upper_price": 110},
     )
-    assert result["symbol"] == "BTC-USDT"
+    assert result.ok is True
+    assert result.data is not None
+    assert result.data["symbol"] == "BTC-USDT"
 
 
 def test_calculate_grid_tool_schema_exposes_grid_params() -> None:
@@ -1583,496 +1582,6 @@ async def test_agent_raises_grid_quantity_within_both_side_margin(
     assert Decimal(payload["grid_quantity_effective"]) == Decimal("2")
 
 
-class ReverseBackend(FakeBackend):
-    """平仓前有持仓、平仓后清空持仓并停止策略的反向研判后端。"""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.positions: list[dict[str, Any]] = [
-            {
-                "symbol": "BTC-USDT",
-                "position_side": "long",
-                "volume": "2",
-                "available": "2",
-            }
-        ]
-        self.strategies = [
-            {
-                "strategy_id": "str_ok",
-                "symbol": "BTC-USDT",
-                "agent_monitored": True,
-                "status": "running",
-            }
-        ]
-        self.risk_config: dict[str, Any] = {
-            "max_position_amount": "1000",
-            "max_total_position_amount": "5000",
-            "reverse_probe_enabled": True,
-            "reverse_min_confidence": "0.6",
-            "reverse_cooldown_seconds": 900,
-        }
-
-    async def get_risk_config(self) -> dict[str, Any]:
-        return dict(self.risk_config)
-
-    async def get_position(self, symbol: str | None = None) -> list[dict[str, Any]]:
-        return [dict(item) for item in self.positions]
-
-    async def close_position(self, params: Mapping[str, Any]) -> dict[str, Any]:
-        self.closed.append(params)
-        self.positions = []
-        self.strategies = [
-            {
-                "strategy_id": "str_ok",
-                "symbol": "BTC-USDT",
-                "agent_monitored": True,
-                "status": "stopped",
-            }
-        ]
-        return {"orders": []}
-
-
-def _close_decision_json() -> str:
-    """构造 AI 平仓决策。"""
-    return json.dumps(
-        {
-            "action": "early_exit",
-            "symbol": "BTC-USDT",
-            "strategy_id": "str_ok",
-            "reason": "风险上升",
-        }
-    )
-
-
-def _reverse_decision_json(**overrides: Any) -> str:
-    """构造反向研判给出的反手开仓决策。"""
-    payload: dict[str, Any] = {
-        "action": "open_direct",
-        "symbol": "BTC-USDT",
-        "direction": "short",
-        "amount": 50,
-        "leverage": 2,
-        "reason": "趋势反转",
-        "confidence": 0.8,
-    }
-    payload.update(overrides)
-    return json.dumps(payload)
-
-
-async def test_agent_reverse_probe_opens_opposite_position(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    """平仓后反向研判给出反向开仓时直接建仓，并写入反向审计。"""
-    backend = ReverseBackend()
-    registry = build_tool_registry(backend)  # type: ignore[arg-type]
-    llm = FakeLlm([_close_decision_json(), _reverse_decision_json()])
-    repository = AgentRepository(session_factory)
-    service = AgentService(repository, backend, AgentWorkflow(llm, registry))  # type: ignore[arg-type]
-
-    result = await service.run_cycle(["BTC-USDT"])
-
-    assert result.executed is True
-    assert backend.created and backend.created[0]["direction"] == "short"
-    decisions = await repository.list_decisions()
-    reverse = next(item for item in decisions if item["decision"].get("reverse"))
-    assert reverse["decision"]["reverse_of"] == "str_ok"
-    assert reverse["decision"]["reverse_closed_side"] == "long"
-    assert reverse["decision"]["reverse_executed"] is True
-    # 幂等键必须带上反向决策 ID，避免同一轮多次开仓互相复用。
-    assert backend.created[0]["idempotency_key"] == (
-        f"agent_reverse_{result.execution_id}_{reverse['decision_id']}"
-    )
-
-
-async def test_agent_reverse_probe_skipped_when_disabled(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    """风控未开启反向研判时只平仓，不再追加模型调用。"""
-    backend = ReverseBackend()
-    backend.risk_config["reverse_probe_enabled"] = False
-    registry = build_tool_registry(backend)  # type: ignore[arg-type]
-    llm = FakeLlm([_close_decision_json()])
-    repository = AgentRepository(session_factory)
-    service = AgentService(repository, backend, AgentWorkflow(llm, registry))  # type: ignore[arg-type]
-
-    result = await service.run_cycle(["BTC-USDT"])
-
-    assert result.executed is True
-    assert backend.created == []
-    assert len(llm.calls) == 1
-
-
-async def test_agent_reverse_probe_rejects_low_confidence(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    """反向研判置信度低于风控阈值时不反手。"""
-    backend = ReverseBackend()
-    registry = build_tool_registry(backend)  # type: ignore[arg-type]
-    llm = FakeLlm([_close_decision_json(), _reverse_decision_json(confidence=0.4)])
-    repository = AgentRepository(session_factory)
-    service = AgentService(repository, backend, AgentWorkflow(llm, registry))  # type: ignore[arg-type]
-
-    await service.run_cycle(["BTC-USDT"])
-
-    assert backend.created == []
-    decisions = await repository.list_decisions()
-    reverse = next(item for item in decisions if item["decision"].get("reverse"))
-    assert reverse["decision"]["reverse_executed"] is False
-
-
-async def test_agent_reverse_probe_rejects_same_direction(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    """反向研判给出同向单时不执行。"""
-    backend = ReverseBackend()
-    registry = build_tool_registry(backend)  # type: ignore[arg-type]
-    llm = FakeLlm([_close_decision_json(), _reverse_decision_json(direction="long")])
-    repository = AgentRepository(session_factory)
-    service = AgentService(repository, backend, AgentWorkflow(llm, registry))  # type: ignore[arg-type]
-
-    await service.run_cycle(["BTC-USDT"])
-
-    assert backend.created == []
-
-
-async def test_agent_reverse_probe_skipped_while_position_open(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    """平仓后该交易对仍有持仓时跳过反向研判。"""
-    backend = ReverseBackend()
-
-    async def close_position(params: Mapping[str, Any]) -> dict[str, Any]:
-        backend.closed.append(params)
-        backend.strategies = [
-            {
-                "strategy_id": "str_ok",
-                "symbol": "BTC-USDT",
-                "agent_monitored": True,
-                "status": "stopped",
-            }
-        ]
-        return {"orders": []}
-
-    backend.close_position = close_position  # type: ignore[method-assign]
-    registry = build_tool_registry(backend)  # type: ignore[arg-type]
-    llm = FakeLlm([_close_decision_json()])
-    repository = AgentRepository(session_factory)
-    service = AgentService(repository, backend, AgentWorkflow(llm, registry))  # type: ignore[arg-type]
-
-    result = await service.run_cycle(["BTC-USDT"])
-
-    assert result.executed is True
-    assert backend.created == []
-    assert len(llm.calls) == 1
-
-
-_ACCOUNT_SCOPE: dict[str, Any] = {
-    "exchange_id": 1,
-    "account_id": 1,
-    "account_label": "1 主账户",
-}
-
-
-class FailingCooldownRepository(AgentRepository):
-    """冷却查询抛异常，用于验证平仓结果不被反向研判改写。"""
-
-    async def latest_reverse_decision(self, **kwargs: Any) -> dict[str, Any] | None:
-        raise RuntimeError("审计库不可用")
-
-
-class FailingAnnotateRepository(AgentRepository):
-    """决策标注抛异常，用于验证模型调用之后的意外不影响平仓结果。"""
-
-    async def annotate_decision(self, decision_id: str, extra: Mapping[str, Any]) -> None:
-        raise RuntimeError("审计写入失败")
-
-
-async def test_agent_reverse_probe_respects_cooldown(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    """同一账户冷却期内不再反手。"""
-    backend = ReverseBackend()
-    repository = AgentRepository(session_factory)
-    execution_id = await repository.start_execution(model="fake")
-    await repository.add_decision(
-        execution_id=execution_id,
-        action="open_direct",
-        symbol="BTC-USDT",
-        direction="short",
-        decision={"reverse": True, "reverse_executed": True},
-        exchange_id=1,
-        account_id=1,
-        account_label="1 主账户",
-    )
-    registry = build_tool_registry(backend)  # type: ignore[arg-type]
-    llm = FakeLlm([_close_decision_json()])
-    service = AgentService(repository, backend, AgentWorkflow(llm, registry))  # type: ignore[arg-type]
-
-    result = await service.run_cycle(["BTC-USDT"], account_scope=_ACCOUNT_SCOPE)
-
-    assert result.executed is True
-    assert backend.created == []
-    assert len(llm.calls) == 1
-
-
-async def test_agent_reverse_probe_cooldown_is_account_scoped(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    """其它账户的反向开仓记录不计入本账户冷却。"""
-    backend = ReverseBackend()
-    repository = AgentRepository(session_factory)
-    execution_id = await repository.start_execution(model="fake")
-    await repository.add_decision(
-        execution_id=execution_id,
-        action="open_direct",
-        symbol="BTC-USDT",
-        direction="short",
-        decision={"reverse": True, "reverse_executed": True},
-        exchange_id=1,
-        account_id=2,
-        account_label="1 备用账户",
-    )
-    registry = build_tool_registry(backend)  # type: ignore[arg-type]
-    llm = FakeLlm([_close_decision_json(), _reverse_decision_json()])
-    service = AgentService(repository, backend, AgentWorkflow(llm, registry))  # type: ignore[arg-type]
-
-    result = await service.run_cycle(["BTC-USDT"], account_scope=_ACCOUNT_SCOPE)
-
-    assert result.executed is True
-    assert backend.created and backend.created[0]["direction"] == "short"
-    assert len(llm.calls) == 2
-
-
-async def test_agent_reverse_probe_skipped_when_other_strategy_active(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    """同交易对还有其它活跃策略（即使无持仓）时跳过反向研判。"""
-    backend = ReverseBackend()
-
-    async def close_position(params: Mapping[str, Any]) -> dict[str, Any]:
-        backend.closed.append(params)
-        backend.positions = []
-        backend.strategies = [
-            {
-                "strategy_id": "str_ok",
-                "symbol": "BTC-USDT",
-                "agent_monitored": True,
-                "status": "stopped",
-            },
-            {
-                "strategy_id": "str_grid",
-                "symbol": "BTC-USDT",
-                "agent_monitored": True,
-                "status": "running",
-            },
-        ]
-        return {"orders": []}
-
-    backend.close_position = close_position  # type: ignore[method-assign]
-    registry = build_tool_registry(backend)  # type: ignore[arg-type]
-    llm = FakeLlm([_close_decision_json()])
-    repository = AgentRepository(session_factory)
-    service = AgentService(repository, backend, AgentWorkflow(llm, registry))  # type: ignore[arg-type]
-
-    result = await service.run_cycle(["BTC-USDT"])
-
-    assert result.executed is True
-    assert backend.created == []
-    assert len(llm.calls) == 1
-
-
-async def test_agent_reverse_probe_error_keeps_close_result(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    """反向研判护栏阶段的意外不得把已完成的平仓改写成失败。"""
-    backend = ReverseBackend()
-    registry = build_tool_registry(backend)  # type: ignore[arg-type]
-    llm = FakeLlm([_close_decision_json()])
-    repository = FailingCooldownRepository(session_factory)
-    service = AgentService(repository, backend, AgentWorkflow(llm, registry))  # type: ignore[arg-type]
-
-    result = await service.run_cycle(["BTC-USDT"])
-
-    assert result.executed is True
-    assert result.status == "executed"
-    assert result.error == ""
-    assert backend.closed
-    assert backend.created == []
-    assert len(llm.calls) == 1
-
-
-async def test_agent_reverse_probe_audit_error_keeps_close_result(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    """反向研判模型调用之后的审计意外同样不影响平仓结果。"""
-    backend = ReverseBackend()
-    registry = build_tool_registry(backend)  # type: ignore[arg-type]
-    llm = FakeLlm([_close_decision_json(), _reverse_decision_json()])
-    repository = FailingAnnotateRepository(session_factory)
-    service = AgentService(repository, backend, AgentWorkflow(llm, registry))  # type: ignore[arg-type]
-
-    result = await service.run_cycle(["BTC-USDT"])
-
-    assert result.executed is True
-    assert result.status == "executed"
-    assert result.error == ""
-    assert backend.closed
-    assert backend.created == []
-    assert len(llm.calls) == 2
-
-
-@pytest.mark.parametrize(
-    ("raw_switch", "expected_calls"),
-    [("false", 1), ("0", 1), ("true", 2), ("ON", 2), (True, 2), (False, 1)],
-)
-async def test_agent_reverse_probe_parses_switch_value(
-    session_factory: async_sessionmaker[AsyncSession],
-    raw_switch: object,
-    expected_calls: int,
-) -> None:
-    """风控开关以字符串返回时按常见真值解析，"false" 不会被当成开启。"""
-    backend = ReverseBackend()
-    backend.risk_config["reverse_probe_enabled"] = raw_switch
-    registry = build_tool_registry(backend)  # type: ignore[arg-type]
-    llm = FakeLlm([_close_decision_json(), _reverse_decision_json()])
-    repository = AgentRepository(session_factory)
-    service = AgentService(repository, backend, AgentWorkflow(llm, registry))  # type: ignore[arg-type]
-
-    result = await service.run_cycle(["BTC-USDT"])
-
-    assert result.executed is True
-    assert len(llm.calls) == expected_calls
-    assert bool(backend.created) is (expected_calls == 2)
-
-
-async def test_latest_reverse_decision_filters_executed_in_sql(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    """冷却查询在 SQL 层只取已执行的反向记录，被拒绝的记录不会挤掉它。"""
-    repository = AgentRepository(session_factory)
-    execution_id = await repository.start_execution(model="fake")
-    executed_id = await repository.add_decision(
-        execution_id=execution_id,
-        action="open_direct",
-        symbol="BTC-USDT",
-        direction="short",
-        decision={"reverse": True, "reverse_executed": True},
-        exchange_id=1,
-        account_id=1,
-    )
-    # 之后写入大量被拒绝的反向决策与一条普通开仓决策，都不应影响冷却取数。
-    for _ in range(60):
-        await repository.add_decision(
-            execution_id=execution_id,
-            action="open_direct",
-            symbol="BTC-USDT",
-            direction="short",
-            decision={"reverse": True, "reverse_executed": False},
-            exchange_id=1,
-            account_id=1,
-        )
-    await repository.add_decision(
-        execution_id=execution_id,
-        action="open_direct",
-        symbol="BTC-USDT",
-        direction="long",
-        exchange_id=1,
-        account_id=1,
-    )
-
-    latest = await repository.latest_reverse_decision(
-        symbol="btc-usdt", exchange_id=1, account_id=1
-    )
-
-    assert latest is not None
-    assert latest["decision_id"] == executed_id
-    assert latest["decision"]["reverse_executed"] is True
-
-
-async def test_agent_reverse_probe_cooldown_ignores_rejected_records(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    """被拒绝的反向记录不触发冷却，冷却只统计真正执行过的反手。"""
-    backend = ReverseBackend()
-    repository = AgentRepository(session_factory)
-    execution_id = await repository.start_execution(model="fake")
-    await repository.add_decision(
-        execution_id=execution_id,
-        action="open_direct",
-        symbol="BTC-USDT",
-        direction="short",
-        decision={"reverse": True, "reverse_executed": False},
-        exchange_id=1,
-        account_id=1,
-        account_label="1 主账户",
-    )
-    registry = build_tool_registry(backend)  # type: ignore[arg-type]
-    llm = FakeLlm([_close_decision_json(), _reverse_decision_json()])
-    service = AgentService(repository, backend, AgentWorkflow(llm, registry))  # type: ignore[arg-type]
-
-    result = await service.run_cycle(["BTC-USDT"], account_scope=_ACCOUNT_SCOPE)
-
-    assert result.executed is True
-    assert len(llm.calls) == 2
-    assert backend.created and backend.created[0]["direction"] == "short"
-
-
-async def test_agent_reverse_probe_usage_counted_in_execution(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    """反向研判追加的模型用量计入本次运行的执行记录。"""
-    backend = ReverseBackend()
-    registry = build_tool_registry(backend)  # type: ignore[arg-type]
-    llm = FakeLlm([_close_decision_json(), _reverse_decision_json()])
-    repository = AgentRepository(session_factory)
-    service = AgentService(repository, backend, AgentWorkflow(llm, registry))  # type: ignore[arg-type]
-
-    result = await service.run_cycle(["BTC-USDT"])
-
-    executions = await repository.list_executions()
-    record = next(item for item in executions if item["execution_id"] == result.execution_id)
-    # 两轮模型调用各消耗 10 prompt / 5 completion。
-    assert record["prompt_tokens"] == 20
-    assert record["completion_tokens"] == 10
-
-
-async def test_agent_reverse_probe_hold_reported_as_skipped(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    """模型选择观望时按跳过上报，而不是被记成拒绝。"""
-    backend = ReverseBackend()
-    registry = build_tool_registry(backend)  # type: ignore[arg-type]
-    llm = FakeLlm(
-        [
-            _close_decision_json(),
-            json.dumps({"action": "hold", "reason": "方向不明", "confidence": 0.3}),
-        ]
-    )
-    repository = AgentRepository(session_factory)
-    events: list[dict[str, Any]] = []
-
-    async def on_call(payload: dict[str, Any]) -> None:
-        events.append(payload)
-
-    service = AgentService(
-        repository,
-        backend,
-        AgentWorkflow(llm, registry),  # type: ignore[arg-type]
-        on_call=on_call,
-    )
-
-    result = await service.run_cycle(["BTC-USDT"])
-
-    assert result.executed is True
-    assert backend.created == []
-    reverse_event = next(item for item in events if item.get("event") == "reverse")
-    assert reverse_event["status"] == "skipped"
-    assert reverse_event["reason"] == "反向研判选择观望，不反手"
-    decisions = await repository.list_decisions()
-    reverse = next(item for item in decisions if item["decision"].get("reverse"))
-    assert reverse["decision"]["reverse_executed"] is False
-
-
 class ModelTaggedWorkflow:
     """返回带模型信息的结果，用于验证决策记录写入模型。"""
 
@@ -2270,7 +1779,8 @@ async def test_agent_runtime_allows_manual_run_when_auto_schedule_disabled(
     )
     await runtime.reload()
     assert runtime.enabled is True
-    assert runtime._task is not None
+    assert runtime._task is None
+    assert runtime.bar_scheduler is not None
     await runtime.stop()
 
 

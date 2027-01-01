@@ -67,7 +67,7 @@ def _risk_take_profit_mode(value: object) -> str:
 
 
 class RiskPage(BasePage):
-    """系统限额、ATR、止盈模式、AI 反向研判与交易对覆盖。"""
+    """系统限额、ATR、止盈模式与交易对覆盖。"""
 
     requires_account = True
 

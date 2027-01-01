@@ -112,7 +112,7 @@ def test_backend_prompts_crud_and_preview(backend_client: TestClient) -> None:
 
 def test_backend_tools_and_intel_degradation(backend_client: TestClient) -> None:
     """工具目录由 agent 模块统一提供；Intel 离线时快照优雅降级且数据源密钥脱敏。"""
-    tools_resp = backend_client.get("/api/agent/tools", headers=HEADERS)
+    tools_resp = backend_client.get("/api/tools", headers=HEADERS)
     assert tools_resp.status_code == 200
     tools_data = tools_resp.json()
     assert tools_data["services"]["agent"] == "online"

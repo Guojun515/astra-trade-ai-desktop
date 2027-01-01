@@ -805,10 +805,16 @@ def test_ai_agent_sidebar_search_and_collapsible_section_styles() -> None:
 
 def test_ai_logs_page_focuses_on_calls_tools_and_tokens() -> None:
     """模型日志与审计页去除重复决策记录后，仅保留模型调用、工具调用与 Token 用量。"""
+    from datetime import UTC, datetime
+
     from PySide6.QtWidgets import QLabel
 
     from astra_trade.desktop.stores.context import DesktopContext
     from astra_trade.desktop.views.audit.ai_logs.ai_logs import AiLogsPage
+
+    now_utc = datetime.now(UTC)
+    current_month = now_utc.strftime("%Y-%m")
+    current_date = f"{current_month}-12"
 
     app = _app()
     context = DesktopContext()
@@ -869,7 +875,7 @@ def test_ai_logs_page_focuses_on_calls_tools_and_tokens() -> None:
                 ],
                 "daily": [
                     {
-                        "date": "2026-12-12",
+                        "date": current_date,
                         "prompt_tokens": 120,
                         "completion_tokens": 35,
                         "total_tokens": 155,
@@ -907,7 +913,7 @@ def test_ai_logs_page_focuses_on_calls_tools_and_tokens() -> None:
                 ],
                 "monthly": [
                     {
-                        "month": "2026-12",
+                        "month": current_month,
                         "prompt_tokens": 120,
                         "completion_tokens": 35,
                         "total_tokens": 155,
@@ -984,7 +990,7 @@ def test_ai_logs_page_focuses_on_calls_tools_and_tokens() -> None:
                 for child in widget.findChildren(QLabel)
                 if child.objectName() == "StructuredTitle"
             )
-    assert "2026-12-12" in texts
+    assert current_date in texts
     assert "2025-01-15" not in texts
     # 汇总行与窗口同口径：本月累计 155，不含历史周期（全量 185）。
     summary = page.token_summary_label.text()
@@ -1005,9 +1011,9 @@ def test_ai_logs_page_focuses_on_calls_tools_and_tokens() -> None:
                 for child in widget.findChildren(QLabel)
                 if child.objectName() == "StructuredTitle"
             )
-    assert "2026-12" in texts
+    assert current_month in texts
     assert "2025-06" not in texts
-    # 每月模式同样取今年累计：2026-12 的 155，不含 2025-06 的 15。
+    # 每月模式同样取今年累计：本年的 155，不含 2025-06 的 15。
     summary = page.token_summary_label.text()
     assert "本年累计" in summary
     assert "155 Tokens" in summary
