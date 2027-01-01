@@ -102,6 +102,7 @@ def _config_to_dict(row: SetupConfigRow) -> dict[str, Any]:
         "trigger_timeframe": row.trigger_timeframe,
         "bar_close_delay_seconds": row.bar_close_delay_seconds,
         "enabled_setups": json.loads(row.enabled_setups_json or "[]"),
+        "symbols": json.loads(row.symbols_json or "[]"),
         "min_score": row.min_score,
         "min_rr": float(row.min_rr) if row.min_rr is not None else 0.0,
         "fee_rate": float(row.fee_rate) if row.fee_rate is not None else 0.0,
@@ -528,6 +529,15 @@ class SignalRepository(BaseRepository[MarketSignal]):
                 row.enabled_setups_json = json.dumps(
                     list(changes["enabled_setups"]), ensure_ascii=False
                 )
+            if "symbols" in changes and changes["symbols"] is not None:
+                deduped: list[str] = []
+                seen: set[str] = set()
+                for item in changes["symbols"]:
+                    sym = str(item).strip().upper()
+                    if sym and sym not in seen:
+                        seen.add(sym)
+                        deduped.append(sym)
+                row.symbols_json = json.dumps(deduped, ensure_ascii=False)
             if "gate_overrides" in changes and changes["gate_overrides"] is not None:
                 row.gate_overrides_json = json.dumps(
                     dict(changes["gate_overrides"]), ensure_ascii=False
@@ -540,6 +550,26 @@ class SignalRepository(BaseRepository[MarketSignal]):
             await session.commit()
             await session.refresh(row)
             return _config_to_dict(row)
+
+    async def list_watched_symbols(self) -> list[str]:
+        """汇总所有账户 ``setup_config.symbols`` 的去重并集（供舆情管道等全局服务使用）。"""
+        async with self._session_factory() as session:
+            rows = list(await session.scalars(select(SetupConfigRow.symbols_json)))
+        result: list[str] = []
+        seen: set[str] = set()
+        for raw in rows:
+            try:
+                items = json.loads(raw or "[]")
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(items, list):
+                continue
+            for item in items:
+                sym = str(item).strip().upper()
+                if sym and sym not in seen:
+                    seen.add(sym)
+                    result.append(sym)
+        return result
 
     async def add_factor_report(self, payload: Mapping[str, Any]) -> None:
         """写入一条因子离线评估报告记录。"""

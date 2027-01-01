@@ -113,6 +113,7 @@ class SetupConfigRow(Base):
     enabled_setups_json: Mapped[str] = mapped_column(
         Text, default='["trend_pullback","range_reversion"]'
     )
+    symbols_json: Mapped[str] = mapped_column(Text, default="[]")
     min_score: Mapped[int] = mapped_column(Integer, default=60)
     min_rr: Mapped[Decimal] = mapped_column(Numeric(10, 4), default=Decimal("2.0"))
     fee_rate: Mapped[Decimal] = mapped_column(Numeric(10, 6), default=Decimal("0.0004"))

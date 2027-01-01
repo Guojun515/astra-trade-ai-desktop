@@ -56,6 +56,7 @@ class IntelRuntime:
         prompt_provider: Any | None = None,
         trigger_callback: Any | None = None,
         on_model_call: Any | None = None,
+        watched_symbols_provider: Any | None = None,
         managed_loops: bool = False,
     ) -> None:
         """初始化舆情运行时容器。"""
@@ -63,6 +64,7 @@ class IntelRuntime:
         self._prompt_provider = prompt_provider
         self._trigger_callback = trigger_callback
         self._on_model_call = on_model_call
+        self._watched_symbols_provider = watched_symbols_provider
         self._managed_loops = managed_loops
         main_sf = get_sessionmaker()
         secret_box = SecretBox.from_settings()
@@ -261,6 +263,13 @@ class IntelRuntime:
         return None
 
     async def _watched_symbols(self) -> list[str]:
+        if callable(self._watched_symbols_provider):
+            try:
+                provided = await self._watched_symbols_provider()
+                if provided:
+                    return [str(s).strip().upper() for s in provided if str(s).strip()]
+            except Exception:
+                pass
         try:
             cfg = await self.agent_config_repository.get()
             if cfg.symbols:

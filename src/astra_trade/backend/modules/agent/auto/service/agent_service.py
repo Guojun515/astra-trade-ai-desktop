@@ -23,7 +23,6 @@ from astra_trade.backend.modules.agent.common import (
 )
 from astra_trade.backend.modules.agent.repository import AgentRepository
 from astra_trade.common.domain.agent import AgentTradeMode
-from astra_trade.common.utils.time import utc_now_ms
 
 if TYPE_CHECKING:
     from astra_trade.backend.modules.trading.service import TradingAccountService
@@ -648,34 +647,6 @@ class AgentService(ContextBuilderMixin, DecisionExecutorMixin):
             "errors": sum(item.get("status") == "error" for item in items),
             "agent_monitored": sum(_agent_monitored(item) for item in items),
         }
-
-    async def run_loop(
-        self,
-        symbols: list[str],
-        *,
-        interval_seconds: float,
-        trade_mode: AgentTradeMode = AgentTradeMode.AUTO,
-        stop_event: asyncio.Event | None = None,
-    ) -> None:
-        """周期性运行，直到 stop_event 被设置。
-
-        与 ``AgentRuntime._loop`` 保持一致：按「固定节拍」调度，下一轮开始时刻
-        = 本轮开始时刻 + interval，等待时间扣掉本轮耗时，避免实际周期被
-        分析耗时撑大（配置 180 秒却每隔 200 秒以上才出结论）。
-        """
-        event = stop_event or asyncio.Event()
-        while not event.is_set():
-            cycle_started_ms = utc_now_ms()
-            await self.run_cycle(symbols, trade_mode=trade_mode)
-            delay = max(0.0, interval_seconds - (utc_now_ms() - cycle_started_ms) / 1000)
-            if delay <= 0:
-                # 本轮已超时：立即下一轮，但让出事件循环。
-                await asyncio.sleep(0)
-                continue
-            try:
-                await asyncio.wait_for(event.wait(), timeout=delay)
-            except TimeoutError:
-                continue
 
     async def _persist_tool_calls(self, execution_id: str, result: WorkflowResult) -> None:
         """持久化工作流中的工具调用。"""

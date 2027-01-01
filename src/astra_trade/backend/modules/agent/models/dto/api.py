@@ -247,6 +247,7 @@ class SetupConfigDTO(BaseModel):
     trigger_timeframe: str = "1h"
     bar_close_delay_seconds: int = 2
     enabled_setups: list[str] = Field(default_factory=list)
+    symbols: list[str] = Field(default_factory=list)
     min_score: int = 60
     min_rr: float = 2.0
     fee_rate: float = 0.0
@@ -273,6 +274,7 @@ class SetupConfigUpdateRequest(BaseModel):
     trigger_timeframe: str | None = None
     bar_close_delay_seconds: int | None = None
     enabled_setups: list[str] | None = None
+    symbols: list[str] | None = None
     min_score: int | None = None
     min_rr: float | None = None
     min_net_rr: float | None = None

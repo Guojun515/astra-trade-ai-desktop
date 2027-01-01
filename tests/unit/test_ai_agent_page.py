@@ -206,30 +206,33 @@ def test_ai_agent_empty_state_has_full_height_and_no_overlap() -> None:
 
 
 def test_agent_config_symbol_selector_and_schedule_toggle() -> None:
-    """Agent 配置页应补齐交易对下拉选择与添加按钮，且自动调度开关归属调度配置卡。"""
+    """Agent 配置页已下线调度参数卡；监控交易对在信号配置页按账户管理。"""
     from astra_trade.desktop.stores.context import DesktopContext
     from astra_trade.desktop.views.config.agent_config.agent_config import AgentConfigPage
+    from astra_trade.desktop.views.config.signal_config import SignalConfigPage
 
     app = _app()
     context = DesktopContext()
-    page = AgentConfigPage(context)
+    agent_page = AgentConfigPage(context)
+    agent_page.resize(1200, 800)
+    agent_page.show()
+
+    assert not hasattr(agent_page, "schedule_panel")
+    assert not hasattr(agent_page, "enabled_toggle")
+    assert not hasattr(agent_page, "trade_mode")
+    assert not hasattr(agent_page, "max_tool_calls")
+    assert not hasattr(agent_page, "run_button")
+    assert not hasattr(agent_page, "interval_seconds")
+    assert not hasattr(agent_page, "symbols_input")
+
+    agent_page.deleteLater()
+
+    page = SignalConfigPage(context)
     page.resize(1200, 800)
     page.show()
-
-    assert page.schedule_panel.isAncestorOf(page.enabled_toggle)
-    assert not hasattr(page, "run_button")
-
     page.apply_data(
         {
-            "agent_config": {
-                "enabled": False,
-                "interval_seconds": 300,
-                "trade_mode": "auto",
-                "max_tool_calls": 8,
-                "symbols": ["BTC-USDT"],
-            },
-            "tasks": [],
-            "models": [],
+            "config": {"mode": "live", "scan_profile": "swing", "symbols": ["BTC-USDT"]},
             "exchanges": [
                 {
                     "exchange_id": 1,
@@ -244,13 +247,13 @@ def test_agent_config_symbol_selector_and_schedule_toggle() -> None:
     combo_items = [page.symbol_combo.itemText(i) for i in range(page.symbol_combo.count())]
     assert combo_items == ["BTC-USDT", "ETH-USDT", "SOL-USDT"]
     assert page.symbols_input.values() == ["BTC-USDT"]
-    assert not page._agent_dirty
+    assert not page._dirty
 
     page.symbol_combo.setCurrentText("ETH-USDT")
     page.add_symbol_btn.click()
     app.processEvents()
     assert page.symbols_input.values() == ["BTC-USDT", "ETH-USDT"]
-    assert page._agent_dirty
+    assert page._dirty
 
     page.add_all_symbols_btn.click()
     app.processEvents()

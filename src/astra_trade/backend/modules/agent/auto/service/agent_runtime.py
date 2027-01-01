@@ -167,13 +167,30 @@ class AgentRuntime:
             logger.warning("agent.tool_registry_unavailable")
             return []
 
-    async def start(self) -> None:
-        """加载 SQLite 配置；仅当启用自动调度时启动周期分析任务。"""
-        await self._reconcile_stale_executions()
-        await self._configure()
-        if self.service is None or not self.enabled:
+    def _ensure_scanner(self) -> None:
+        """初始化纯确定性 ``SetupScanner`` 与 ``BarCloseScheduler``（零 LLM 依赖）。"""
+        if self._trading_service_provider is None:
             return
+        factory = self._trading_service_provider
+        service: TradingAccountService = factory() if callable(factory) else factory
+        self._backend = service
+        self.scanner = SetupScanner(service, self.signal_repository)
+        outcome_tracker = OutcomeTracker(self.signal_repository, service)
+        self.bar_scheduler = BarCloseScheduler(
+            scanner=self.scanner,
+            signal_repository=self.signal_repository,
+            outcome_tracker=outcome_tracker,
+            symbols_provider=lambda: list(self.symbols),
+            scope_provider=self._resolve_account_scope,
+            on_candidate=self._on_live_candidate,
+            on_scan_complete=self._on_scan_complete,
+        )
+
+    async def start(self) -> None:
+        """加载 SQLite 配置并启动零 LLM 确定性扫盘调度（由各账户 ``setup_config.mode`` 控制）。"""
+        await self._reconcile_stale_executions()
         self._stop_event.clear()
+        await self._configure()
         if self.bar_scheduler is not None and not self._managed_loops:
             self.bar_scheduler.start()
 
@@ -451,6 +468,8 @@ class AgentRuntime:
         self.symbols = list(config.symbols) or ["BTC-USDT"]
         self.interval_seconds = config.interval_seconds
         self.configuration_error = ""
+        # 确定性扫盘不依赖大模型或 agent_config.enabled，优先装配。
+        self._ensure_scanner()
 
         provider_map = {item.provider_id: item for item in providers}
         usable: list[AIModelConfig] = []
@@ -459,7 +478,7 @@ class AgentRuntime:
             if model.enabled and provider is not None and provider.enabled:
                 usable.append(model)
         if not usable:
-            self._reset("未配置可用模型，请先在 AI 管理中添加供应商与模型")
+            self._reset("未配置可用模型，请先在 AI 管理中添加供应商与模型", keep_scanner=True)
             return
 
         default_model = next((item for item in usable if item.is_default), usable[0])
@@ -490,7 +509,7 @@ class AgentRuntime:
 
         default_route = build_route(default_model)
         if default_route is None:
-            self._reset(errors[0] if errors else "默认模型不可用")
+            self._reset(errors[0] if errors else "默认模型不可用", keep_scanner=True)
             return
 
         self.capabilities.register_ai_tasks(self.settings)
@@ -550,17 +569,8 @@ class AgentRuntime:
         )
         self.enabled = bool(config.enabled)
         self.uses_langgraph = workflow.uses_langgraph
-        self.scanner = SetupScanner(service, self.signal_repository)
-        outcome_tracker = OutcomeTracker(self.signal_repository, service)
-        self.bar_scheduler = BarCloseScheduler(
-            scanner=self.scanner,
-            signal_repository=self.signal_repository,
-            outcome_tracker=outcome_tracker,
-            symbols_provider=lambda: list(self.symbols),
-            scope_provider=self._resolve_account_scope,
-            on_candidate=self._on_live_candidate,
-            on_scan_complete=self._on_scan_complete,
-        )
+        if self.scanner is None or self.bar_scheduler is None:
+            self._ensure_scanner()
         # 无论自动调度是否开启，只要模型可用即构造 service，以支持手动「立即分析」。
         self.service = AgentService(
             self.repository,
@@ -646,24 +656,25 @@ class AgentRuntime:
         except Exception as exc:
             logger.warning("agent.event_publish_failed", error=str(exc))
 
-    def _reset(self, error: str) -> None:
-        """清空运行状态并记录配置错误。"""
+    def _reset(self, error: str, *, keep_scanner: bool = False) -> None:
+        """清空运行状态并记录配置错误（``keep_scanner=True`` 时保留零 LLM 扫盘器）。"""
         self.configuration_error = error
-        self.agent_config = AgentRuntimeConfig()
         self.provider = None
         self.default_model = None
         self.router = None
-        self.symbols = ["BTC-USDT"]
-        self.interval_seconds = 300.0
         self.next_run_ms = None
         self.service = None
         self.enabled = False
         self.uses_langgraph = False
-        self._backend = None
         self.tool_service = None
-        self.scanner = None
-        self.bar_scheduler = None
-        self._account_scope = {}
+        if not keep_scanner:
+            self.agent_config = AgentRuntimeConfig()
+            self.symbols = ["BTC-USDT"]
+            self.interval_seconds = 300.0
+            self._backend = None
+            self.scanner = None
+            self.bar_scheduler = None
+            self._account_scope = {}
 
     def submit_trigger(
         self,
@@ -740,16 +751,28 @@ class AgentRuntime:
         if scanner is not None and hasattr(scanner, "_frame_cache"):
             scanner._frame_cache.clear()
 
+    async def list_watched_symbols(self) -> list[str]:
+        """汇总所有账户 ``setup_config.symbols`` 的并集，为空时回退内存默认列表。"""
+        syms = await self.signal_repository.list_watched_symbols()
+        return syms or list(self.symbols)
+
     async def run_once(self) -> AgentRunResult:
-        """立即运行一次分析。"""
+        """立即运行一次分析（优先使用当前账户 ``setup_config.symbols``）。"""
         if self.service is None:
             reason = (
                 self.configuration_error or "未配置可用模型，请先在「模型配置」中添加供应商与模型"
             )
             raise RuntimeError(reason)
         account_scope = await self._resolve_account_scope()
+        setup_cfg = await self.signal_repository.get_setup_config(
+            exchange_id=int(account_scope.get("exchange_id") or 0),
+            account_id=int(account_scope.get("account_id") or 0),
+        )
+        acct_symbols = [
+            str(s).strip().upper() for s in (setup_cfg.get("symbols") or []) if str(s).strip()
+        ]
         result = await self.service.run_cycle(
-            self.symbols,
+            acct_symbols or self.symbols,
             trade_mode=self.agent_config.trade_mode,
             account_scope=account_scope,
             trigger={"reason": "manual"},
@@ -813,12 +836,7 @@ class AgentRuntime:
         """受管 ``agent.bar_scheduler`` job：响应 K 线收盘事件即时扫描，并保留 3s 定时兜底。"""
         while not stop_event.is_set():
             scheduler = self.bar_scheduler
-            if (
-                scheduler is None
-                or not self.enabled
-                or self.service is None
-                or self._stop_event.is_set()
-            ):
+            if scheduler is None or self._stop_event.is_set():
                 await self._wait_managed(stop_event, 0.5, wake_on_reload=False)
                 continue
             scheduler._bar_wake_event.clear()

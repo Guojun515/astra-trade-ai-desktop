@@ -248,7 +248,7 @@ def test_market_page_sentiment_badges_and_panel_linkage() -> None:
     reason="未安装 PySide6（uv sync --extra ui）",
 )
 def test_agent_config_fetch_apply_and_prompt_titles() -> None:
-    """AgentConfigPage.fetch_data/apply_data 正确回填监控交易对与任务绑定，且提示词标题支持换行不截断。"""
+    """AgentConfigPage.fetch_data/apply_data 正确回填任务绑定且不再包含已迁出/失效项，提示词标题支持换行不截断。"""
     from PySide6.QtWidgets import QApplication
 
     from astra_trade.desktop.stores.context import DesktopContext
@@ -270,15 +270,6 @@ def test_agent_config_fetch_apply_and_prompt_titles() -> None:
         def ai_models(self) -> list[dict[str, Any]]:
             return [{"model_id": "m1", "label": "GPT-4o"}]
 
-        def exchanges(self) -> list[dict[str, Any]]:
-            return [
-                {
-                    "exchange_id": 1,
-                    "is_default": True,
-                    "symbols": ["BTC-USDT", "ETH-USDT", "SOL-USDT"],
-                }
-            ]
-
         def intel_sources(self) -> list[dict[str, Any]]:
             raise RuntimeError("intel offline")
 
@@ -290,8 +281,11 @@ def test_agent_config_fetch_apply_and_prompt_titles() -> None:
     data = page.fetch_data(_FakeClient())  # type: ignore[arg-type]
     page.apply_data(data)
 
-    assert page.symbols_input.values() == ["BTC-USDT", "ETH-USDT"]
-    assert page.symbol_combo.count() == 3
+    assert not hasattr(page, "schedule_panel")
+    assert not hasattr(page, "symbols_input")
+    assert not hasattr(page, "interval_seconds")
+    assert not hasattr(page, "enabled_toggle")
+    assert not hasattr(page, "trade_mode")
     assert "decision" in page._task_combos
     for item in page._prompt_items.values():
         assert item.title_label.wordWrap() is True
@@ -331,45 +325,6 @@ def test_agent_config_task_binding_only_lists_enabled_models() -> None:
     options = [combo.itemData(i) for i in range(combo.count())]
     assert options == ["", "m_enabled"]
     assert combo.currentIndex() == 0
-    page.close()
-
-
-@pytest.mark.skipif(
-    importlib.util.find_spec("PySide6") is None,
-    reason="未安装 PySide6（uv sync --extra ui）",
-)
-def test_agent_config_trade_mode_applies_uppercase_and_lowercase() -> None:
-    """AgentConfigPage 正确回填后端大写 trade_mode（DIRECT/GRID/AUTO）并保持选中项一致。"""
-    from PySide6.QtWidgets import QApplication
-
-    from astra_trade.desktop.stores.context import DesktopContext
-    from astra_trade.desktop.views.config.agent_config.agent_config import AgentConfigPage
-
-    QApplication.instance() or QApplication([])
-    page = AgentConfigPage(DesktopContext())
-    for raw_mode, expected in (
-        ("DIRECT", "DIRECT"),
-        ("GRID", "GRID"),
-        ("direct", "DIRECT"),
-        ("AUTO", "AUTO"),
-    ):
-        page.apply_data(
-            {
-                "agent_config": {
-                    "enabled": True,
-                    "interval_seconds": 180,
-                    "trade_mode": raw_mode,
-                    "max_tool_calls": 20,
-                    "symbols": ["BTC-USDT"],
-                },
-                "tasks": [],
-                "models": [],
-                "exchanges": [{"exchange_id": 1, "is_default": True, "symbols": ["BTC-USDT"]}],
-                "intel_sources": [],
-                "prompts": [],
-            }
-        )
-        assert page.trade_mode.currentData() == expected
     page.close()
 
 

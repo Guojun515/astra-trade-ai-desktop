@@ -89,6 +89,31 @@ class BarCloseScheduler:
         self._bar_wake_event = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
         self._last_boundary: dict[str, int] = {}
+        self._active_symbols: tuple[str, ...] = ()
+
+    @staticmethod
+    def _normalize_symbols(raw: Sequence[Any]) -> list[str]:
+        """规范化并去重币种列表。"""
+        result: list[str] = []
+        seen: set[str] = set()
+        for item in raw:
+            sym = str(item).strip().upper()
+            if sym and sym not in seen:
+                seen.add(sym)
+                result.append(sym)
+        return result
+
+    def _resolve_symbols(self, setup_cfg: Mapping[str, Any]) -> list[str]:
+        """优先读取账户级 ``setup_config.symbols``，为空时回退至默认 ``symbols_provider``。"""
+        raw = setup_cfg.get("symbols")
+        if isinstance(raw, (list, tuple)):
+            acct_symbols = self._normalize_symbols(raw)
+            if acct_symbols:
+                self._active_symbols = tuple(acct_symbols)
+                return acct_symbols
+        fallback = self._normalize_symbols(self._symbols_provider())
+        self._active_symbols = tuple(fallback)
+        return fallback
 
     def notify_bar_closed(self, bar: Mapping[str, Any]) -> None:
         """接收 ``MarketStreamHub`` 的 K 线闭合事件并按币种/周期过滤后唤醒扫盘循环。"""
@@ -96,7 +121,10 @@ class BarCloseScheduler:
         if not sym:
             return
         tf = str(bar.get("timeframe") or "").strip().lower()
-        watched = {str(s).strip().upper() for s in self._symbols_provider() if str(s).strip()}
+        watched_source: Sequence[str] = (
+            self._active_symbols if self._active_symbols else self._symbols_provider()
+        )
+        watched = {str(s).strip().upper() for s in watched_source if str(s).strip()}
         if watched and sym not in watched:
             return
         if tf:
@@ -144,15 +172,15 @@ class BarCloseScheduler:
         ts = now_ms if now_ms is not None else utc_now_ms()
         with suppress(Exception):
             await self._repo.expire_stale_candidates(now_ms=ts)
-        symbols = [str(s).strip().upper() for s in self._symbols_provider() if str(s).strip()]
-        if not symbols:
-            return []
         scope = await self._scope_provider()
         exchange_id = int(scope.get("exchange_id") or 0)
         account_id = int(scope.get("account_id") or 0)
         setup_cfg = await self._repo.get_setup_config(
             exchange_id=exchange_id, account_id=account_id
         )
+        symbols = self._resolve_symbols(setup_cfg)
+        if not symbols:
+            return []
         mode = str(setup_cfg.get("mode") or "off").strip().lower()
         if mode != "live":
             return []
@@ -227,16 +255,19 @@ class BarCloseScheduler:
         ts = now_ms if now_ms is not None else utc_now_ms()
         with suppress(Exception):
             await self._repo.expire_stale_candidates(now_ms=ts)
-        raw_symbols = symbols if symbols is not None else self._symbols_provider()
-        targets = [str(s).strip().upper() for s in raw_symbols if str(s).strip()]
-        if not targets:
-            return []
         scope = await self._scope_provider()
         exchange_id = int(scope.get("exchange_id") or 0)
         account_id = int(scope.get("account_id") or 0)
         setup_cfg = await self._repo.get_setup_config(
             exchange_id=exchange_id, account_id=account_id
         )
+        targets = (
+            self._normalize_symbols(symbols)
+            if symbols is not None
+            else self._resolve_symbols(setup_cfg)
+        )
+        if not targets:
+            return []
         mode = str(setup_cfg.get("mode") or "off").strip().lower()
         if mode != "live":
             return []

@@ -16,12 +16,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from astra_trade.common.utils.symbols import DEFAULT_EXCHANGE_SYMBOLS
 from astra_trade.desktop.api.api_client import BackendApiClient
 from astra_trade.desktop.components.common.combo import ComboBox
 from astra_trade.desktop.components.common.forms import Field, FieldGrid
 from astra_trade.desktop.components.common.loading import LoadingButton
 from astra_trade.desktop.components.common.panel import Panel
 from astra_trade.desktop.components.common.status_badge import StatusBadge
+from astra_trade.desktop.components.common.tag_input import TagInput
 from astra_trade.desktop.components.common.toast import show_toast
 from astra_trade.desktop.stores.context import DesktopContext
 from astra_trade.desktop.styles.icons import make_icon
@@ -97,6 +99,8 @@ class SignalConfigPage(BasePage):
         )
         tokens = context.theme.tokens
         self._config: dict[str, Any] = {}
+        self._available_symbols: list[str] = []
+        self._symbol_combo_items: list[str] | None = None
         self._profiles_by_cycle: dict[str, dict[str, Any]] = {}
         self._saved_profile: str = ""
         self._applying = False
@@ -294,6 +298,47 @@ class SignalConfigPage(BasePage):
         self.scan_panel.add_layout(hint_row)
         self.content.addWidget(self.scan_panel)
 
+        # 卡片 1.5：监控交易对（账户级：按当前账户独立配置）
+        self.symbols_panel = Panel(
+            "监控交易对",
+            "按当前账户独立生效：用于 K 线收盘扫盘、手动研判；舆情打标/异动冷却取所有账户并集。修改后点击右上角「保存信号配置」生效。",
+            self,
+        )
+        symbol_editor = QWidget(self.symbols_panel)
+        symbol_layout = QVBoxLayout(symbol_editor)
+        symbol_layout.setContentsMargins(0, 0, 0, 0)
+        symbol_layout.setSpacing(6)
+        self.symbols_input = TagInput(
+            symbol_editor,
+            empty_text="尚未选择监控交易对，请从下方添加",
+            max_height=68,
+        )
+        self.symbols_input.setToolTip("当前账户监控币池；点击胶囊可移除，保存信号配置后生效")
+        self.symbols_input.changed.connect(self._mark_dirty)
+        symbol_layout.addWidget(self.symbols_input)
+
+        symbol_row = QHBoxLayout()
+        symbol_row.setContentsMargins(0, 0, 0, 0)
+        symbol_row.setSpacing(8)
+        self.symbol_combo = ComboBox(symbol_editor)
+        self.symbol_combo.setMinimumWidth(200)
+        self.symbol_combo.setFixedHeight(36)
+        self.add_symbol_btn = QPushButton("添加", symbol_editor)
+        self.add_symbol_btn.setFixedHeight(36)
+        self.add_symbol_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.add_symbol_btn.clicked.connect(self._add_symbol)
+        self.add_all_symbols_btn = QPushButton("全部添加", symbol_editor)
+        self.add_all_symbols_btn.setObjectName("Ghost")
+        self.add_all_symbols_btn.setFixedHeight(36)
+        self.add_all_symbols_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.add_all_symbols_btn.clicked.connect(self._add_all_symbols)
+        symbol_row.addWidget(self.symbol_combo, 1)
+        symbol_row.addWidget(self.add_symbol_btn)
+        symbol_row.addWidget(self.add_all_symbols_btn)
+        symbol_layout.addLayout(symbol_row)
+        self.symbols_panel.add_widget(symbol_editor)
+        self.content.addWidget(self.symbols_panel)
+
         # 卡片 2：启用入场形态
         self.setups_panel = Panel(
             "启用的入场形态",
@@ -488,6 +533,88 @@ class SignalConfigPage(BasePage):
         self._dirty = True
         self.status_hint.setText("有未保存的修改：自动刷新不会覆盖表单，点击「保存信号配置」生效")
 
+    @staticmethod
+    def _normalized_symbols(symbols: list[Any]) -> list[str]:
+        """去重并规范化交易对编码顺序。"""
+        result: list[str] = []
+        seen: set[str] = set()
+        for item in symbols:
+            text = str(item).strip().upper()
+            if text and text not in seen:
+                seen.add(text)
+                result.append(text)
+        return result
+
+    def _extract_available_symbols(self, exchanges: list[dict[str, Any]]) -> list[str]:
+        """从当前关联或默认交易所提取可选交易对，缺失时回退上下文或默认列表。"""
+        selected = next(
+            (
+                item
+                for item in exchanges
+                if int(item.get("exchange_id") or 0) == self.context.exchange_id
+            ),
+            None,
+        )
+        if selected is None:
+            selected = next((item for item in exchanges if item.get("is_default")), None)
+        if selected is None and exchanges:
+            selected = exchanges[0]
+        raw = selected.get("symbols") if isinstance(selected, dict) else None
+        candidates = self._normalized_symbols(raw if isinstance(raw, list) else [])
+        if candidates:
+            return candidates
+        ctx_symbols = self._normalized_symbols(list(self.context.symbols))
+        return ctx_symbols or list(DEFAULT_EXCHANGE_SYMBOLS)
+
+    def _sync_symbol_combo(self) -> None:
+        """同步交易对下拉可选项；列表未变时不重建，避免打断选择。"""
+        if self._symbol_combo_items == self._available_symbols:
+            return
+        self._symbol_combo_items = list(self._available_symbols)
+        self.symbol_combo.clear()
+        self.symbol_combo.addItems(self._symbol_combo_items)
+        has_items = bool(self._symbol_combo_items)
+        self.symbol_combo.setEnabled(has_items)
+        self.add_symbol_btn.setEnabled(has_items)
+        self.add_all_symbols_btn.setEnabled(has_items)
+
+    def _apply_symbols(self, raw_symbols: Any) -> None:
+        """将账户级监控交易对写入胶囊控件。"""
+        prev = self._applying
+        self._applying = True
+        try:
+            values = self._normalized_symbols(raw_symbols if isinstance(raw_symbols, list) else [])
+            available = set(self._available_symbols)
+            invalid = {s for s in values if available and s not in available}
+            self.symbols_input.set_values(values, invalid=invalid)
+        finally:
+            self._applying = prev
+
+    def _add_symbol(self) -> None:
+        """将下拉选中的交易对加入全局监控列表。"""
+        symbol = self.symbol_combo.currentText().strip().upper()
+        if not symbol:
+            self.status_hint.setText("请选择要添加的交易对")
+            return
+        if self._available_symbols and symbol not in self._available_symbols:
+            self.status_hint.setText("只能添加交易所已配置的交易对")
+            return
+        if not self.symbols_input.add_value(symbol):
+            self.status_hint.setText(f"{symbol} 已在监控列表中")
+            return
+        self.status_hint.setText(f"已添加 {symbol}，点击右上角「保存信号配置」生效")
+
+    def _add_all_symbols(self) -> None:
+        """一键补齐当前交易所配置的全部交易对。"""
+        added = 0
+        for symbol in self._available_symbols:
+            if self.symbols_input.add_value(symbol):
+                added += 1
+        if added > 0:
+            self.status_hint.setText(f"已补齐 {added} 个交易对，点击右上角「保存信号配置」生效")
+        else:
+            self.status_hint.setText("全部可用交易对均已在监控列表中")
+
     def _rebuild_gate_cards(self, items: list[dict[str, Any]]) -> None:
         """按 ``priority_order`` 重绘策略管理风格的闸门复合行卡片列表。"""
         while self._gate_list_layout.count():
@@ -566,7 +693,7 @@ class SignalConfigPage(BasePage):
         self.refresh(force=True)
 
     def fetch_data(self, client: BackendApiClient) -> dict[str, Any]:
-        """按当前账户作用域读取 ``setup_config``、交易方案列表与 13 项独立闸门。"""
+        """按当前账户作用域读取 ``setup_config``、交易方案列表、13 项独立闸门与可用币种。"""
         ex_id = int(self.context.exchange_id) or None
         acc_id = int(self.context.account_id) or None
         cfg = client.setup_config(exchange_id=ex_id, account_id=acc_id)
@@ -581,10 +708,19 @@ class SignalConfigPage(BasePage):
             )
         except Exception:
             gates_items = []
-        return {"config": cfg, "profiles": profiles, "gates": gates_items}
+        try:
+            exchanges = client.exchanges() if hasattr(client, "exchanges") else []
+        except Exception:
+            exchanges = []
+        return {
+            "config": cfg,
+            "profiles": profiles,
+            "gates": gates_items,
+            "exchanges": exchanges,
+        }
 
     def apply_data(self, data: Any) -> None:
-        """回填信号配置表单、交易方案条与策略风格闸门卡片列表。"""
+        """回填信号配置表单（含账户级监控交易对）、交易方案条与策略风格闸门卡片列表。"""
         if not isinstance(data, dict):
             return
         gates_items: list[dict[str, Any]] = []
@@ -603,6 +739,10 @@ class SignalConfigPage(BasePage):
             raw_gates = data.get("gates")
             if isinstance(raw_gates, list):
                 gates_items = [g for g in raw_gates if isinstance(g, dict)]
+            exchanges = [item for item in (data.get("exchanges") or []) if isinstance(item, dict)]
+            if exchanges or not self._available_symbols:
+                self._available_symbols = self._extract_available_symbols(exchanges)
+                self._sync_symbol_combo()
         else:
             cfg = data
         self._config = dict(cfg)
@@ -714,6 +854,8 @@ class SignalConfigPage(BasePage):
         for code, cb in self.setup_boxes.items():
             cb.setChecked(code in setup_set)
 
+        self._apply_symbols(cfg.get("symbols") or [])
+
         self.status_hint.setText("修改后点击右上角「保存信号配置」生效")
         self._dirty = False
         self._applying = False
@@ -792,6 +934,16 @@ class SignalConfigPage(BasePage):
             )
             return
         enabled_setups = [code for code, cb in self.setup_boxes.items() if cb.isChecked()]
+        symbols = self._normalized_symbols(self.symbols_input.values())
+        if symbols and self._available_symbols:
+            available = set(self._available_symbols)
+            removed = [s for s in symbols if s not in available]
+            if removed:
+                msg = f"请先移除交易所中已不存在的交易对：{'、'.join(removed)}"
+                self.status_hint.setText(msg)
+                show_toast(self, msg, self.context.theme.tokens, level="warning")
+                return
+
         payload: dict[str, Any] = {
             "mode": str(self.mode_combo.currentData() or "off"),
             "scan_profile": prof,
@@ -801,6 +953,7 @@ class SignalConfigPage(BasePage):
             "signal_valid_bars": int(self.valid_bars_spin.value()),
             "fee_rate": f"{self.fee_rate_spin.value() / 100.0:.6f}",
             "enabled_setups": enabled_setups,
+            "symbols": symbols,
         }
         self.save_btn.set_loading(True)
         ex_id = int(self.context.exchange_id) or None
@@ -835,7 +988,11 @@ class SignalConfigPage(BasePage):
                             synced_risk = True
                 except Exception as exc:
                     sync_error = str(exc)
-            return {"config": saved, "synced_risk": synced_risk, "sync_error": sync_error}
+            return {
+                "config": saved,
+                "synced_risk": synced_risk,
+                "sync_error": sync_error,
+            }
 
         def done(result: Any) -> None:
             self.save_btn.set_loading(False)
