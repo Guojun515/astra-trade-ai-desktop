@@ -1956,8 +1956,7 @@ async def test_workflow_backfills_symbol_from_context_strategy() -> None:
 
 
 async def test_workflow_retries_truncated_strategy_decision_with_larger_max_tokens() -> None:
-    """策略决策阶段因 max_tokens 截断 JSON 时，自动提高上限并纠偏重试。"""
-    from astra_trade.backend.modules.llm.constants import TASK_STRATEGY_DECISION, TASK_TOOL_CALL
+    """决策阶段因 max_tokens 截断 JSON 时，自动提高上限并纠偏重试。"""
 
     class RecordingLlm:
         def __init__(self, model: str, responses: Sequence[ModelResponse]) -> None:
@@ -1975,55 +1974,38 @@ async def test_workflow_retries_truncated_strategy_decision_with_larger_max_toke
             self.max_tokens_seen.append(max_tokens)
             return self._responses.pop(0)
 
-    tool_llm = RecordingLlm(
-        "tool-model",
+    llm = RecordingLlm(
+        "default-model",
         [
             ModelResponse(
                 content='{"tool": "get_market_data", "arguments": {"symbol": "DOGE-USDT"}}',
-                model="tool-model",
+                model="default-model",
                 prompt_tokens=10,
                 completion_tokens=10,
             ),
-            ModelResponse(
-                content='{"action": "hold", "symbol": "DOGE-USDT", "reason": "ok"}',
-                model="tool-model",
-                prompt_tokens=10,
-                completion_tokens=10,
-            ),
-        ],
-    )
-    decision_llm = RecordingLlm(
-        "decision-model",
-        [
             ModelResponse(
                 content='{"action":"early_exit","symbol":"DOGE-USDT","strategy_id":"str_1","analysis":"截断中',
-                model="decision-model",
+                model="default-model",
                 prompt_tokens=100,
                 completion_tokens=2048,
                 raw={"choices": [{"finish_reason": "length"}]},
             ),
             ModelResponse(
                 content='{"action":"early_exit","symbol":"DOGE-USDT","strategy_id":"str_1","reason":"精简后完整","confidence":0.8}',
-                model="decision-model",
+                model="default-model",
                 prompt_tokens=100,
                 completion_tokens=60,
             ),
         ],
     )
-    router = LlmRouter(
-        {
-            TASK_TOOL_CALL: TaskRoute(client=tool_llm, max_tokens=2048),
-            TASK_STRATEGY_DECISION: TaskRoute(client=decision_llm, max_tokens=2048),
-        },
-        default=TaskRoute(client=tool_llm, max_tokens=2048),
-    )
+    router = LlmRouter({}, default=TaskRoute(client=llm, max_tokens=2048))
     registry = build_tool_registry(FakeBackend())
 
     result = await AgentWorkflow(router, registry).run(AgentContext(symbols=["DOGE-USDT"]))
 
     assert result.decision.action is AgentAction.EARLY_EXIT
     assert result.decision.strategy_id == "str_1"
-    assert decision_llm.max_tokens_seen == [2048, 4096]
+    assert llm.max_tokens_seen == [2048, 2048, 4096]
 
 
 async def test_workflow_retries_once_on_empty_content_error() -> None:

@@ -27,7 +27,8 @@ def test_builtin_settings_cover_core_scopes_and_are_unique() -> None:
         "setup.mode",
         "setup.min_score",
         "agent.interval_seconds",
-        "ai.task_binding.strategy_decision",
+        "ai.task_binding.chat",
+        "ai.task_binding.sentiment_analysis",
         "ui.theme",
         "chat.daily_token_budget",
     ):

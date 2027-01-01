@@ -8,11 +8,7 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from astra_trade.backend.infra.security.secrets import SecretBox, generate_fernet_key
-from astra_trade.backend.modules.llm.constants import (
-    TASK_MARKET_ANALYSIS,
-    TASK_STRATEGY_DECISION,
-    TASK_TOOL_CALL,
-)
+from astra_trade.backend.modules.llm.constants import TASK_CHAT, register_ai_task
 from astra_trade.backend.modules.llm.repository.llm_repository import (
     AgentConfigRepository,
     AIModelRepository,
@@ -75,7 +71,7 @@ async def test_provider_delete_cascades_models_and_bindings(
     second = await providers.save(name="B", provider_type="openai_compatible", base_url="u")
     model = await models.save(provider_id=first.provider_id, model_name="qwen", is_default=True)
     await models.save(provider_id=second.provider_id, model_name="llama")
-    await bindings.bind(TASK_MARKET_ANALYSIS, model.model_id)
+    await bindings.bind(TASK_CHAT, model.model_id)
 
     await providers.delete(first.provider_id)
     assert await providers.get(first.provider_id) is None
@@ -146,29 +142,30 @@ async def test_task_binding_roundtrip(
     )
     smart = await models.save(provider_id=provider.provider_id, model_name="deepseek-reasoner")
 
-    await bindings.bind(TASK_MARKET_ANALYSIS, fast.model_id)
-    await bindings.bind(TASK_STRATEGY_DECISION, smart.model_id)
+    register_ai_task("sentiment_analysis", "舆情打标与总结")
+    await bindings.bind(TASK_CHAT, fast.model_id)
+    await bindings.bind("sentiment_analysis", smart.model_id)
     bound = {item.task: item.model_id for item in await bindings.list()}
     assert bound == {
-        TASK_MARKET_ANALYSIS: fast.model_id,
-        TASK_STRATEGY_DECISION: smart.model_id,
+        TASK_CHAT: fast.model_id,
+        "sentiment_analysis": smart.model_id,
     }
 
     # 重新绑定覆盖旧值。
-    await bindings.bind(TASK_MARKET_ANALYSIS, smart.model_id)
+    await bindings.bind(TASK_CHAT, smart.model_id)
     assert {item.task: item.model_id for item in await bindings.list()} == {
-        TASK_MARKET_ANALYSIS: smart.model_id,
-        TASK_STRATEGY_DECISION: smart.model_id,
+        TASK_CHAT: smart.model_id,
+        "sentiment_analysis": smart.model_id,
     }
 
     # 解除绑定后任务回退到默认模型。
-    assert await bindings.bind(TASK_MARKET_ANALYSIS, None) is None
-    assert [item.task for item in await bindings.list()] == [TASK_STRATEGY_DECISION]
+    assert await bindings.bind(TASK_CHAT, None) is None
+    assert [item.task for item in await bindings.list()] == ["sentiment_analysis"]
 
     with pytest.raises(ValueError):
         await bindings.bind("unknown_task", smart.model_id)
     with pytest.raises(KeyError):
-        await bindings.bind(TASK_TOOL_CALL, "model_missing")
+        await bindings.bind(TASK_CHAT, "model_missing")
 
 
 async def test_model_delete_clears_task_bindings(
@@ -184,7 +181,7 @@ async def test_model_delete_clears_task_bindings(
     model = await models.save(
         provider_id=provider.provider_id, model_name="deepseek-chat", is_default=True
     )
-    await bindings.bind(TASK_TOOL_CALL, model.model_id)
+    await bindings.bind(TASK_CHAT, model.model_id)
 
     await models.delete(model.model_id)
 
