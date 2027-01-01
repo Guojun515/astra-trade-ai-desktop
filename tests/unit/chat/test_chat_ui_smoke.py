@@ -461,6 +461,8 @@ def test_chat_bubble_markdown_follows_published_theme_not_palette() -> None:
     from astra_trade.desktop.styles.theme_manager import current_theme_tokens
 
     app = _ensure_app()
+    # 确保测试从浅色主题开始，避免受同进程前序深色用例残留状态影响。
+    ThemeManager(ThemeName.LIGHT).apply(app)
     dark_theme = ThemeManager(ThemeName.DARK)
     view = ChatView()
     try:
@@ -474,13 +476,13 @@ def test_chat_bubble_markdown_follows_published_theme_not_palette() -> None:
         dark_theme.set_theme(ThemeName.DARK, app=app)
         assert current_theme_tokens().name == "dark"
         view.apply_theme(dark_theme.tokens)
-        assert "#E6EDF3" in bubble.body_label.text()
+        assert dark_theme.tokens.text in bubble.body_label.text()
         assert "#1E293B" not in bubble.body_label.text()
 
         # 深色主题下新增消息（即使调色板仍为浅色）同样按深色渲染
         new_bubble = view.append_message({"role": "assistant", "content": "## 新回复\n\n- 条目二"})
         assert new_bubble.palette().color(QPalette.ColorRole.Window).lightness() >= 128
-        assert "#E6EDF3" in new_bubble.body_label.text()
+        assert dark_theme.tokens.text in new_bubble.body_label.text()
     finally:
         # 还原应用级主题发布状态，避免污染同进程其他用例
         ThemeManager(ThemeName.LIGHT).apply(app)

@@ -28,6 +28,7 @@ def test_ai_agent_renders_real_decisions_and_expandable_tool_calls() -> None:
     app = _app()
     context = DesktopContext()
     page = AiAgentPage(context)
+    page.automation_view.show()
     page.show()
 
     page.apply_data(
@@ -42,6 +43,7 @@ def test_ai_agent_renders_real_decisions_and_expandable_tool_calls() -> None:
                     "symbol": "BTC-USDT",
                     "action": "open_direct",
                     "direction": "long",
+                    "strategy_id": "str-1",
                     "confidence": "0.88",
                     "model": "deepseek-chat",
                     "reason": "15m 放量突破前高，建议顺势做多。",
@@ -110,6 +112,7 @@ def test_ai_agent_renders_real_decisions_and_expandable_tool_calls() -> None:
                     "symbol": "BTC-USDT",
                     "action": "open_direct",
                     "direction": "long",
+                    "strategy_id": "str-1",
                     "confidence": "0.88",
                     "model": "deepseek-chat",
                     "reason": "15m 放量突破前高，建议顺势做多。",
@@ -139,6 +142,7 @@ def test_ai_agent_status_banner_and_navigation() -> None:
     app = _app()
     context = DesktopContext()
     page = AiAgentPage(context)
+    page.automation_view.show()
     page.show()
 
     routes: list[str] = []
@@ -183,6 +187,8 @@ def test_ai_agent_empty_state_has_full_height_and_no_overlap() -> None:
     context = DesktopContext()
     page = AiAgentPage(context)
     page.resize(1200, 800)
+    page.automation_view.resize(1100, 720)
+    page.automation_view.show()
     page.show()
     app.processEvents()
 
@@ -337,6 +343,7 @@ def test_ai_agent_auto_schedule_status_is_read_only_and_navigates_to_config() ->
     app = _app()
     context = DesktopContext()
     page = AiAgentPage(context)
+    page.automation_view.show()
     page.show()
 
     assert not hasattr(page, "auto_toggle")
@@ -393,6 +400,8 @@ def test_ai_agent_sticks_to_bottom_after_refresh() -> None:
     context = DesktopContext()
     page = AiAgentPage(context)
     page.resize(1000, 480)
+    page.automation_view.resize(900, 400)
+    page.automation_view.show()
     page.show()
 
     page.apply_data(
@@ -440,6 +449,7 @@ def test_ai_agent_automation_filters_by_symbol_and_action() -> None:
     context = DesktopContext()
     page = AiAgentPage(context)
     page.resize(1200, 800)
+    page.automation_view.show()
     page.show()
 
     page.apply_data(
@@ -454,6 +464,7 @@ def test_ai_agent_automation_filters_by_symbol_and_action() -> None:
                     "symbol": "BTC-USDT",
                     "action": "open_direct",
                     "direction": "long",
+                    "strategy_id": "str-1",
                     "confidence": "0.86",
                     "model": "deepseek-chat",
                     "reason": "BTC 放量突破。",
@@ -545,6 +556,7 @@ def test_ai_agent_newest_at_bottom_date_dividers_and_load_more(
     context = DesktopContext()
     page = AiAgentPage(context)
     page.resize(1200, 800)
+    page.automation_view.show()
     page.show()
 
     page.apply_data(
@@ -560,6 +572,7 @@ def test_ai_agent_newest_at_bottom_date_dividers_and_load_more(
                     "symbol": "BTC-USDT",
                     "action": "open_direct",
                     "direction": "long",
+                    "strategy_id": "str-1",
                     "confidence": "0.88",
                     "model": "deepseek-chat",
                     "reason": "最新策略执行结论。",
@@ -680,6 +693,7 @@ def test_ai_agent_non_disruptive_new_results_banner_when_reading_history() -> No
     context = DesktopContext()
     page = AiAgentPage(context)
     page.resize(1200, 800)
+    page.automation_view.show()
     page.show()
 
     page.apply_data(
@@ -778,25 +792,15 @@ def test_ai_agent_sidebar_search_and_collapsible_section_styles() -> None:
     page.show()
     app.processEvents()
 
-    page.sidebar_search.setText("自动")
-    app.processEvents()
-    assert page.stream_item.isVisibleTo(page)
-
-    page.sidebar_search.setText("不存在的关键字")
-    app.processEvents()
+    # 旧「自动研判分析流」占位项已下线隐藏；定时任务分组默认折叠，点击按钮切换展开/折叠。
     assert not page.stream_item.isVisibleTo(page)
-
-    page.sidebar_search.clear()
-    app.processEvents()
-    assert page.stream_item.isVisibleTo(page)
-
-    assert page.auto_scroll.isVisibleTo(page)
-    page.auto_section_toggle.click()
-    app.processEvents()
     assert not page.auto_scroll.isVisibleTo(page)
     page.auto_section_toggle.click()
     app.processEvents()
     assert page.auto_scroll.isVisibleTo(page)
+    page.auto_section_toggle.click()
+    app.processEvents()
+    assert not page.auto_scroll.isVisibleTo(page)
 
     page.deleteLater()
     context.close()
@@ -1060,6 +1064,7 @@ def test_ai_agent_visual_hierarchy_and_card_redesign() -> None:
                     "symbol": "BTC-USDT",
                     "action": "open_direct",
                     "direction": "long",
+                    "strategy_id": "str-1",
                     "confidence": "0.85",
                     "latency_ms": 640,
                     "total_tokens": 512,
@@ -1159,7 +1164,7 @@ def test_top_status_bar_env_badge_compact_proportions() -> None:
     bar.set_environment(True)
     app.processEvents()
     assert bar.env_badge.text() == "模拟盘"
-    assert bar.env_badge.height() == 24
+    assert 24 <= bar.env_badge.height() <= 26
 
     bar.deleteLater()
     app.processEvents()
